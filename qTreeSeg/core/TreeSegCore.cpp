@@ -15,6 +15,7 @@
 #include "nanoflann.hpp"
 
 #include <algorithm>
+#include <exception>
 #include <array>
 #include <cmath>
 #include <iomanip>
@@ -73,16 +74,31 @@ template <class F> void parallelFor(size_t n, int threads, F&& fn)
 		return;
 	}
 	std::vector<std::thread> pool;
+	std::exception_ptr err;
+	std::mutex errMutex;
 	size_t chunk = (n + threads - 1) / threads;
 	for (int t = 0; t < threads; ++t)
 	{
 		size_t b = t * chunk, e = std::min(n, b + chunk);
 		if (b >= e)
 			break;
-		pool.emplace_back([&fn, b, e]() { fn(b, e); });
+		pool.emplace_back([&fn, &err, &errMutex, b, e]() {
+			try
+			{
+				fn(b, e);
+			}
+			catch (...)
+			{
+				std::lock_guard<std::mutex> lk(errMutex);
+				if (!err)
+					err = std::current_exception();
+			}
+		});
 	}
 	for (auto& th : pool)
 		th.join();
+	if (err)
+		std::rethrow_exception(err);
 }
 
 struct UnionFind

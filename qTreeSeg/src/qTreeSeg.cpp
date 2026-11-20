@@ -19,10 +19,13 @@
 #include <QProgressDialog>
 #include <QTextStream>
 #include <QThread>
+#include <QDir>
+#include <QDateTime>
+#include <QMutex>
+#include <QMutexLocker>
 
 // std
 #include <atomic>
-#include <mutex>
 #include <thread>
 
 qTreeSeg::qTreeSeg(QObject* parent)
@@ -59,6 +62,20 @@ QList<QAction*> qTreeSeg::getActions()
 
 namespace
 {
+
+// diagnostic log (%TEMP%/TreeSeg_log.txt), flushed after every line
+void diagLog(const QString& line)
+{
+	static QMutex m;
+	QMutexLocker lk(&m);
+	QFile f(QDir::temp().filePath("TreeSeg_log.txt"));
+	if (f.open(QIODevice::Append | QIODevice::Text))
+	{
+		QTextStream(&f) << QDateTime::currentDateTime().toString("yyyy-MM-dd hh:mm:ss.zzz") << "  " << line << "\n";
+		f.flush();
+	}
+}
+
 int setSF(ccPointCloud* pc, const char* name, size_t n, const std::function<ScalarType(size_t)>& val)
 {
 	int old = pc->getScalarFieldIndexByName(name);
@@ -225,11 +242,13 @@ void qTreeSeg::doAction()
 		return;
 	}
 
+	diagLog(QString("Tree segmentation started, %1 cloud(s) selected").arg(clouds.size()));
 	TreeSegDialog dlg(m_app->getMainWindow());
 	if (!dlg.exec())
 		return;
 	dlg.saveSettings();
 	const treeseg::Params params = dlg.params();
+	diagLog("Parameters accepted");
 
 	for (ccPointCloud* pc : clouds)
 	{
@@ -238,6 +257,7 @@ void qTreeSeg::doAction()
 			continue;
 
 		// local coordinates (the result positions are converted back to global)
+		diagLog(QString("Cloud '%1': %2 points, copying coordinates").arg(pc->getName()).arg(n));
 		std::vector<double> xyz;
 		try
 		{
@@ -258,7 +278,7 @@ void qTreeSeg::doAction()
 
 		std::atomic<int> pct{0};
 		std::atomic<bool> cancel{false}, done{false};
-		std::mutex msgMutex;
+		QMutex msgMutex;
 		std::string msg;
 		treeseg::Result result;
 		QElapsedTimer timer;
@@ -270,7 +290,9 @@ void qTreeSeg::doAction()
 				result = treeseg::segment(xyz.data(), n, params, [&](int p, const std::string& m) {
 					pct = p;
 					{
-						std::lock_guard<std::mutex> lk(msgMutex);
+						QMutexLocker lk(&msgMutex);
+						if (m != msg)
+							diagLog(QString("  [%1%] %2").arg(p).arg(QString::fromStdString(m)));
 						msg = m;
 					}
 					return !cancel.load();
@@ -293,7 +315,7 @@ void qTreeSeg::doAction()
 		while (!done)
 		{
 			{
-				std::lock_guard<std::mutex> lk(msgMutex);
+				QMutexLocker lk(&msgMutex);
 				pdlg.setLabelText(QString("%1\n%2").arg(pc->getName(), QString::fromStdString(msg)));
 			}
 			pdlg.setValue(std::min(99, pct.load()));
@@ -303,6 +325,7 @@ void qTreeSeg::doAction()
 			QThread::msleep(30);
 		}
 		worker.join();
+		diagLog("Worker finished: " + QString::fromStdString(result.log).replace('\n', " | "));
 		pdlg.close();
 		std::vector<double>().swap(xyz);
 
@@ -315,6 +338,7 @@ void qTreeSeg::doAction()
 
 		toGlobal(pc, result.trees);
 
+		diagLog("Writing scalar fields");
 		// scalar fields
 		applyScalarFields(pc, result, dlg.addHeightField());
 		m_app->dispToConsole("[TreeSeg] Scalar fields: TreeID (0 = no tree), TreeClass (1 ground, 2 understory, 3 stem, 4 crown/branches, 0 unclassified)");
@@ -398,6 +422,7 @@ void qTreeSeg::doAction()
 		for (auto& t : result.trees)
 			withDbh += (t.dbh > 0);
 		m_app->dispToConsole(QString("[TreeSeg] %1 trees, DBH measured for %2").arg(result.trees.size()).arg(withDbh));
+		diagLog("Cloud done");
 		pc->prepareDisplayForRefresh();
 	}
 	m_app->refreshAll();
