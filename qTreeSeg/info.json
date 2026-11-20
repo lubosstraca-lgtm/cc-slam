@@ -1,0 +1,16 @@
+{
+	"type" : "Standard",
+	"name" : "TreeSeg (individual tree segmentation)",
+	"icon" : ":/CC/plugin/qTreeSeg/images/icon.png",
+	"description": "Segments dense forest point clouds (SLAM / TLS) into individual trees: terrain model, stem detection, shortest-path crown growing, understory separation, DBH / height / crown area per tree.",
+	"authors" : [
+		{
+			"name" : "lubosstraca-lgtm"
+		}
+	],
+	"maintainers" : [
+		{
+			"name" : "lubosstraca-lgtm"
+		}
+	]
+}

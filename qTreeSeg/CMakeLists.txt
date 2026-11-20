@@ -1,0 +1,29 @@
+# TreeSeg - individual tree segmentation plugin for CloudCompare
+option( PLUGIN_STANDARD_QTREESEG "Install qTreeSeg plugin" ON )
+
+if( PLUGIN_STANDARD_QTREESEG )
+	project( QTREESEG_PLUGIN )
+
+	AddPlugin( NAME ${PROJECT_NAME} )
+
+	set( TREESEG_CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/core" )
+
+	target_sources( ${PROJECT_NAME}
+		PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR}/include/qTreeSeg.h
+			${CMAKE_CURRENT_SOURCE_DIR}/include/TreeSegDialog.h
+			${CMAKE_CURRENT_SOURCE_DIR}/src/qTreeSeg.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/src/TreeSegDialog.cpp
+			${TREESEG_CORE_DIR}/TreeSegCore.h
+			${TREESEG_CORE_DIR}/TreeSegCore.cpp
+	)
+	target_include_directories( ${PROJECT_NAME}
+		PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR}/include
+			${TREESEG_CORE_DIR}
+	)
+	set_target_properties( ${PROJECT_NAME} PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON )
+	if( MSVC )
+		target_compile_options( ${PROJECT_NAME} PRIVATE /bigobj /O2 )
+	endif()
+endif()
