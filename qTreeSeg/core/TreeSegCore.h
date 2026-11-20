@@ -35,15 +35,19 @@ struct Params
 	double maxStemWidth = 0.8;        // [m] max horizontal extent of a stem fragment
 	double stemMergeDist = 0.3;       // [m] XY distance for merging stem fragments
 	double stemMergeGap = 1.2;        // [m] max vertical gap between merged fragments
+	double stemDuplicateDist = 0.35;  // [m] stems with closer axes are one trunk
 
 	// --- growing ---
 	double graphRadius = 0.15;        // [m] max edge length (gap tolerance)
 	int    graphK = 10;               // neighbours per node
 	double gapPenalty = 2.0;          // edge cost = len^gapPenalty (2 = penalise jumps)
+	double descentMin = 2.0;          // [m] low vegetation reached by descending this much from a
+	                                  //     crown is the trunk of a tree with an undetected stem
+	int    descentRounds = 2;         // 0 = disable the hidden-stem recovery
 
 	// --- understory / filtering ---
-	double understoryHeight = 2.5;    // [m] vegetation reached only through low paths ...
-	double understoryDist = 1.0;      // [m] ... farther than this from the stem is understory
+	double understoryHeight = 2.5;    // [m] vegetation lower than this ...
+	double understoryDist = 1.0;      // [m] ... and farther than this from a stem is understory
 	double minTreeHeight = 3.0;       // [m] smaller "trees" are reclassified as understory
 	bool   detectStemlessTrees = true;// tall clusters without detected stem become trees
 

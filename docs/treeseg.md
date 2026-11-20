@@ -37,11 +37,12 @@ CloudCompare -SILENT -O mracno.laz -TREESEG [-VOXEL 0.05] [-MIN_TREE_HEIGHT 3] [
 
 1. **Voxelizácia** na pracovné rozlíšenie (predvolene 5 cm).
 2. **DTM** z najnižších bodov v mriežke 0,5 m. Robustný filter odstráni bunky bez terénu (napr. koruny na okraji výrezu) a diery sa doplnia.
-3. **Detekcia kmeňov** v pásme 0,3–5 m nad terénom. Hľadajú sa body s horizontálnou normálou (zvislý povrch), ktoré sa zhlukujú do fragmentov. Fragmenty nad sebou sa spájajú do kmeňov, takže zákryty v SLAM dátach nevadia. Krovie a mladina netvoria súvislý zvislý valec, preto ich filter vyradí.
-4. **Rast korún** pomocou najkratších ciest z báz všetkých kmeňov naraz po kNN grafe voxelov. Cena hrany je `dĺžka^p` (predvolene p = 2), takže preskakovanie medzier medzi korunami je drahé a dotýkajúce sa koruny sa oddelia lepšie než pri čisto lokálnom zhlukovaní.
-5. **Podrast**: vegetácia, ku ktorej vedie cesta len cez nízke body (pod *Understory height*) a ktorá je ďalej od kmeňa než *Min. distance from stem*, dostane triedu podrast namiesto toho, aby sa prilepila k stromu.
-6. **Stromy bez nájdeného kmeňa** (vysoké samostatné zhluky) sa pridajú ako ďalšie stromy. Príliš nízke „stromy“ sa preradia do podrastu.
-7. **DBH** sa počíta z kruhu fitovaného metódou RANSAC a geometrickou optimalizáciou na body povrchu kmeňa okolo 1,3 m. Hodnota sa zapíše len pri dostatočnom pokrytí obvodu. Ďalej sa počíta výška a plocha koruny (konvexný obal).
+3. **Detekcia kmeňov** v pásme 0,3–5 m nad terénom. Hľadajú sa body s horizontálnou normálou (zvislý povrch). V tenkých výškových rezoch (30 cm) sa z nich tvoria oblúky obvodu kmeňa, ktoré sa skladajú nad seba do kmeňov, takže zákryty v SLAM dátach nevadia. Vďaka práci po rezoch sa nájdu aj hrubé kmene, ktoré sú v 3D zrastené s konármi alebo krovím. Dva kmene, ktorých kruhy vo výške 1,3 m sa prekrývajú, sa zlúčia do jedného.
+4. **Rast korún** pomocou najkratších ciest z báz všetkých kmeňov naraz po kNN grafe voxelov. Cena hrany je `dĺžka^p` (predvolene p = 2), takže preskakovanie medzier medzi korunami je drahé.
+5. **Bariéra podrastu**: vegetácia nižšie ako *Understory height* a ďalej od kmeňa ako *Min. distance from stem* je podrast. Rast cez ňu nepokračuje, takže krovie už nespojí kmeň s kmeňom susedného stromu. To bola hlavná príčina zlievania stromov.
+6. **Obnova skrytých kmeňov**: ak sa k nízkej vegetácii ďaleko od kmeňa dá dostať len zostupom z koruny (aspoň o *Hidden stem descent*), ide o kmeň stromu, ktorý detekcia nenašla. Pridá sa ako nový kmeň a rast sa zopakuje.
+7. **Stromy bez nájdeného kmeňa**: vysoké samostatné zhluky nad vrstvou podrastu sa pridajú ako ďalšie stromy. Príliš nízke „stromy“ sa preradia do podrastu.
+8. **DBH** sa počíta z kruhu fitovaného metódou RANSAC a geometrickou optimalizáciou na body povrchu kmeňa okolo 1,3 m. Hodnota sa zapíše len pri dostatočnom pokrytí obvodu. Ďalej sa počíta výška a plocha koruny (konvexný obal).
 
 ## Hlavné parametre
 
@@ -52,7 +53,8 @@ CloudCompare -SILENT -O mracno.laz -TREESEG [-VOXEL 0.05] [-MIN_TREE_HEIGHT 3] [
 | Min. stem length | 1,3 m | zníž v hustom podraste, kde sú kmene zakryté |
 | Gap tolerance | 0,15 m | najväčšia medzera, ktorú môže strom preklenúť |
 | Gap penalty | 2,0 | zvýš (2,5–3), ak sa susedné koruny zlievajú |
-| Understory height | 2,5 m | výška vrstvy podrastu |
+| Understory height | 2,5 m | výška vrstvy podrastu; pri solitéroch s nízkymi konármi zníž na ~0,5 m |
+| Hidden stem descent | 2 m | 0 = vypnúť obnovu skrytých kmeňov |
 | Min. tree height | 3 m | nižšie objekty sa preradia do podrastu |
 
 ## Vývoj

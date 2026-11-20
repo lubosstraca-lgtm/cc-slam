@@ -39,6 +39,7 @@ private:
 	QDoubleSpinBox* m_stemMaxH;
 	QDoubleSpinBox* m_graphRadius;
 	QDoubleSpinBox* m_gapPenalty;
+	QDoubleSpinBox* m_descent;
 	QDoubleSpinBox* m_underH;
 	QDoubleSpinBox* m_underDist;
 	QDoubleSpinBox* m_minTreeH;

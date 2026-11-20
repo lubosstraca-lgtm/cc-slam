@@ -573,12 +573,68 @@ double convexHullArea(std::vector<std::array<float, 2>> P)
 // stem model: XY axis as a linear function of height above ground
 struct Stem
 {
-	std::vector<uint32_t> samples; // indices into the stem-detection sample cloud
+	std::vector<uint32_t> samples;   // indices into the stem-detection sample cloud
+	std::vector<uint32_t> seedNodes; // graph nodes (stems found by the descent analysis)
 	double hMin = 0, hMax = 0;
 	double ax = 0, bx = 0, ay = 0, by = 0; // x(h) = ax + bx*h
+	bool fromDescent = false;
+	Circle circle;                   // at breast height (r < 0: not measurable)
 	double axisX(double h) const { return ax + bx * h; }
 	double axisY(double h) const { return ay + by * h; }
 };
+
+// least squares x(h), y(h); slope limited to avoid wild extrapolation
+template <class F> void fitAxis(Stem& st, size_t count, F&& xyh)
+{
+	double sw = 0, sh1 = 0, shh = 0, sx = 0, sy = 0, shx = 0, shy = 0;
+	for (size_t i = 0; i < count; ++i)
+	{
+		double x, y, h;
+		xyh(i, x, y, h);
+		sw += 1;
+		sh1 += h;
+		shh += h * h;
+		sx += x;
+		sy += y;
+		shx += h * x;
+		shy += h * y;
+	}
+	if (sw < 1)
+		return;
+	st.bx = st.by = 0;
+	double den = sw * shh - sh1 * sh1;
+	if (den > 1e-9 * sw * sw)
+	{
+		st.bx = (sw * shx - sh1 * sx) / den;
+		st.by = (sw * shy - sh1 * sy) / den;
+	}
+	st.bx = std::max(-0.5, std::min(0.5, st.bx));
+	st.by = std::max(-0.5, std::min(0.5, st.by));
+	st.ax = (sx - st.bx * sh1) / sw;
+	st.ay = (sy - st.by * sh1) / sw;
+}
+
+// circle at breast height from the stem-surface samples (band widened when occluded)
+Circle stemCircle(const Stem& st, const std::vector<Vec3>& S, const std::vector<float>& sh, const Params& p, uint32_t seed)
+{
+	const double h0 = p.dbhHeight;
+	std::vector<std::array<float, 2>> ring;
+	for (double band = p.dbhBand; band <= 0.6 && ring.size() < 25; band += 0.1)
+	{
+		ring.clear();
+		for (auto s : st.samples)
+			if (std::abs(sh[s] - h0) <= band)
+			{
+				// remove the lean so that a wider band still projects onto one circle
+				double dh = sh[s] - h0;
+				ring.push_back({float(S[s][0] - st.bx * dh), float(S[s][1] - st.by * dh)});
+			}
+	}
+	Circle c = fitCircleRobust(ring, 0.02, p.maxStemWidth / 2, std::max(0.01, p.stemSampling * 0.6), seed);
+	if (!(c.r > 0 && c.coverage >= 120 && c.rmse < 0.25 * c.r + 0.01))
+		c = Circle();
+	return c;
+}
 
 } // namespace
 
@@ -697,6 +753,13 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 			CloudAdaptor cAd(C);
 			KDTree cTree(3, cAd, nanoflann::KDTreeSingleIndexAdaptorParams(16));
 			cTree.buildIndex();
+			// --- arcs: connected pieces of vertical surface within thin height slices.
+			// Working per slice keeps thick trunks (whose 3D component is often glued to
+			// branches / shrubs / neighbours) and splits wide components into stem-sized arcs.
+			const double sliceH = 0.3;
+			std::vector<int32_t> slice(C.size());
+			for (size_t i = 0; i < C.size(); ++i)
+				slice[i] = int32_t(std::floor((sh[candIdx[i]] - p.stemMinH) / sliceH));
 			UnionFind uf(C.size());
 			const float e2 = float(2.5 * p.stemSampling) * float(2.5 * p.stemSampling);
 			{
@@ -708,7 +771,7 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 					nb.clear();
 					cTree.radiusSearch(C[i].data(), e2, nb, sp);
 					for (auto& r : nb)
-						if (r.first > i)
+						if (r.first > i && slice[r.first] == slice[i])
 							uf.unite(int32_t(i), int32_t(r.first));
 				}
 			}
@@ -716,24 +779,25 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 			for (size_t i = 0; i < C.size(); ++i)
 				comps[uf.find(int32_t(i))].push_back(uint32_t(i));
 
-			struct Frag
+			struct Arc
 			{
 				std::vector<uint32_t> idx; // into S
-				float cx, cy, hlo, hhi;
+				float cx, cy, hlo, hhi, ext;
+				int32_t slice;
 			};
-			std::vector<Frag> frags;
+			std::vector<Arc> arcs;
 			for (auto& kv : comps)
 			{
 				auto& ii = kv.second;
-				if (ii.size() < 15)
+				if (ii.size() < 8)
 					continue;
-				double m[3] = {0, 0, 0};
+				double mx = 0, my = 0;
 				float hlo = 1e9f, hhi = -1e9f, xlo = 1e9f, xhi = -1e9f, ylo = 1e9f, yhi = -1e9f;
 				for (auto k : ii)
 				{
 					uint32_t s = candIdx[k];
-					for (int d = 0; d < 3; ++d)
-						m[d] += S[s][d];
+					mx += S[s][0];
+					my += S[s][1];
 					hlo = std::min(hlo, sh[s]);
 					hhi = std::max(hhi, sh[s]);
 					xlo = std::min(xlo, S[s][0]);
@@ -741,88 +805,122 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 					ylo = std::min(ylo, S[s][1]);
 					yhi = std::max(yhi, S[s][1]);
 				}
-				if (hhi - hlo < 0.2f)
-					continue;
-				if (std::max(xhi - xlo, yhi - ylo) > p.maxStemWidth)
-					continue;
-				for (int d = 0; d < 3; ++d)
-					m[d] /= ii.size();
-				double Cv[3][3] = {{0}};
+				float ext = std::max(xhi - xlo, yhi - ylo);
+				if (ext > p.maxStemWidth)
+					continue; // wall, fence, dense foliage
+				if (hhi - hlo < 0.5 * sliceH)
+					continue; // flat piece (leaf, branch top)
+				Arc a;
+				a.idx.reserve(ii.size());
 				for (auto k : ii)
-				{
-					uint32_t s = candIdx[k];
-					double v[3] = {S[s][0] - m[0], S[s][1] - m[1], S[s][2] - m[2]};
-					for (int a = 0; a < 3; ++a)
-						for (int c = 0; c < 3; ++c)
-							Cv[a][c] += v[a] * v[c];
-				}
-				double w[3], V[3][3];
-				eigenSym3(Cv, w, V);
-				if (std::abs(V[2][2]) < 0.75)
-					continue; // main axis not vertical enough
-				Frag f;
-				f.idx.reserve(ii.size());
-				for (auto k : ii)
-					f.idx.push_back(candIdx[k]);
-				f.cx = float(m[0]);
-				f.cy = float(m[1]);
-				f.hlo = hlo;
-				f.hhi = hhi;
-				frags.push_back(std::move(f));
+					a.idx.push_back(candIdx[k]);
+				a.cx = float(mx / ii.size());
+				a.cy = float(my / ii.size());
+				a.hlo = hlo;
+				a.hhi = hhi;
+				a.ext = ext;
+				a.slice = slice[ii[0]];
+				arcs.push_back(std::move(a));
 			}
-			log << "Stem fragments: " << frags.size() << "\n";
+			log << "Stem arcs: " << arcs.size() << "\n";
 
-			// stack fragments into stems
-			UnionFind fu(frags.size());
-			for (size_t i = 0; i < frags.size(); ++i)
-				for (size_t j = i + 1; j < frags.size(); ++j)
+			// --- stack arcs into stems (spatial hash on arc centroids)
+			UnionFind fu(arcs.size());
+			{
+				const double cell = std::max(0.05, p.stemMergeDist);
+				std::unordered_map<uint64_t, std::vector<uint32_t>> grid;
+				auto ckey = [](int64_t gx, int64_t gy) { return (uint64_t(gx & 0xFFFFFFFF) << 32) | uint64_t(gy & 0xFFFFFFFF); };
+				for (size_t i = 0; i < arcs.size(); ++i)
+					grid[ckey(int64_t(std::floor(arcs[i].cx / cell)), int64_t(std::floor(arcs[i].cy / cell)))].push_back(uint32_t(i));
+				const int maxSliceGap = std::max(1, int(std::ceil(p.stemMergeGap / sliceH)));
+				for (size_t i = 0; i < arcs.size(); ++i)
 				{
-					if (std::hypot(frags[i].cx - frags[j].cx, frags[i].cy - frags[j].cy) > p.stemMergeDist)
-						continue;
-					double gap = std::max(frags[i].hlo, frags[j].hlo) - std::min(frags[i].hhi, frags[j].hhi);
-					if (gap < p.stemMergeGap)
-						fu.unite(int32_t(i), int32_t(j));
+					int64_t gx = int64_t(std::floor(arcs[i].cx / cell)), gy = int64_t(std::floor(arcs[i].cy / cell));
+					for (int64_t dx = -1; dx <= 1; ++dx)
+						for (int64_t dy = -1; dy <= 1; ++dy)
+						{
+							auto it = grid.find(ckey(gx + dx, gy + dy));
+							if (it == grid.end())
+								continue;
+							for (uint32_t j : it->second)
+							{
+								if (j <= i)
+									continue;
+								int ds = std::abs(arcs[i].slice - arcs[j].slice);
+								double d = std::hypot(arcs[i].cx - arcs[j].cx, arcs[i].cy - arcs[j].cy);
+								// arcs of one ring in the same slice: centroids closer than the ring size
+								double lim = (ds == 0) ? std::min<double>(p.stemMergeDist, 0.5 * (arcs[i].ext + arcs[j].ext)) : p.stemMergeDist;
+								if (ds <= maxSliceGap && d <= lim)
+									fu.unite(int32_t(i), int32_t(j));
+							}
+						}
 				}
+			}
 			std::unordered_map<int32_t, std::vector<size_t>> groups;
-			for (size_t i = 0; i < frags.size(); ++i)
+			for (size_t i = 0; i < arcs.size(); ++i)
 				groups[fu.find(int32_t(i))].push_back(i);
 			for (auto& kv : groups)
 			{
 				Stem st;
 				st.hMin = 1e9;
 				st.hMax = -1e9;
+				std::vector<char> usedSlice;
 				for (auto fi : kv.second)
 				{
-					st.samples.insert(st.samples.end(), frags[fi].idx.begin(), frags[fi].idx.end());
-					st.hMin = std::min<double>(st.hMin, frags[fi].hlo);
-					st.hMax = std::max<double>(st.hMax, frags[fi].hhi);
+					st.samples.insert(st.samples.end(), arcs[fi].idx.begin(), arcs[fi].idx.end());
+					st.hMin = std::min<double>(st.hMin, arcs[fi].hlo);
+					st.hMax = std::max<double>(st.hMax, arcs[fi].hhi);
+					if (arcs[fi].slice >= 0)
+					{
+						if (size_t(arcs[fi].slice) >= usedSlice.size())
+							usedSlice.resize(arcs[fi].slice + 1, 0);
+						usedSlice[arcs[fi].slice] = 1;
+					}
 				}
-				if (st.hMax - st.hMin < p.minStemLength || st.hMin > p.maxStemBaseH || st.samples.size() < 80)
+				int nSl = int(std::count(usedSlice.begin(), usedSlice.end(), 1));
+				if (st.hMax - st.hMin < p.minStemLength || st.hMin > p.maxStemBaseH || st.samples.size() < 60)
 					continue;
-				// axis fit x(h), y(h) (least squares; slope limited to avoid wild extrapolation)
-				double sw = 0, sh1 = 0, shh = 0, sx = 0, sy = 0, shx = 0, shy = 0;
-				for (auto s : st.samples)
-				{
-					double h = sh[s];
-					sw += 1;
-					sh1 += h;
-					shh += h * h;
-					sx += S[s][0];
-					sy += S[s][1];
-					shx += h * S[s][0];
-					shy += h * S[s][1];
-				}
-				double den = sw * shh - sh1 * sh1;
-				if (den > 1e-9)
-				{
-					st.bx = (sw * shx - sh1 * sx) / den;
-					st.by = (sw * shy - sh1 * sy) / den;
-				}
-				st.bx = std::max(-0.5, std::min(0.5, st.bx));
-				st.by = std::max(-0.5, std::min(0.5, st.by));
-				st.ax = (sx - st.bx * sh1) / sw;
-				st.ay = (sy - st.by * sh1) / sw;
+				// visible in enough slices (occlusion tolerant, but not one tall blob)
+				if (nSl < std::max(3, int(0.4 * (st.hMax - st.hMin) / sliceH)))
+					continue;
+				fitAxis(st, st.samples.size(), [&](size_t i, double& x, double& y, double& h) {
+					uint32_t q = st.samples[i];
+					x = S[q][0];
+					y = S[q][1];
+					h = sh[q];
+				});
 				stems.push_back(std::move(st));
+			}
+			for (auto& st : stems)
+				st.circle = stemCircle(st, S, sh, p, 1234u);
+			// merge duplicates (arcs of one thick trunk stacked into two chains, two
+			// overlapping circles cannot be two trees)
+			for (bool merged = true; merged;)
+			{
+				merged = false;
+				for (size_t i = 0; i < stems.size() && !merged; ++i)
+					for (size_t j = i + 1; j < stems.size() && !merged; ++j)
+					{
+						const double h = p.dbhHeight;
+						double d = std::hypot(stems[i].axisX(h) - stems[j].axisX(h), stems[i].axisY(h) - stems[j].axisY(h));
+						double ri = stems[i].circle.r > 0 ? stems[i].circle.r : 0.0, rj = stems[j].circle.r > 0 ? stems[j].circle.r : 0.0;
+						if (d < std::max(p.stemDuplicateDist, ri + rj + 0.05))
+						{
+							Stem& A = stems[i];
+							A.samples.insert(A.samples.end(), stems[j].samples.begin(), stems[j].samples.end());
+							A.hMin = std::min(A.hMin, stems[j].hMin);
+							A.hMax = std::max(A.hMax, stems[j].hMax);
+							fitAxis(A, A.samples.size(), [&](size_t k, double& x, double& y, double& hh) {
+								uint32_t q = A.samples[k];
+								x = S[q][0];
+								y = S[q][1];
+								hh = sh[q];
+							});
+							A.circle = stemCircle(A, S, sh, p, 1234u);
+							stems.erase(stems.begin() + j);
+							merged = true;
+						}
+					}
 			}
 			// deterministic order (by position)
 			std::sort(stems.begin(), stems.end(), [](const Stem& a, const Stem& b) {
@@ -873,95 +971,215 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 			});
 		}
 
-		progress(50, "Growing trees from stems");
 		const float INF = std::numeric_limits<float>::infinity();
 		std::vector<float> cost(nn, INF), pathMax(nn, 0.f);
 		std::vector<int32_t> label(nn, -1);
 		std::vector<char> isStem(nn, 0);
-		using QE = std::pair<float, uint32_t>;
-		std::priority_queue<QE, std::vector<QE>, std::greater<QE>> pq;
-		for (size_t s = 0; s < stems.size(); ++s)
-			for (auto si : stems[s].samples)
-			{
-				uint64_t key = vox.keyOf(S[si][0], S[si][1], S[si][2]);
-				int64_t v = vox.find(key);
-				if (v < 0 || nodeOf[v] == NONE)
-					continue;
-				uint32_t nd = nodeOf[v];
-				if (label[nd] < 0)
-				{
-					label[nd] = int32_t(s);
-					cost[nd] = 0;
-					pathMax[nd] = NH[nd];
-					isStem[nd] = 1;
-					pq.push({0.f, nd});
-				}
-			}
 		const double inv = 1.0 / p.voxelSize;
 		auto edgeCost = [&](uint32_t a, uint32_t b) {
 			double dx = NP[a][0] - NP[b][0], dy = NP[a][1] - NP[b][1], dz = NP[a][2] - NP[b][2];
 			double L = std::sqrt(dx * dx + dy * dy + dz * dz) * inv; // in voxel units
 			return float(std::pow(std::max(L, 1e-3), p.gapPenalty));
 		};
-		size_t settled = 0;
-		while (!pq.empty())
-		{
-			const float c = pq.top().first;
-			const uint32_t u = pq.top().second;
-			pq.pop();
-			if (c > cost[u])
-				continue;
-			if ((++settled & 0x3FFFF) == 0)
-				progress(50 + int(30.0 * settled / std::max<size_t>(1, nn)), "Growing trees from stems");
-			for (int k = 0; k < K; ++k)
+
+		// A node of low vegetation, reached only along low paths and away from its stem,
+		// is labelled understory later; it must not carry the label further, otherwise
+		// shrubs bridge a stem to the trunk of a neighbouring tree and merge the two.
+		auto isBarrier = [&](uint32_t u) {
+			if (isStem[u] || label[u] < 0 || NH[u] >= p.understoryHeight)
+				return false;
+			const Stem& st = stems[label[u]];
+			double h = std::min<double>(NH[u], st.hMax);
+			return std::hypot(NP[u][0] - st.axisX(h), NP[u][1] - st.axisY(h)) > p.understoryDist;
+		};
+
+		// multi-source shortest paths from all stems
+		auto grow = [&](int pctFrom, int pctTo) {
+			std::fill(cost.begin(), cost.end(), INF);
+			std::fill(pathMax.begin(), pathMax.end(), 0.f);
+			std::fill(label.begin(), label.end(), -1);
+			std::fill(isStem.begin(), isStem.end(), 0);
+			using QE = std::pair<float, uint32_t>;
+			std::priority_queue<QE, std::vector<QE>, std::greater<QE>> pq;
+			auto seed = [&](uint32_t nd, size_t s) {
+				if (label[nd] >= 0)
+					return;
+				label[nd] = int32_t(s);
+				cost[nd] = 0;
+				pathMax[nd] = NH[nd];
+				isStem[nd] = 1;
+				pq.push({0.f, nd});
+			};
+			for (size_t s = 0; s < stems.size(); ++s)
 			{
-				uint32_t v = nbr[size_t(u) * K + k];
-				if (v == NONE)
-					break;
-				float nc = c + edgeCost(u, v);
-				if (nc < cost[v])
+				for (auto si : stems[s].samples)
 				{
-					cost[v] = nc;
-					label[v] = label[u];
-					pathMax[v] = std::max(pathMax[u], NH[v]);
-					pq.push({nc, v});
+					int64_t v = vox.find(vox.keyOf(S[si][0], S[si][1], S[si][2]));
+					if (v >= 0 && nodeOf[v] != NONE)
+						seed(nodeOf[v], s);
+				}
+				for (auto nd : stems[s].seedNodes)
+					seed(nd, s);
+			}
+			size_t settled = 0;
+			while (!pq.empty())
+			{
+				const float c = pq.top().first;
+				const uint32_t u = pq.top().second;
+				pq.pop();
+				if (c > cost[u])
+					continue;
+				if ((++settled & 0x3FFFF) == 0)
+					progress(pctFrom + int((pctTo - pctFrom) * double(settled) / std::max<size_t>(1, nn)), "Growing trees from stems");
+				if (isBarrier(u))
+					continue; // understory reached through low vegetation does not propagate
+				for (int k = 0; k < K; ++k)
+				{
+					uint32_t v = nbr[size_t(u) * K + k];
+					if (v == NONE)
+						break;
+					float nc = c + edgeCost(u, v);
+					if (nc < cost[v])
+					{
+						cost[v] = nc;
+						label[v] = label[u];
+						pathMax[v] = std::max(pathMax[u], NH[v]);
+						pq.push({nc, v});
+					}
 				}
 			}
-		}
-		// kNN graph is not symmetric: let unreached nodes pull a label from reached neighbours
-		for (int pass = 0; pass < 50; ++pass)
+			// kNN graph is not symmetric: let unreached nodes pull a label from reached neighbours
+			for (int pass = 0; pass < 50; ++pass)
+			{
+				size_t changed = 0;
+				for (size_t i = 0; i < nn; ++i)
+				{
+					if (label[i] >= 0)
+						continue;
+					float best = INF;
+					uint32_t bj = NONE;
+					for (int k = 0; k < K; ++k)
+					{
+						uint32_t j = nbr[i * K + k];
+						if (j == NONE)
+							break;
+						if (label[j] >= 0 && !isBarrier(j))
+						{
+							float cc = cost[j] + edgeCost(uint32_t(i), j);
+							if (cc < best)
+							{
+								best = cc;
+								bj = j;
+							}
+						}
+					}
+					if (bj != NONE)
+					{
+						label[i] = label[bj];
+						cost[i] = best;
+						pathMax[i] = std::max(pathMax[bj], NH[i]);
+						++changed;
+					}
+				}
+				if (!changed)
+					break;
+			}
+		};
+
+		// Descent analysis: low vegetation that is reached only by climbing up a stem and
+		// descending again (path max height far above the point) is the trunk of a tree
+		// whose stem was not detected - otherwise its whole crown would be merged into the
+		// neighbour. Such trunks become new seeds and the growing is repeated.
+		const int maxRounds = p.descentRounds;
+		for (int round = 0; round <= maxRounds; ++round)
 		{
-			size_t changed = 0;
+			progress(50 + round * 10, round == 0 ? "Growing trees from stems" : "Re-growing with recovered stems");
+			grow(50 + round * 10, 58 + round * 10);
+			if (round == maxRounds || stems.empty())
+				break;
+			const float lowH = float(p.maxStemBaseH + 1.0);
+			std::vector<char> flag(nn, 0);
+			for (size_t i = 0; i < nn; ++i)
+				if (label[i] >= 0 && !isStem[i] && NH[i] < lowH && pathMax[i] - NH[i] > p.descentMin)
+				{
+					const Stem& st = stems[label[i]];
+					double h = std::min<double>(NH[i], st.hMax);
+					if (std::hypot(NP[i][0] - st.axisX(h), NP[i][1] - st.axisY(h)) > 0.5 * p.understoryDist)
+						flag[i] = 1;
+				}
+			UnionFind duf(nn);
 			for (size_t i = 0; i < nn; ++i)
 			{
-				if (label[i] >= 0)
+				if (!flag[i])
 					continue;
-				float best = INF;
-				uint32_t bj = NONE;
 				for (int k = 0; k < K; ++k)
 				{
 					uint32_t j = nbr[i * K + k];
 					if (j == NONE)
 						break;
-					if (label[j] >= 0)
-					{
-						float cc = cost[j] + edgeCost(uint32_t(i), j);
-						if (cc < best)
-						{
-							best = cc;
-							bj = j;
-						}
-					}
-				}
-				if (bj != NONE)
-				{
-					label[i] = label[bj];
-					cost[i] = best;
-					pathMax[i] = std::max(pathMax[bj], NH[i]);
-					++changed;
+					if (flag[j])
+						duf.unite(int32_t(i), int32_t(j));
 				}
 			}
-			if (!changed)
+			std::unordered_map<int32_t, std::vector<uint32_t>> dcl;
+			for (size_t i = 0; i < nn; ++i)
+				if (flag[i])
+					dcl[duf.find(int32_t(i))].push_back(uint32_t(i));
+			size_t added = 0;
+			for (auto& kv : dcl)
+			{
+				auto& ii = kv.second;
+				if (ii.size() < 20)
+					continue;
+				float hlo = 1e9f, hhi = -1e9f;
+				for (auto i : ii)
+				{
+					hlo = std::min(hlo, NH[i]);
+					hhi = std::max(hhi, NH[i]);
+				}
+				if (hlo > p.maxStemBaseH || hhi - hlo < 0.75 * p.minStemLength)
+					continue;
+				// trunk-like: the lowest metre must be narrow (shrubs are wide)
+				float xlo = 1e9f, xhi = -1e9f, ylo = 1e9f, yhi = -1e9f;
+				std::vector<uint32_t> trunk;
+				for (auto i : ii)
+					if (NH[i] <= hlo + 1.0f)
+					{
+						xlo = std::min(xlo, NP[i][0]);
+						xhi = std::max(xhi, NP[i][0]);
+						ylo = std::min(ylo, NP[i][1]);
+						yhi = std::max(yhi, NP[i][1]);
+						trunk.push_back(i);
+					}
+				if (std::max(xhi - xlo, yhi - ylo) > p.maxStemWidth + 2 * p.voxelSize)
+					continue;
+				Stem st;
+				st.fromDescent = true;
+				st.hMin = hlo;
+				st.hMax = hhi;
+				st.seedNodes = trunk;
+				fitAxis(st, trunk.size(), [&](size_t k, double& x, double& y, double& h) {
+					x = NP[trunk[k]][0];
+					y = NP[trunk[k]][1];
+					h = NH[trunk[k]];
+				});
+				// stem-surface samples of this trunk (for DBH)
+				std::vector<nanoflann::ResultItem<uint32_t, float>> nb;
+				for (double h = hlo; h <= hhi; h += 0.25)
+				{
+					float q[3] = {float(st.axisX(h)), float(st.axisY(h)), 0.f};
+					q[2] = float(dtm.height(q[0], q[1]) + h);
+					nb.clear();
+					sTree.radiusSearch(q, float(std::pow(0.5 * p.maxStemWidth, 2)), nb);
+					for (auto& r : nb)
+						if (cand[r.first] && std::abs(sh[r.first] - h) <= 0.125)
+							st.samples.push_back(r.first);
+				}
+				stems.push_back(std::move(st));
+				++added;
+			}
+			log << "Hidden stems recovered (round " << (round + 1) << "): " << added << "\n";
+			if (!added)
 				break;
 		}
 
@@ -980,7 +1198,7 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 			}
 			double h = NH[i];
 			double dx = NP[i][0] - st.axisX(std::min(h, st.hMax)), dy = NP[i][1] - st.axisY(std::min(h, st.hMax));
-			if (pathMax[i] < p.understoryHeight && std::hypot(dx, dy) > p.understoryDist)
+			if (h < p.understoryHeight && std::hypot(dx, dy) > p.understoryDist)
 			{
 				label[i] = -1;
 				ncls[i] = CLS_UNDERSTORY;
@@ -995,57 +1213,65 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 		int32_t nextLabel = int32_t(stems.size());
 		std::vector<char> extraTree; // per label >= stems.size()
 		{
+			// only vegetation above the understory layer can form a stem-less tree; otherwise
+			// a continuous shrub layer would chain everything into one "tree"
+			auto eligible = [&](size_t i) { return label[i] < 0 && ncls[i] != CLS_UNDERSTORY && NH[i] >= p.understoryHeight; };
 			UnionFind uf(nn);
 			for (size_t i = 0; i < nn; ++i)
 			{
-				if (label[i] >= 0)
+				if (!eligible(i))
 					continue;
 				for (int k = 0; k < K; ++k)
 				{
 					uint32_t j = nbr[i * K + k];
 					if (j == NONE)
 						break;
-					if (label[j] < 0)
+					if (eligible(j))
 						uf.unite(int32_t(i), int32_t(j));
 				}
 			}
-			std::unordered_map<int32_t, std::pair<float, float>> ext; // root -> (hmin, hmax)
+			struct Ext
+			{
+				float hmin, hmax;
+				size_t n;
+			};
+			std::unordered_map<int32_t, Ext> ext;
 			for (size_t i = 0; i < nn; ++i)
-				if (label[i] < 0)
+				if (eligible(i))
 				{
 					auto r = uf.find(int32_t(i));
 					auto it = ext.find(r);
 					if (it == ext.end())
-						ext[r] = {NH[i], NH[i]};
+						ext[r] = {NH[i], NH[i], 1};
 					else
 					{
-						it->second.first = std::min(it->second.first, NH[i]);
-						it->second.second = std::max(it->second.second, NH[i]);
+						it->second.hmin = std::min(it->second.hmin, NH[i]);
+						it->second.hmax = std::max(it->second.hmax, NH[i]);
+						++it->second.n;
 					}
 				}
 			std::unordered_map<int32_t, int32_t> newLabel;
 			for (auto& kv : ext)
 			{
-				float hmin = kv.second.first, hmax = kv.second.second;
-				if (p.detectStemlessTrees && hmax >= p.minTreeHeight && hmin <= p.understoryHeight)
+				const Ext& e = kv.second;
+				if (p.detectStemlessTrees && e.hmax >= p.minTreeHeight && e.hmin <= p.understoryHeight + 1.0 && e.hmax - e.hmin >= 1.5 && e.n >= 50)
 					newLabel[kv.first] = nextLabel++;
 			}
 			for (size_t i = 0; i < nn; ++i)
 			{
 				if (label[i] >= 0)
 					continue;
-				auto r = uf.find(int32_t(i));
-				auto it = newLabel.find(r);
-				if (it != newLabel.end())
+				if (eligible(i))
 				{
-					label[i] = it->second;
-					ncls[i] = CLS_CROWN;
+					auto it = newLabel.find(uf.find(int32_t(i)));
+					if (it != newLabel.end())
+					{
+						label[i] = it->second;
+						ncls[i] = CLS_CROWN;
+						continue;
+					}
 				}
-				else
-				{
-					float hmax = ext[r].second;
-					ncls[i] = (hmax < p.minTreeHeight || NH[i] < p.understoryHeight) ? CLS_UNDERSTORY : CLS_UNCLASSIFIED;
-				}
+				ncls[i] = (NH[i] < p.understoryHeight) ? CLS_UNDERSTORY : CLS_UNCLASSIFIED;
 			}
 			log << "Stem-less tall clusters added as trees: " << newLabel.size() << "\n";
 		}
@@ -1098,23 +1324,8 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 				T.x = bx + gmin[0];
 				T.y = by + gmin[1];
 				T.z = dtm.height(float(bx), float(by)) + gmin[2];
-				// DBH: circle fit on the stem-surface samples around breast height
-				// (band widened progressively when occluded)
-				double h0 = p.dbhHeight;
-				std::vector<std::array<float, 2>> ring;
-				for (double band = p.dbhBand; band <= 0.6 && ring.size() < 25; band += 0.1)
-				{
-					ring.clear();
-					for (auto s : st.samples)
-						if (std::abs(sh[s] - h0) <= band)
-						{
-							// remove the lean so that a wider band still projects onto one circle
-							double dh = sh[s] - h0;
-							ring.push_back({float(S[s][0] - st.bx * dh), float(S[s][1] - st.by * dh)});
-						}
-				}
-				Circle c = fitCircleRobust(ring, 0.02, p.maxStemWidth / 2, std::max(0.01, p.stemSampling * 0.6), 1234u + l);
-				if (c.r > 0 && c.coverage >= 120 && c.rmse < 0.25 * c.r + 0.01)
+				Circle c = stemCircle(st, S, sh, p, 1234u + uint32_t(l));
+				if (c.r > 0)
 				{
 					T.dbh = 2 * c.r;
 					T.dbhRmse = c.rmse;

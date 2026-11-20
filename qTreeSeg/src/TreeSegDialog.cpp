@@ -46,8 +46,9 @@ TreeSegDialog::TreeSegDialog(QWidget* parent)
 	m_graphRadius = spin(0.05, 1.0, 0.01, 2, "m", "Max. edge length of the graph = largest gap that can be bridged inside a tree.");
 	m_gapPenalty = spin(1.0, 4.0, 0.1, 1, "", "Edge cost = length^p. Higher values make crossing gaps between crowns more expensive (better separation of touching crowns).");
 
-	m_underH = spin(0.0, 10.0, 0.1, 2, "m", "Vegetation connected to a tree only below this height ...");
-	m_underDist = spin(0.0, 10.0, 0.1, 2, "m", "... and farther than this from its stem is labelled understory.");
+	m_underH = spin(0.0, 10.0, 0.1, 2, "m", "Vegetation lower than this ... (for solitary trees with low branches use e.g. 0.5 m)");
+	m_underDist = spin(0.0, 10.0, 0.1, 2, "m", "... and farther than this from a stem is understory. It also cannot connect a stem to the trunk of a neighbouring tree.");
+	m_descent = spin(0.0, 20.0, 0.5, 1, "m", "Hidden stem recovery: low vegetation reached only by descending at least this much from a crown is treated as the trunk of a tree whose stem was not detected. 0 = off.");
 	m_minTreeH = spin(0.5, 50.0, 0.5, 2, "m", "Trees lower than this are relabelled as understory.");
 	m_stemless = new QCheckBox("Create trees from tall clusters without a detected stem");
 
@@ -85,6 +86,7 @@ TreeSegDialog::TreeSegDialog(QWidget* parent)
 	auto* fGrow = new QFormLayout(gGrow);
 	fGrow->addRow("Gap tolerance", m_graphRadius);
 	fGrow->addRow("Gap penalty", m_gapPenalty);
+	fGrow->addRow("Hidden stem descent", m_descent);
 
 	auto* gUnd = new QGroupBox("Understory");
 	auto* fUnd = new QFormLayout(gUnd);
@@ -143,6 +145,7 @@ void TreeSegDialog::resetDefaults()
 	m_maxStemWidth->setValue(p.maxStemWidth);
 	m_graphRadius->setValue(p.graphRadius);
 	m_gapPenalty->setValue(p.gapPenalty);
+	m_descent->setValue(p.descentRounds > 0 ? p.descentMin : 0.0);
 	m_underH->setValue(p.understoryHeight);
 	m_underDist->setValue(p.understoryDist);
 	m_minTreeH->setValue(p.minTreeHeight);
@@ -166,6 +169,8 @@ treeseg::Params TreeSegDialog::params() const
 	p.maxStemWidth = m_maxStemWidth->value();
 	p.graphRadius = m_graphRadius->value();
 	p.gapPenalty = m_gapPenalty->value();
+	p.descentMin = m_descent->value();
+	p.descentRounds = (m_descent->value() > 0) ? 2 : 0;
 	p.understoryHeight = m_underH->value();
 	p.understoryDist = m_underDist->value();
 	p.minTreeHeight = m_minTreeH->value();
@@ -183,7 +188,7 @@ QString TreeSegDialog::csvPath() const { return m_saveCsv->isChecked() ? m_csvPa
 void TreeSegDialog::loadSettings()
 {
 	QSettings s;
-	s.beginGroup("qTreeSeg");
+	s.beginGroup("qTreeSeg2");
 	auto ld = [&](QDoubleSpinBox* w, const char* k) { w->setValue(s.value(k, w->value()).toDouble()); };
 	ld(m_voxel, "voxel");
 	ld(m_groundTol, "groundTol");
@@ -195,6 +200,7 @@ void TreeSegDialog::loadSettings()
 	ld(m_maxStemWidth, "maxStemWidth");
 	ld(m_graphRadius, "graphRadius");
 	ld(m_gapPenalty, "gapPenalty");
+	ld(m_descent, "descent");
 	ld(m_underH, "underH");
 	ld(m_underDist, "underDist");
 	ld(m_minTreeH, "minTreeH");
@@ -210,7 +216,7 @@ void TreeSegDialog::loadSettings()
 void TreeSegDialog::saveSettings() const
 {
 	QSettings s;
-	s.beginGroup("qTreeSeg");
+	s.beginGroup("qTreeSeg2");
 	s.setValue("voxel", m_voxel->value());
 	s.setValue("groundTol", m_groundTol->value());
 	s.setValue("stemMinH", m_stemMinH->value());
@@ -221,6 +227,7 @@ void TreeSegDialog::saveSettings() const
 	s.setValue("maxStemWidth", m_maxStemWidth->value());
 	s.setValue("graphRadius", m_graphRadius->value());
 	s.setValue("gapPenalty", m_gapPenalty->value());
+	s.setValue("descent", m_descent->value());
 	s.setValue("underH", m_underH->value());
 	s.setValue("underDist", m_underDist->value());
 	s.setValue("minTreeH", m_minTreeH->value());
