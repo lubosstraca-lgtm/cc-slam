@@ -1,16 +1,24 @@
 #include "TreeSegDialog.h"
 
+#include <QButtonGroup>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QRadioButton>
+#include <QRegularExpression>
 #include <QSettings>
+#include <QSpinBox>
+#include <QStackedWidget>
+#include <QTabWidget>
 #include <QVBoxLayout>
 
 namespace
@@ -26,91 +34,383 @@ QDoubleSpinBox* spin(double minV, double maxV, double step, int decimals, const 
 	s->setToolTip(tip);
 	return s;
 }
+
+QSpinBox* ispin(int minV, int maxV, const QString& tip)
+{
+	auto* s = new QSpinBox;
+	s->setRange(minV, maxV);
+	s->setToolTip(tip);
+	return s;
+}
+
+QHBoxLayout* fileRow(QWidget* parent, QLineEdit* edit, QWidget* lead, const QString& title, const QString& filter, QCheckBox* toCheck)
+{
+	auto* h = new QHBoxLayout;
+	if (lead)
+		h->addWidget(lead);
+	h->addWidget(edit, 1);
+	auto* b = new QPushButton("...");
+	b->setMaximumWidth(30);
+	QObject::connect(b, &QPushButton::clicked, parent, [=]() {
+		QString f = QFileDialog::getSaveFileName(parent, title, edit->text(), filter);
+		if (!f.isEmpty())
+		{
+			edit->setText(f);
+			if (toCheck)
+				toCheck->setChecked(true);
+		}
+	});
+	h->addWidget(b);
+	return h;
+}
+
+// checkbox + value in one row
+QWidget* withValue(QCheckBox* c, QWidget* v, QWidget* v2 = nullptr, const QString& l2 = QString())
+{
+	auto* w = new QWidget;
+	auto* h = new QHBoxLayout(w);
+	h->setContentsMargins(0, 0, 0, 0);
+	h->addWidget(c);
+	h->addStretch();
+	h->addWidget(v);
+	if (v2)
+	{
+		if (!l2.isEmpty())
+			h->addWidget(new QLabel(l2));
+		h->addWidget(v2);
+	}
+	QObject::connect(c, &QCheckBox::toggled, v, &QWidget::setEnabled);
+	if (v2)
+		QObject::connect(c, &QCheckBox::toggled, v2, &QWidget::setEnabled);
+	return w;
+}
 } // namespace
+
+// =====================================================================================
+// DXF options
+
+DxfOptionsWidget::DxfOptionsWidget(bool withEnableSwitch, QWidget* parent)
+    : QWidget(parent)
+{
+	auto* main = new QVBoxLayout(this);
+	m_path = new QLineEdit;
+	if (withEnableSwitch)
+	{
+		m_enable = new QCheckBox("Exportovať DXF");
+		main->addLayout(fileRow(this, m_path, m_enable, "DXF", "DXF (*.dxf)", m_enable));
+	}
+	else
+	{
+		main->addLayout(fileRow(this, m_path, new QLabel("Súbor DXF:"), "DXF", "DXF (*.dxf)", nullptr));
+	}
+
+	m_body = new QWidget;
+	auto* cols = new QHBoxLayout(m_body);
+	cols->setContentsMargins(0, 0, 0, 0);
+	main->addWidget(m_body);
+
+	// --- trees (2D)
+	auto* gTree = new QGroupBox("Stromy – pôdorys");
+	auto* vTree = new QVBoxLayout(gTree);
+	m_crowns = new QCheckBox("Priemet koruny (vrstva KORUNY)");
+	m_crownHull = new QRadioButton("konvexný obal");
+	m_crownCircle = new QRadioButton("kružnica (priemer z plochy koruny)");
+	m_crownAtHeight = new QRadioButton("vo výške najširšieho miesta koruny");
+	m_crownOnTerrain = new QRadioButton("na teréne");
+	auto* bgShape = new QButtonGroup(this);
+	bgShape->addButton(m_crownHull);
+	bgShape->addButton(m_crownCircle);
+	auto* bgZ = new QButtonGroup(this);
+	bgZ->addButton(m_crownAtHeight);
+	bgZ->addButton(m_crownOnTerrain);
+	auto* crownOpts = new QWidget;
+	auto* gl = new QGridLayout(crownOpts);
+	gl->setContentsMargins(20, 0, 0, 0);
+	gl->addWidget(new QLabel("Tvar:"), 0, 0);
+	gl->addWidget(m_crownHull, 0, 1);
+	gl->addWidget(m_crownCircle, 1, 1);
+	gl->addWidget(new QLabel("Výška:"), 2, 0);
+	gl->addWidget(m_crownAtHeight, 2, 1);
+	gl->addWidget(m_crownOnTerrain, 3, 1);
+	connect(m_crowns, &QCheckBox::toggled, crownOpts, &QWidget::setEnabled);
+	m_stemPoints = new QCheckBox("Poloha kmeňa – bod pri zemi (KMENE)");
+	m_dbh = new QCheckBox("Kruh DBH vo výške 1,3 m (KMENE_DBH)");
+	m_labels = new QCheckBox("Textový popis: číslo, výška, DBH (POPIS)");
+	m_blocks = new QCheckBox("Blok STROM s atribútmi (STROMY)");
+	m_blocks->setToolTip("Atribúty: CISLO, VYSKA, DBH_CM, KORUNA_PRIEMER, KORUNA_PLOCHA, KMEN_NAJDENY");
+	m_textH = spin(0.05, 5.0, 0.05, 2, "m", "Výška textu popisov");
+	vTree->addWidget(m_crowns);
+	vTree->addWidget(crownOpts);
+	vTree->addWidget(m_stemPoints);
+	vTree->addWidget(m_dbh);
+	vTree->addWidget(m_labels);
+	vTree->addWidget(m_blocks);
+	auto* th = new QHBoxLayout;
+	th->addWidget(new QLabel("Výška textu"));
+	th->addStretch();
+	th->addWidget(m_textH);
+	vTree->addLayout(th);
+	vTree->addStretch();
+
+	// --- trees (3D)
+	auto* g3 = new QGroupBox("Stromy – 3D tvar");
+	auto* v3 = new QVBoxLayout(g3);
+	m_axis = new QCheckBox("Os kmeňa (KMENE_OS)");
+	m_sections = new QCheckBox("Rezy kmeňa po (KMENE_REZY)");
+	m_sectionStep = spin(0.1, 10.0, 0.5, 2, "m", "Interval priečnych rezov kmeňa (kružnice)");
+	m_layers = new QCheckBox("Rezy korunou po (KORUNY_REZY)");
+	m_layerStep = spin(0.25, 20.0, 0.5, 2, "m", "Interval vodorovných obrysov koruny");
+	m_skeleton = new QCheckBox("Kostra: konáre a vedľajšie kmene (KOSTRA)");
+	m_minBranch = spin(0.2, 20.0, 0.5, 1, "m", "Kratšie bočné konáre sa vynechajú");
+	m_branchOrder = ispin(0, 5, "0 = len hlavná os, 1 = + konáre, 2 = + ich konáre ...");
+	v3->addWidget(m_axis);
+	v3->addWidget(withValue(m_sections, m_sectionStep));
+	v3->addWidget(withValue(m_layers, m_layerStep));
+	v3->addWidget(m_skeleton);
+	auto* skOpts = new QWidget;
+	auto* sk = new QFormLayout(skOpts);
+	sk->setContentsMargins(20, 0, 0, 0);
+	sk->addRow("Min. dĺžka konára", m_minBranch);
+	sk->addRow("Úroveň vetvenia", m_branchOrder);
+	connect(m_skeleton, &QCheckBox::toggled, skOpts, &QWidget::setEnabled);
+	v3->addWidget(skOpts);
+	v3->addStretch();
+
+	// --- terrain
+	auto* gT = new QGroupBox("Terén a podrast");
+	auto* vT = new QVBoxLayout(gT);
+	m_contours = new QCheckBox("Vrstevnice po");
+	m_contourStep = spin(0.05, 50.0, 0.25, 2, "m", "Interval vrstevníc (VRSTEVNICE)");
+	m_majorEvery = ispin(1, 50, "Každá n-tá vrstevnica je hlavná (VRSTEVNICE_HLAVNE)");
+	m_spots = new QCheckBox("Body terénu s kótami po");
+	m_spotStep = spin(0.5, 200.0, 1.0, 1, "m", "Rozostup bodov terénu (TEREN_BODY, TEREN_KOTY)");
+	m_understory = new QCheckBox("Obrysy podrastu (PODRAST)");
+	vT->addWidget(withValue(m_contours, m_contourStep, m_majorEvery, "hlavná každá"));
+	vT->addWidget(withValue(m_spots, m_spotStep));
+	vT->addWidget(m_understory);
+	vT->addStretch();
+
+	auto* right = new QVBoxLayout;
+	right->addWidget(g3);
+	right->addWidget(gT);
+	cols->addWidget(gTree);
+	cols->addLayout(right);
+
+	if (m_enable)
+		connect(m_enable, &QCheckBox::toggled, this, &DxfOptionsWidget::updateEnabled);
+	resetDefaults();
+	loadSettings();
+}
+
+void DxfOptionsWidget::updateEnabled()
+{
+	bool on = !m_enable || m_enable->isChecked();
+	m_body->setEnabled(on);
+	m_path->setEnabled(on);
+}
+
+void DxfOptionsWidget::resetDefaults()
+{
+	treeseg::DxfOptions o;
+	treeseg::AnalysisParams ap;
+	if (m_enable)
+		m_enable->setChecked(false);
+	m_crowns->setChecked(o.crowns);
+	(o.crownAsCircle ? m_crownCircle : m_crownHull)->setChecked(true);
+	(o.crownAtWidestHeight ? m_crownAtHeight : m_crownOnTerrain)->setChecked(true);
+	m_stemPoints->setChecked(o.stemPoints);
+	m_dbh->setChecked(o.dbhCircles);
+	m_labels->setChecked(o.labels);
+	m_blocks->setChecked(o.blocks);
+	m_axis->setChecked(o.stemAxis);
+	m_sections->setChecked(o.stemSections);
+	m_sectionStep->setValue(ap.stemSectionStep);
+	m_layers->setChecked(o.crownLayers);
+	m_layerStep->setValue(ap.crownLayerStep);
+	m_skeleton->setChecked(o.skeleton);
+	m_minBranch->setValue(ap.minBranchLength);
+	m_branchOrder->setValue(ap.skeletonMaxOrder);
+	m_contours->setChecked(o.contours);
+	m_contourStep->setValue(o.contourStep);
+	m_majorEvery->setValue(o.majorEvery);
+	m_spots->setChecked(o.spotHeights);
+	m_spotStep->setValue(o.spotSpacing);
+	m_understory->setChecked(o.understory);
+	m_textH->setValue(o.textHeight);
+	updateEnabled();
+}
+
+bool DxfOptionsWidget::exportEnabled() const { return (!m_enable || m_enable->isChecked()) && !m_path->text().trimmed().isEmpty(); }
+QString DxfOptionsWidget::path() const { return m_path->text().trimmed(); }
+
+treeseg::DxfOptions DxfOptionsWidget::options() const
+{
+	treeseg::DxfOptions o;
+	o.crowns = m_crowns->isChecked();
+	o.crownAsCircle = m_crownCircle->isChecked();
+	o.crownAtWidestHeight = m_crownAtHeight->isChecked();
+	o.stemPoints = m_stemPoints->isChecked();
+	o.dbhCircles = m_dbh->isChecked();
+	o.labels = m_labels->isChecked();
+	o.blocks = m_blocks->isChecked();
+	o.stemAxis = m_axis->isChecked();
+	o.stemSections = m_sections->isChecked();
+	o.crownLayers = m_layers->isChecked();
+	o.skeleton = m_skeleton->isChecked();
+	o.contours = m_contours->isChecked();
+	o.contourStep = m_contourStep->value();
+	o.majorEvery = m_majorEvery->value();
+	o.spotHeights = m_spots->isChecked();
+	o.spotSpacing = m_spotStep->value();
+	o.understory = m_understory->isChecked();
+	o.textHeight = m_textH->value();
+	return o;
+}
+
+void DxfOptionsWidget::applyTo(treeseg::AnalysisParams& ap) const
+{
+	ap.stemSectionStep = m_sectionStep->value();
+	ap.crownLayerStep = m_layers->isChecked() ? m_layerStep->value() : 0.0;
+	ap.computeSkeleton = m_skeleton->isChecked();
+	ap.minBranchLength = m_minBranch->value();
+	ap.skeletonMaxOrder = m_branchOrder->value();
+}
+
+void DxfOptionsWidget::loadSettings()
+{
+	QSettings s;
+	s.beginGroup("qTreeSegDxf");
+	auto b = [&](QCheckBox* w, const char* k) { w->setChecked(s.value(k, w->isChecked()).toBool()); };
+	auto d = [&](QDoubleSpinBox* w, const char* k) { w->setValue(s.value(k, w->value()).toDouble()); };
+	auto i = [&](QSpinBox* w, const char* k) { w->setValue(s.value(k, w->value()).toInt()); };
+	if (m_enable)
+		b(m_enable, "enable");
+	m_path->setText(s.value("path", m_path->text()).toString());
+	b(m_crowns, "crowns");
+	(s.value("crownCircle", m_crownCircle->isChecked()).toBool() ? m_crownCircle : m_crownHull)->setChecked(true);
+	(s.value("crownAtHeight", m_crownAtHeight->isChecked()).toBool() ? m_crownAtHeight : m_crownOnTerrain)->setChecked(true);
+	b(m_stemPoints, "stemPoints");
+	b(m_dbh, "dbh");
+	b(m_labels, "labels");
+	b(m_blocks, "blocks");
+	b(m_axis, "axis");
+	b(m_sections, "sections");
+	d(m_sectionStep, "sectionStep");
+	b(m_layers, "layers");
+	d(m_layerStep, "layerStep");
+	b(m_skeleton, "skeleton");
+	d(m_minBranch, "minBranch");
+	i(m_branchOrder, "branchOrder");
+	b(m_contours, "contours");
+	d(m_contourStep, "contourStep");
+	i(m_majorEvery, "majorEvery");
+	b(m_spots, "spots");
+	d(m_spotStep, "spotStep");
+	b(m_understory, "understory");
+	d(m_textH, "textH");
+	s.endGroup();
+	updateEnabled();
+}
+
+void DxfOptionsWidget::saveSettings() const
+{
+	QSettings s;
+	s.beginGroup("qTreeSegDxf");
+	if (m_enable)
+		s.setValue("enable", m_enable->isChecked());
+	s.setValue("path", m_path->text());
+	s.setValue("crowns", m_crowns->isChecked());
+	s.setValue("crownCircle", m_crownCircle->isChecked());
+	s.setValue("crownAtHeight", m_crownAtHeight->isChecked());
+	s.setValue("stemPoints", m_stemPoints->isChecked());
+	s.setValue("dbh", m_dbh->isChecked());
+	s.setValue("labels", m_labels->isChecked());
+	s.setValue("blocks", m_blocks->isChecked());
+	s.setValue("axis", m_axis->isChecked());
+	s.setValue("sections", m_sections->isChecked());
+	s.setValue("sectionStep", m_sectionStep->value());
+	s.setValue("layers", m_layers->isChecked());
+	s.setValue("layerStep", m_layerStep->value());
+	s.setValue("skeleton", m_skeleton->isChecked());
+	s.setValue("minBranch", m_minBranch->value());
+	s.setValue("branchOrder", m_branchOrder->value());
+	s.setValue("contours", m_contours->isChecked());
+	s.setValue("contourStep", m_contourStep->value());
+	s.setValue("majorEvery", m_majorEvery->value());
+	s.setValue("spots", m_spots->isChecked());
+	s.setValue("spotStep", m_spotStep->value());
+	s.setValue("understory", m_understory->isChecked());
+	s.setValue("textH", m_textH->value());
+	s.endGroup();
+}
+
+// =====================================================================================
+// segmentation dialog
 
 TreeSegDialog::TreeSegDialog(QWidget* parent)
     : QDialog(parent)
 {
-	setWindowTitle("TreeSeg - individual tree segmentation");
+	setWindowTitle("TreeSeg – segmentácia stromov");
 
-	m_voxel = spin(0.02, 0.5, 0.01, 3, "m", "Working resolution of the growing graph. 5 cm for dense SLAM/TLS, 8-10 cm for very large clouds.");
-	m_groundTol = spin(0.0, 1.0, 0.05, 2, "m", "Points lower than this above the terrain model are labelled ground.");
+	m_voxel = spin(0.02, 0.5, 0.01, 3, "m", "Pracovné rozlíšenie grafu. 5 cm pre husté SLAM/TLS, 8–10 cm pre veľmi veľké mračná.");
+	m_groundTol = spin(0.0, 1.0, 0.05, 2, "m", "Body nižšie nad DTM sú terén.");
+	m_stemMinH = spin(0.0, 5.0, 0.1, 2, "m", "Spodná hranica pásma hľadania kmeňov (výška nad terénom).");
+	m_stemMaxH = spin(1.0, 20.0, 0.5, 2, "m", "Horná hranica pásma hľadania kmeňov.");
+	m_verticality = spin(0.5, 0.99, 0.01, 2, "", "Min. zvislosť povrchu kmeňa (1-|nz|). Nižšia = viac kmeňov, aj falošných.");
+	m_minStemLength = spin(0.3, 10.0, 0.1, 2, "m", "Min. viditeľná výška kmeňa. Nižšia hodnota nájde viac kmeňov v zakrytých porastoch.");
+	m_maxStemBase = spin(0.3, 10.0, 0.1, 2, "m", "Kmeň musí byť viditeľný pod touto výškou.");
+	m_maxStemWidth = spin(0.1, 3.0, 0.05, 2, "m", "Max. priemer kmeňa.");
+	m_graphRadius = spin(0.05, 1.0, 0.01, 2, "m", "Najväčšia medzera, ktorú môže strom preklenúť.");
+	m_gapPenalty = spin(1.0, 4.0, 0.1, 1, "", "Cena hrany = dĺžka^p. Vyššia hodnota lepšie oddelí dotýkajúce sa koruny.");
+	m_descent = spin(0.0, 20.0, 0.5, 1, "m", "Obnova skrytých kmeňov: nízka vegetácia dosiahnuteľná len zostupom aspoň o túto hodnotu z koruny je kmeň nenájdeného stromu. 0 = vypnuté.");
+	m_underH = spin(0.0, 10.0, 0.1, 2, "m", "Vegetácia nižšie ako táto výška ... (pri solitéroch s nízkymi konármi napr. 0,5 m)");
+	m_underDist = spin(0.0, 10.0, 0.1, 2, "m", "... a ďalej od kmeňa je podrast. Cez podrast sa susedné stromy nespájajú.");
+	m_minTreeH = spin(0.5, 50.0, 0.5, 2, "m", "Nižšie stromy sa preradia do podrastu.");
+	m_stemless = new QCheckBox("Vytvoriť stromy aj z vysokých zhlukov bez nájdeného kmeňa");
+	m_firstNumber = ispin(1, 999999, "Číslo prvého stromu (napr. pokračovanie existujúcej inventarizácie)");
 
-	m_stemMinH = spin(0.0, 5.0, 0.1, 2, "m", "Lower limit of the stem search band (height above ground).");
-	m_stemMaxH = spin(1.0, 20.0, 0.5, 2, "m", "Upper limit of the stem search band.");
-	m_verticality = spin(0.5, 0.99, 0.01, 2, "", "Minimal verticality (1-|nz|) of stem surface points. Lower = more stems, more false positives.");
-	m_minStemLength = spin(0.3, 10.0, 0.1, 2, "m", "Minimal visible vertical extent of a stem. Lower values find more stems in occluded stands.");
-	m_maxStemBase = spin(0.3, 10.0, 0.1, 2, "m", "A stem must be visible below this height above ground.");
-	m_maxStemWidth = spin(0.1, 3.0, 0.05, 2, "m", "Maximal stem diameter (also limits fragment width).");
-
-	m_graphRadius = spin(0.05, 1.0, 0.01, 2, "m", "Max. edge length of the graph = largest gap that can be bridged inside a tree.");
-	m_gapPenalty = spin(1.0, 4.0, 0.1, 1, "", "Edge cost = length^p. Higher values make crossing gaps between crowns more expensive (better separation of touching crowns).");
-
-	m_underH = spin(0.0, 10.0, 0.1, 2, "m", "Vegetation lower than this ... (for solitary trees with low branches use e.g. 0.5 m)");
-	m_underDist = spin(0.0, 10.0, 0.1, 2, "m", "... and farther than this from a stem is understory. It also cannot connect a stem to the trunk of a neighbouring tree.");
-	m_descent = spin(0.0, 20.0, 0.5, 1, "m", "Hidden stem recovery: low vegetation reached only by descending at least this much from a crown is treated as the trunk of a tree whose stem was not detected. 0 = off.");
-	m_minTreeH = spin(0.5, 50.0, 0.5, 2, "m", "Trees lower than this are relabelled as understory.");
-	m_stemless = new QCheckBox("Create trees from tall clusters without a detected stem");
-
-	m_addHag = new QCheckBox("Add 'Height above ground' scalar field");
-	m_split = new QCheckBox("Export each tree as a separate cloud");
-	m_splitUnder = new QCheckBox("Export ground / understory as separate clouds");
-	m_saveCsv = new QCheckBox("Save tree table (CSV)");
+	m_addHag = new QCheckBox("Pridať scalar field 'HeightAboveGround'");
+	m_split = new QCheckBox("Každý strom ako samostatné mračno");
+	m_splitUnder = new QCheckBox("Terén a podrast ako samostatné mračná");
+	m_saveCsv = new QCheckBox("Uložiť tabuľku stromov (CSV)");
 	m_csvPath = new QLineEdit;
-	auto* browse = new QPushButton("...");
-	browse->setMaximumWidth(30);
-	connect(browse, &QPushButton::clicked, this, [this]() {
-		QString f = QFileDialog::getSaveFileName(this, "Tree table", m_csvPath->text(), "CSV (*.csv)");
-		if (!f.isEmpty())
-		{
-			m_csvPath->setText(f);
-			m_saveCsv->setChecked(true);
-		}
-	});
 
-	auto* gGen = new QGroupBox("General");
+	auto* gGen = new QGroupBox("Všeobecné");
 	auto* fGen = new QFormLayout(gGen);
-	fGen->addRow("Voxel size", m_voxel);
-	fGen->addRow("Ground tolerance", m_groundTol);
+	fGen->addRow("Veľkosť voxelu", m_voxel);
+	fGen->addRow("Tolerancia terénu", m_groundTol);
+	fGen->addRow("Číslovať od", m_firstNumber);
 
-	auto* gStem = new QGroupBox("Stem detection");
+	auto* gStem = new QGroupBox("Detekcia kmeňov");
 	auto* fStem = new QFormLayout(gStem);
-	fStem->addRow("Search band from", m_stemMinH);
-	fStem->addRow("Search band to", m_stemMaxH);
-	fStem->addRow("Min. verticality", m_verticality);
-	fStem->addRow("Min. stem length", m_minStemLength);
-	fStem->addRow("Max. stem base height", m_maxStemBase);
-	fStem->addRow("Max. stem diameter", m_maxStemWidth);
+	fStem->addRow("Pásmo od", m_stemMinH);
+	fStem->addRow("Pásmo do", m_stemMaxH);
+	fStem->addRow("Min. zvislosť", m_verticality);
+	fStem->addRow("Min. dĺžka kmeňa", m_minStemLength);
+	fStem->addRow("Max. výška päty kmeňa", m_maxStemBase);
+	fStem->addRow("Max. priemer kmeňa", m_maxStemWidth);
 
-	auto* gGrow = new QGroupBox("Crown growing");
+	auto* gGrow = new QGroupBox("Rast korún");
 	auto* fGrow = new QFormLayout(gGrow);
-	fGrow->addRow("Gap tolerance", m_graphRadius);
-	fGrow->addRow("Gap penalty", m_gapPenalty);
-	fGrow->addRow("Hidden stem descent", m_descent);
+	fGrow->addRow("Tolerancia medzier", m_graphRadius);
+	fGrow->addRow("Penalizácia medzier", m_gapPenalty);
+	fGrow->addRow("Zostup skrytého kmeňa", m_descent);
 
-	auto* gUnd = new QGroupBox("Understory");
+	auto* gUnd = new QGroupBox("Podrast");
 	auto* fUnd = new QFormLayout(gUnd);
-	fUnd->addRow("Understory height", m_underH);
-	fUnd->addRow("Min. distance from stem", m_underDist);
-	fUnd->addRow("Min. tree height", m_minTreeH);
+	fUnd->addRow("Výška podrastu", m_underH);
+	fUnd->addRow("Min. vzdialenosť od kmeňa", m_underDist);
+	fUnd->addRow("Min. výška stromu", m_minTreeH);
 	fUnd->addRow(m_stemless);
 
-	auto* gOut = new QGroupBox("Output");
+	auto* gOut = new QGroupBox("Výstup");
 	auto* vOut = new QVBoxLayout(gOut);
 	vOut->addWidget(m_addHag);
 	vOut->addWidget(m_split);
 	vOut->addWidget(m_splitUnder);
-	auto* hCsv = new QHBoxLayout;
-	hCsv->addWidget(m_saveCsv);
-	hCsv->addWidget(m_csvPath, 1);
-	hCsv->addWidget(browse);
-	vOut->addLayout(hCsv);
+	vOut->addLayout(fileRow(this, m_csvPath, m_saveCsv, "Tabuľka stromov", "CSV (*.csv)", m_saveCsv));
 
-	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::RestoreDefaults);
-	connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
-	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-	connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, this, &TreeSegDialog::resetDefaults);
-
+	auto* segTab = new QWidget;
 	auto* cols = new QHBoxLayout;
 	auto* left = new QVBoxLayout;
 	left->addWidget(gGen);
@@ -122,10 +422,30 @@ TreeSegDialog::TreeSegDialog(QWidget* parent)
 	right->addStretch();
 	cols->addLayout(left);
 	cols->addLayout(right);
+	auto* segL = new QVBoxLayout(segTab);
+	segL->addLayout(cols);
+	segL->addWidget(gOut);
+
+	m_dxf = new DxfOptionsWidget(true);
+
+	auto* tabs = new QTabWidget;
+	tabs->addTab(segTab, "Segmentácia");
+	tabs->addTab(m_dxf, "DXF export");
+
+	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::RestoreDefaults);
+	buttons->button(QDialogButtonBox::RestoreDefaults)->setText("Predvolené");
+	buttons->button(QDialogButtonBox::Cancel)->setText("Zrušiť");
+	connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+	connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, this, [this, tabs]() {
+		if (tabs->currentIndex() == 0)
+			resetDefaults();
+		else
+			m_dxf->resetDefaults();
+	});
 
 	auto* main = new QVBoxLayout(this);
-	main->addLayout(cols);
-	main->addWidget(gOut);
+	main->addWidget(tabs);
 	main->addWidget(buttons);
 
 	resetDefaults();
@@ -150,6 +470,7 @@ void TreeSegDialog::resetDefaults()
 	m_underDist->setValue(p.understoryDist);
 	m_minTreeH->setValue(p.minTreeHeight);
 	m_stemless->setChecked(p.detectStemlessTrees);
+	m_firstNumber->setValue(1);
 	m_addHag->setChecked(true);
 	m_split->setChecked(false);
 	m_splitUnder->setChecked(false);
@@ -175,7 +496,6 @@ treeseg::Params TreeSegDialog::params() const
 	p.understoryDist = m_underDist->value();
 	p.minTreeHeight = m_minTreeH->value();
 	p.detectStemlessTrees = m_stemless->isChecked();
-	// keep the graph resolution consistent with the voxel size
 	p.graphRadius = std::max(p.graphRadius, 2.0 * p.voxelSize);
 	return p;
 }
@@ -184,6 +504,7 @@ bool TreeSegDialog::addHeightField() const { return m_addHag->isChecked(); }
 bool TreeSegDialog::splitTrees() const { return m_split->isChecked(); }
 bool TreeSegDialog::exportUnderstory() const { return m_splitUnder->isChecked(); }
 QString TreeSegDialog::csvPath() const { return m_saveCsv->isChecked() ? m_csvPath->text() : QString(); }
+int TreeSegDialog::firstNumber() const { return m_firstNumber->value(); }
 
 void TreeSegDialog::loadSettings()
 {
@@ -205,6 +526,7 @@ void TreeSegDialog::loadSettings()
 	ld(m_underDist, "underDist");
 	ld(m_minTreeH, "minTreeH");
 	m_stemless->setChecked(s.value("stemless", m_stemless->isChecked()).toBool());
+	m_firstNumber->setValue(s.value("firstNumber", m_firstNumber->value()).toInt());
 	m_addHag->setChecked(s.value("addHag", m_addHag->isChecked()).toBool());
 	m_split->setChecked(s.value("split", m_split->isChecked()).toBool());
 	m_splitUnder->setChecked(s.value("splitUnder", m_splitUnder->isChecked()).toBool());
@@ -232,10 +554,145 @@ void TreeSegDialog::saveSettings() const
 	s.setValue("underDist", m_underDist->value());
 	s.setValue("minTreeH", m_minTreeH->value());
 	s.setValue("stemless", m_stemless->isChecked());
+	s.setValue("firstNumber", m_firstNumber->value());
 	s.setValue("addHag", m_addHag->isChecked());
 	s.setValue("split", m_split->isChecked());
 	s.setValue("splitUnder", m_splitUnder->isChecked());
 	s.setValue("saveCsv", m_saveCsv->isChecked());
 	s.setValue("csvPath", m_csvPath->text());
 	s.endGroup();
+	m_dxf->saveSettings();
 }
+
+// =====================================================================================
+// export dialog
+
+TreeExportDialog::TreeExportDialog(QWidget* parent)
+    : QDialog(parent)
+{
+	setWindowTitle("TreeSeg – export DXF / CSV z TreeID");
+	m_dxf = new DxfOptionsWidget(false);
+	m_saveCsv = new QCheckBox("Uložiť tabuľku stromov (CSV)");
+	m_csvPath = new QLineEdit;
+	auto* info = new QLabel("Použije scalar fieldy TreeID a TreeClass vybraného mračna (aj po ručných úpravách). Segmentácia sa nespúšťa.");
+	info->setWordWrap(true);
+	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+	buttons->button(QDialogButtonBox::Cancel)->setText("Zrušiť");
+	connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+	auto* main = new QVBoxLayout(this);
+	main->addWidget(info);
+	main->addWidget(m_dxf);
+	main->addLayout(fileRow(this, m_csvPath, m_saveCsv, "Tabuľka stromov", "CSV (*.csv)", m_saveCsv));
+	main->addWidget(buttons);
+	QSettings s;
+	s.beginGroup("qTreeSegExport");
+	m_saveCsv->setChecked(s.value("saveCsv", false).toBool());
+	m_csvPath->setText(s.value("csvPath", "").toString());
+	s.endGroup();
+}
+
+QString TreeExportDialog::csvPath() const { return m_saveCsv->isChecked() ? m_csvPath->text().trimmed() : QString(); }
+
+void TreeExportDialog::saveSettings() const
+{
+	m_dxf->saveSettings();
+	QSettings s;
+	s.beginGroup("qTreeSegExport");
+	s.setValue("saveCsv", m_saveCsv->isChecked());
+	s.setValue("csvPath", m_csvPath->text());
+	s.endGroup();
+}
+
+// =====================================================================================
+// edit dialog
+
+TreeEditDialog::TreeEditDialog(QWidget* parent)
+    : QDialog(parent)
+{
+	setWindowTitle("TreeSeg – úpravy stromov");
+	m_op = new QComboBox;
+	m_op->addItems({"Zlúčiť stromy", "Rozdeliť strom", "Preradiť do podrastu", "Prečíslovať stromy"});
+	m_pages = new QStackedWidget;
+
+	// merge
+	{
+		auto* w = new QWidget;
+		auto* f = new QFormLayout(w);
+		m_mergeIds = new QLineEdit;
+		m_mergeIds->setPlaceholderText("napr. 12, 15, 18");
+		f->addRow("Čísla stromov", m_mergeIds);
+		auto* l = new QLabel("Všetky sa zlúčia do prvého uvedeného čísla.");
+		l->setWordWrap(true);
+		f->addRow(l);
+		m_pages->addWidget(w);
+	}
+	// split
+	{
+		auto* w = new QWidget;
+		auto* f = new QFormLayout(w);
+		m_splitId = ispin(1, 9999999, "Číslo stromu na rozdelenie");
+		m_splitParts = ispin(0, 20, "0 = automaticky (citlivejšia detekcia kmeňov), inak požadovaný počet častí");
+		m_splitParts->setSpecialValueText("automaticky");
+		f->addRow("Číslo stromu", m_splitId);
+		f->addRow("Počet častí", m_splitParts);
+		auto* l = new QLabel("Prvá časť ponechá pôvodné číslo, ďalšie dostanú nové čísla za najvyšším existujúcim.");
+		l->setWordWrap(true);
+		f->addRow(l);
+		m_pages->addWidget(w);
+	}
+	// to understory
+	{
+		auto* w = new QWidget;
+		auto* f = new QFormLayout(w);
+		m_underIds = new QLineEdit;
+		m_underIds->setPlaceholderText("napr. 4, 27");
+		f->addRow("Čísla stromov", m_underIds);
+		m_pages->addWidget(w);
+	}
+	// renumber
+	{
+		auto* w = new QWidget;
+		auto* f = new QFormLayout(w);
+		m_renStart = ispin(1, 9999999, "Číslo prvého stromu");
+		m_renByPos = new QCheckBox("Zoradiť podľa polohy (zo severu na juh, zo západu na východ)");
+		m_renByPos->setChecked(true);
+		f->addRow("Číslovať od", m_renStart);
+		f->addRow(m_renByPos);
+		m_pages->addWidget(w);
+	}
+	connect(m_op, QOverload<int>::of(&QComboBox::currentIndexChanged), m_pages, &QStackedWidget::setCurrentIndex);
+
+	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+	buttons->button(QDialogButtonBox::Ok)->setText("Použiť");
+	buttons->button(QDialogButtonBox::Cancel)->setText("Zrušiť");
+	connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+	auto* main = new QVBoxLayout(this);
+	auto* fo = new QFormLayout;
+	fo->addRow("Operácia", m_op);
+	main->addLayout(fo);
+	main->addWidget(m_pages);
+	main->addWidget(buttons);
+}
+
+QList<int> TreeEditDialog::parseIds(const QString& s)
+{
+	QList<int> r;
+	for (const QString& t : s.split(QRegularExpression("[^0-9]+"), Qt::SkipEmptyParts))
+	{
+		bool ok = false;
+		int v = t.toInt(&ok);
+		if (ok && v > 0 && !r.contains(v))
+			r.push_back(v);
+	}
+	return r;
+}
+
+TreeEditDialog::Op TreeEditDialog::operation() const { return Op(m_op->currentIndex()); }
+QList<int> TreeEditDialog::mergeIds() const { return parseIds(m_mergeIds->text()); }
+int TreeEditDialog::splitId() const { return m_splitId->value(); }
+int TreeEditDialog::splitParts() const { return m_splitParts->value(); }
+QList<int> TreeEditDialog::understoryIds() const { return parseIds(m_underIds->text()); }
+int TreeEditDialog::renumberStart() const { return m_renStart->value(); }
+bool TreeEditDialog::renumberByPosition() const { return m_renByPos->isChecked(); }

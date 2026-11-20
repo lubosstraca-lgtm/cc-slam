@@ -18,7 +18,11 @@ public:
 	void registerCommands(ccCommandLineInterface* cmd) override;
 
 private:
-	void doAction();
+	void doSegmentation();
+	void doExport();
+	void doEdit();
 
-	QAction* m_action = nullptr;
+	QAction* m_actSegment = nullptr;
+	QAction* m_actExport = nullptr;
+	QAction* m_actEdit = nullptr;
 };

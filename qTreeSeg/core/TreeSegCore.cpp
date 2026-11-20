@@ -17,9 +17,11 @@
 #include <algorithm>
 #include <exception>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <iomanip>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <numeric>
 #include <queue>
@@ -278,6 +280,7 @@ struct DTM
 	double x0 = 0, y0 = 0, cell = 1;
 	int nx = 0, ny = 0;
 	std::vector<float> z;
+	std::vector<uint8_t> mask; // 1 footprint, 2 observed ground
 
 	float at(int i, int j) const { return z[size_t(j) * nx + i]; }
 	float height(float x, float y) const
@@ -386,6 +389,9 @@ DTM computeDTM(const VoxelGrid& vg, const Params& p)
 		if (!changed)
 			break;
 	}
+	d.mask.assign(g.size(), 0);
+	for (size_t i = 0; i < g.size(); ++i)
+		d.mask[i] = !std::isnan(g[i]) ? 2 : (valid[i] ? 1 : 0);
 	fillNearest(g, d.nx, d.ny);
 	// gaussian smoothing (sigma = 1 cell)
 	const float k5[5] = {0.0545f, 0.2442f, 0.4026f, 0.2442f, 0.0545f};
@@ -534,14 +540,13 @@ Circle fitCircleRobust(const std::vector<std::array<float, 2>>& pts, double rMin
 	return best;
 }
 
-double convexHullArea(std::vector<std::array<float, 2>> P)
+// convex hull (Andrew monotone chain), CCW, without repeated first point
+std::vector<std::array<float, 2>> convexHull(std::vector<std::array<float, 2>> P)
 {
-	if (P.size() < 3)
-		return 0;
 	std::sort(P.begin(), P.end());
 	P.erase(std::unique(P.begin(), P.end()), P.end());
 	if (P.size() < 3)
-		return 0;
+		return P;
 	auto cross = [](const std::array<float, 2>& O, const std::array<float, 2>& A, const std::array<float, 2>& B) {
 		return double(A[0] - O[0]) * (B[1] - O[1]) - double(A[1] - O[1]) * (B[0] - O[0]);
 	};
@@ -560,6 +565,13 @@ double convexHullArea(std::vector<std::array<float, 2>> P)
 		H[k++] = P[i - 1];
 	}
 	H.resize(k - 1);
+	return H;
+}
+
+double polygonArea(const std::vector<std::array<float, 2>>& H)
+{
+	if (H.size() < 3)
+		return 0;
 	double a = 0;
 	for (size_t i = 0; i < H.size(); ++i)
 	{
@@ -568,6 +580,11 @@ double convexHullArea(std::vector<std::array<float, 2>> P)
 		a += double(p[0]) * q[1] - double(q[0]) * p[1];
 	}
 	return std::abs(a) * 0.5;
+}
+
+double convexHullArea(std::vector<std::array<float, 2>> P)
+{
+	return polygonArea(convexHull(std::move(P)));
 }
 
 // stem model: XY axis as a linear function of height above ground
@@ -1301,11 +1318,13 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 
 		res.trees.resize(tid);
 		std::vector<std::vector<std::array<float, 2>>> hullPts(tid);
+		std::vector<std::vector<float>> hullH(tid);
 		for (size_t i = 0; i < nn; ++i)
 			if (label[i] >= 0)
 			{
 				int t = finalId[label[i]] - 1;
 				hullPts[t].push_back({NP[i][0], NP[i][1]});
+				hullH[t].push_back(NH[i]);
 			}
 		for (int32_t l = 0; l < nLabels; ++l)
 		{
@@ -1315,7 +1334,33 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 			T.id = finalId[l];
 			T.height = lMaxH[l];
 			T.pointCount = lCount[l];
-			T.crownArea = convexHullArea(hullPts[T.id - 1]);
+			{
+				auto H = convexHull(hullPts[T.id - 1]);
+				T.crownArea = polygonArea(H);
+				T.crown.clear();
+				for (auto& h : H)
+					T.crown.push_back({h[0] + gmin[0], h[1] + gmin[1]});
+				// widest part of the crown: 0.5 m layer with the largest projected hull
+				const auto& hp = hullPts[T.id - 1];
+				const auto& hh = hullH[T.id - 1];
+				float hmaxT = *std::max_element(hh.begin(), hh.end());
+				int nb = std::max(1, int(hmaxT / 0.5f) + 1);
+				std::vector<std::vector<std::array<float, 2>>> layers(nb);
+				for (size_t k = 0; k < hp.size(); ++k)
+					layers[std::min(nb - 1, std::max(0, int(hh[k] / 0.5f)))].push_back(hp[k]);
+				double best = -1;
+				for (int b = 0; b < nb; ++b)
+				{
+					if (layers[b].size() < 3)
+						continue;
+					double a = convexHullArea(layers[b]);
+					if (a > best)
+					{
+						best = a;
+						T.crownWidestH = (b + 0.5) * 0.5;
+					}
+				}
+			}
 			if (l < int32_t(stems.size()))
 			{
 				const Stem& st = stems[l];
@@ -1329,6 +1374,9 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 				{
 					T.dbh = 2 * c.r;
 					T.dbhRmse = c.rmse;
+					T.dbhX = c.cx + gmin[0];
+					T.dbhY = c.cy + gmin[1];
+					T.dbhZ = dtm.height(float(c.cx), float(c.cy)) + p.dbhHeight + gmin[2];
 				}
 			}
 			else
@@ -1357,6 +1405,36 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 				T.y = sy + gmin[1];
 				T.z = dtm.height(float(sx), float(sy)) + gmin[2];
 			}
+		}
+
+		// ---- rasters for drawings
+		res.dtm.x0 = dtm.x0 + gmin[0];
+		res.dtm.y0 = dtm.y0 + gmin[1];
+		res.dtm.cell = dtm.cell;
+		res.dtm.nx = dtm.nx;
+		res.dtm.ny = dtm.ny;
+		res.dtm.z.resize(dtm.z.size());
+		for (size_t i = 0; i < dtm.z.size(); ++i)
+			res.dtm.z[i] = float(dtm.z[i] + gmin[2]);
+		res.dtm.mask = dtm.mask;
+		{
+			Raster& U = res.understory;
+			U.cell = 0.5;
+			U.x0 = dtm.x0 + gmin[0];
+			U.y0 = dtm.y0 + gmin[1];
+			U.nx = int(dtm.nx * dtm.cell / U.cell) + 1;
+			U.ny = int(dtm.ny * dtm.cell / U.cell) + 1;
+			U.z.assign(size_t(U.nx) * U.ny, 0.f);
+			for (size_t i = 0; i < nn; ++i)
+				if (ncls[i] == CLS_UNDERSTORY && label[i] < 0 && NH[i] > 0.3f)
+				{
+					int x = int((NP[i][0] - dtm.x0) / U.cell), y = int((NP[i][1] - dtm.y0) / U.cell);
+					if (x >= 0 && y >= 0 && x < U.nx && y < U.ny)
+						U.z[size_t(y) * U.nx + x] += 1.f;
+				}
+			U.mask.assign(U.z.size(), 0);
+			for (size_t i = 0; i < U.z.size(); ++i)
+				U.mask[i] = U.z[i] >= 3.f ? 1 : 0;
 		}
 
 		// ---- 8. back to points
@@ -1392,6 +1470,894 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 	}
 	res.log = log.str();
 	return res;
+}
+
+// =====================================================================================
+// tree analysis (geometry of segmented trees)
+
+namespace
+{
+
+// Douglas-Peucker on 3D polylines
+void simplifyDP(const std::vector<std::array<double, 3>>& in, double tol, std::vector<std::array<double, 3>>& out)
+{
+	if (in.size() <= 2)
+	{
+		out = in;
+		return;
+	}
+	std::vector<char> keep(in.size(), 0);
+	keep.front() = keep.back() = 1;
+	std::vector<std::pair<size_t, size_t>> st{{0, in.size() - 1}};
+	while (!st.empty())
+	{
+		auto [a, b] = st.back();
+		st.pop_back();
+		double best = -1;
+		size_t bi = a;
+		double ux = in[b][0] - in[a][0], uy = in[b][1] - in[a][1], uz = in[b][2] - in[a][2];
+		double L2 = ux * ux + uy * uy + uz * uz;
+		for (size_t i = a + 1; i < b; ++i)
+		{
+			double vx = in[i][0] - in[a][0], vy = in[i][1] - in[a][1], vz = in[i][2] - in[a][2];
+			double t = L2 > 0 ? std::max(0.0, std::min(1.0, (vx * ux + vy * uy + vz * uz) / L2)) : 0.0;
+			double dx = vx - t * ux, dy = vy - t * uy, dz = vz - t * uz;
+			double d = dx * dx + dy * dy + dz * dz;
+			if (d > best)
+			{
+				best = d;
+				bi = i;
+			}
+		}
+		if (best > tol * tol)
+		{
+			keep[bi] = 1;
+			st.push_back({a, bi});
+			st.push_back({bi, b});
+		}
+	}
+	out.clear();
+	for (size_t i = 0; i < in.size(); ++i)
+		if (keep[i])
+			out.push_back(in[i]);
+}
+
+struct TreePts
+{
+	std::vector<Vec3> P;   // local coordinates
+	std::vector<float> H;  // height above ground
+	std::vector<uint8_t> C;
+};
+
+// circle at height h from tree points near a predicted centre
+Circle sectionAt(const TreePts& T, double h, double band, double cx, double cy, double searchR, double rMax, uint32_t seed, bool stemOnly,
+                 double leanX = 0, double leanY = 0)
+{
+	std::vector<std::array<float, 2>> ring;
+	// stem points: widen the band when occluded, remove the lean so the band projects onto one circle
+	for (double b = band; ; b += 0.1)
+	{
+		ring.clear();
+		for (size_t i = 0; i < T.P.size(); ++i)
+		{
+			double dh = T.H[i] - h;
+			if (std::abs(dh) > b || (stemOnly && T.C[i] != CLS_STEM))
+				continue;
+			double x = T.P[i][0] - leanX * dh, y = T.P[i][1] - leanY * dh;
+			if (std::hypot(x - cx, y - cy) <= searchR)
+				ring.push_back({float(x), float(y)});
+		}
+		if (!stemOnly || ring.size() >= 25 || b >= 0.6)
+			break;
+	}
+	if (ring.size() > 4000)
+	{
+		// thin out for speed
+		std::vector<std::array<float, 2>> t;
+		size_t step = ring.size() / 4000 + 1;
+		for (size_t i = 0; i < ring.size(); i += step)
+			t.push_back(ring[i]);
+		ring.swap(t);
+	}
+	Circle c = fitCircleRobust(ring, 0.02, rMax, 0.012, seed);
+	if (!(c.r > 0 && c.coverage >= 120 && c.rmse < 0.25 * c.r + 0.01))
+		return Circle();
+	// a stem cross-section dominates its neighbourhood; foliage rings do not
+	if (!stemOnly && c.inliers < 0.3 * ring.size())
+		return Circle();
+	return c;
+}
+
+} // namespace
+
+Analysis analyzeTrees(const double* xyz, size_t n, const int32_t* treeId, const uint8_t* cls, const AnalysisParams& ap, ProgressFn progressFn)
+{
+	Analysis out;
+	Progress progress(progressFn);
+	std::ostringstream log;
+	const int nThreads = threadCount(ap.numThreads);
+	try
+	{
+		if (n == 0)
+			return out;
+		progress(0, "Analysis: terrain");
+		double gmin[3] = {xyz[0], xyz[1], xyz[2]};
+		for (size_t i = 0; i < n; ++i)
+			for (int d = 0; d < 3; ++d)
+				gmin[d] = std::min(gmin[d], xyz[3 * i + d]);
+		std::vector<Vec3> pts(n);
+		for (size_t i = 0; i < n; ++i)
+			pts[i] = {float(xyz[3 * i] - gmin[0]), float(xyz[3 * i + 1] - gmin[1]), float(xyz[3 * i + 2] - gmin[2])};
+
+		// --- DTM (from ground class if available, else robust lowest points)
+		Params dp;
+		dp.dtmCell = ap.dtmCell;
+		dp.dtmWindow = ap.dtmWindow;
+		dp.dtmMaxStep = ap.dtmMaxStep;
+		std::vector<uint32_t> sub;
+		if (cls)
+		{
+			for (size_t i = 0; i < n; ++i)
+				if (cls[i] == CLS_GROUND)
+					sub.push_back(uint32_t(i));
+		}
+		VoxelGrid vg = voxelize(pts, sub.size() > 100 ? &sub : nullptr, 0.1, false, Vec3{0, 0, 0});
+		std::vector<uint32_t>().swap(sub);
+		// footprint of the whole cloud (for contours), ground cells from vg
+		DTM dtm = computeDTM(vg, dp);
+		{
+			// extend footprint to all points
+			std::vector<uint8_t> fp(dtm.mask.size(), 0);
+			for (size_t i = 0; i < n; i += 7)
+			{
+				int x = int((pts[i][0] - dtm.x0) / dtm.cell), y = int((pts[i][1] - dtm.y0) / dtm.cell);
+				if (x >= 0 && y >= 0 && x < dtm.nx && y < dtm.ny)
+					fp[size_t(y) * dtm.nx + x] = 1;
+			}
+			for (size_t i = 0; i < fp.size(); ++i)
+				if (fp[i] && dtm.mask[i] == 0)
+					dtm.mask[i] = 1;
+		}
+		out.dtm.x0 = dtm.x0 + gmin[0];
+		out.dtm.y0 = dtm.y0 + gmin[1];
+		out.dtm.cell = dtm.cell;
+		out.dtm.nx = dtm.nx;
+		out.dtm.ny = dtm.ny;
+		out.dtm.z.resize(dtm.z.size());
+		for (size_t i = 0; i < dtm.z.size(); ++i)
+			out.dtm.z[i] = float(dtm.z[i] + gmin[2]);
+		out.dtm.mask = dtm.mask;
+
+		std::vector<float> hag(n);
+		parallelFor(n, nThreads, [&](size_t b, size_t e) {
+			for (size_t i = b; i < e; ++i)
+				hag[i] = pts[i][2] - dtm.height(pts[i][0], pts[i][1]);
+		});
+
+		// --- understory raster
+		if (cls)
+		{
+			Raster& U = out.understory;
+			U.cell = 0.5;
+			U.x0 = dtm.x0 + gmin[0];
+			U.y0 = dtm.y0 + gmin[1];
+			U.nx = int(dtm.nx * dtm.cell / U.cell) + 1;
+			U.ny = int(dtm.ny * dtm.cell / U.cell) + 1;
+			U.z.assign(size_t(U.nx) * U.ny, 0.f);
+			for (size_t i = 0; i < n; ++i)
+				if (cls[i] == CLS_UNDERSTORY && treeId[i] <= 0 && hag[i] > 0.3f)
+				{
+					int x = int((pts[i][0] - dtm.x0) / U.cell), y = int((pts[i][1] - dtm.y0) / U.cell);
+					if (x >= 0 && y >= 0 && x < U.nx && y < U.ny)
+						U.z[size_t(y) * U.nx + x] += 1.f;
+				}
+			U.mask.assign(U.z.size(), 0);
+			for (size_t i = 0; i < U.z.size(); ++i)
+				U.mask[i] = U.z[i] >= 15.f ? 1 : 0; // ~15 points (2 cm sampling) per 0.25 m2
+		}
+
+		// --- group points by tree
+		progress(10, "Analysis: trees");
+		std::vector<int32_t> ids;
+		{
+			std::vector<int32_t> tmp(treeId, treeId + n);
+			std::sort(tmp.begin(), tmp.end());
+			tmp.erase(std::unique(tmp.begin(), tmp.end()), tmp.end());
+			for (auto t : tmp)
+				if (t > 0)
+					ids.push_back(t);
+		}
+		std::unordered_map<int32_t, size_t> slot;
+		for (size_t k = 0; k < ids.size(); ++k)
+			slot[ids[k]] = k;
+		std::vector<std::vector<uint32_t>> members(ids.size());
+		for (size_t i = 0; i < n; ++i)
+			if (treeId[i] > 0)
+				members[slot[treeId[i]]].push_back(uint32_t(i));
+		out.trees.resize(ids.size());
+
+		std::atomic<size_t> next{0}, doneCount{0};
+		std::atomic<bool> stop{false};
+		auto work = [&]() {
+			for (;;)
+			{
+				size_t k = next++;
+				if (k >= ids.size() || stop)
+					return;
+				TreeGeometry& G = out.trees[k];
+				TreeInfo& I = G.info;
+				I.id = ids[k];
+				const auto& mem = members[k];
+				I.pointCount = mem.size();
+
+				// subsample (2 cm) for geometry
+				TreePts T;
+				{
+					std::vector<std::pair<uint64_t, uint32_t>> kv;
+					kv.reserve(mem.size());
+					for (auto i : mem)
+					{
+						const Vec3& q = pts[i];
+						kv.push_back({VoxelGrid::pack(int64_t(std::floor(q[0] / 0.02)), int64_t(std::floor(q[1] / 0.02)), int64_t(std::floor(q[2] / 0.02))), i});
+					}
+					std::sort(kv.begin(), kv.end());
+					for (size_t j = 0; j < kv.size(); ++j)
+						if (j == 0 || kv[j].first != kv[j - 1].first)
+						{
+							uint32_t i = kv[j].second;
+							T.P.push_back(pts[i]);
+							T.H.push_back(hag[i]);
+							T.C.push_back(cls ? cls[i] : uint8_t(CLS_CROWN));
+						}
+				}
+				const size_t m = T.P.size();
+				float hmax = 0;
+				for (auto h : T.H)
+					hmax = std::max(hmax, h);
+				I.height = hmax;
+
+				// stem seed points
+				std::vector<size_t> stemIdx;
+				for (size_t i = 0; i < m; ++i)
+					if (T.C[i] == CLS_STEM)
+						stemIdx.push_back(i);
+				bool hasStemClass = stemIdx.size() >= 30;
+				if (!hasStemClass)
+				{
+					stemIdx.clear();
+					float hlo = 1e9f;
+					for (auto h : T.H)
+						hlo = std::min(hlo, h);
+					for (size_t i = 0; i < m; ++i)
+						if (T.H[i] <= hlo + 1.0f)
+							stemIdx.push_back(i);
+				}
+				Stem st;
+				if (!stemIdx.empty())
+				{
+					fitAxis(st, stemIdx.size(), [&](size_t j, double& x, double& y, double& h) {
+						x = T.P[stemIdx[j]][0];
+						y = T.P[stemIdx[j]][1];
+						h = T.H[stemIdx[j]];
+					});
+					if (!hasStemClass)
+						st.bx = st.by = 0;
+					st.hMax = 0;
+					for (auto j : stemIdx)
+						st.hMax = std::max<double>(st.hMax, T.H[j]);
+				}
+				I.stemDetected = hasStemClass;
+				double bx = st.axisX(0), by = st.axisY(0);
+				double gz = dtm.height(float(bx), float(by));
+				I.x = bx + gmin[0];
+				I.y = by + gmin[1];
+				I.z = gz + gmin[2];
+
+				// stem sections traced upwards
+				const double rMax = 0.6;
+				double cx = st.axisX(0.3), cy = st.axisY(0.3), searchR = 0.6, lastR = -1;
+				std::vector<double> hs;
+				for (double h = 0.3; h < hmax * 0.85; h += ap.stemSectionStep)
+					hs.push_back(h);
+				if (std::find_if(hs.begin(), hs.end(), [&](double h) { return std::abs(h - ap.dbhHeight) < 1e-6; }) == hs.end())
+					hs.push_back(ap.dbhHeight);
+				std::sort(hs.begin(), hs.end());
+				int fails = 0;
+				for (double h : hs)
+				{
+					if (h <= st.hMax || lastR > 0)
+					{
+						double px = (h <= st.hMax) ? st.axisX(h) : cx, py = (h <= st.hMax) ? st.axisY(h) : cy;
+						const bool stemOnly = hasStemClass && h <= st.hMax;
+						Circle c = sectionAt(T, h, stemOnly ? 0.15 : 0.1, px, py, lastR > 0 ? std::min(searchR, lastR * 2 + 0.15) : searchR,
+						                     lastR > 0 ? std::min(rMax, lastR * 1.3 + 0.02) : rMax, 77u + uint32_t(k) + uint32_t(h * 10), stemOnly,
+						                     stemOnly ? st.bx : 0.0, stemOnly ? st.by : 0.0);
+						if (c.r > 0 && (lastR < 0 || std::hypot(c.cx - cx, c.cy - cy) < lastR + 0.2))
+						{
+							StemSection s;
+							s.x = c.cx + gmin[0];
+							s.y = c.cy + gmin[1];
+							s.z = dtm.height(float(c.cx), float(c.cy)) + h + gmin[2];
+							s.r = c.r;
+							if (std::abs(h - ap.dbhHeight) < 1e-6)
+							{
+								I.dbh = 2 * c.r;
+								I.dbhRmse = c.rmse;
+								I.dbhX = s.x;
+								I.dbhY = s.y;
+								I.dbhZ = s.z;
+							}
+							G.sections.push_back(s);
+							cx = c.cx;
+							cy = c.cy;
+							lastR = c.r;
+							fails = 0;
+						}
+						else if (h > st.hMax && ++fails >= 2)
+							break;
+					}
+				}
+				// keep the DBH section only if it lies in the regular sequence
+				// axis: ground, section centres
+				G.axis.push_back({I.x, I.y, I.z});
+				for (auto& s : G.sections)
+					G.axis.push_back({s.x, s.y, s.z});
+				if (G.sections.empty() && hasStemClass)
+					G.axis.push_back({st.axisX(st.hMax) + gmin[0], st.axisY(st.hMax) + gmin[1],
+					                  dtm.height(float(st.axisX(st.hMax)), float(st.axisY(st.hMax))) + st.hMax + gmin[2]});
+
+				// crown
+				std::vector<std::array<float, 2>> all(m);
+				for (size_t i = 0; i < m; ++i)
+					all[i] = {T.P[i][0], T.P[i][1]};
+				auto H = convexHull(all);
+				I.crownArea = polygonArea(H);
+				for (auto& q : H)
+					I.crown.push_back({q[0] + gmin[0], q[1] + gmin[1]});
+				{
+					const float L = 0.5f;
+					int nb = std::max(1, int(hmax / L) + 1);
+					std::vector<std::vector<std::array<float, 2>>> layers(nb);
+					for (size_t i = 0; i < m; ++i)
+						layers[std::min(nb - 1, std::max(0, int(T.H[i] / L)))].push_back(all[i]);
+					double best = -1;
+					for (int b = 0; b < nb; ++b)
+					{
+						if (layers[b].size() < 3)
+							continue;
+						double a = convexHullArea(layers[b]);
+						if (a > best)
+						{
+							best = a;
+							I.crownWidestH = (b + 0.5) * L;
+						}
+					}
+				}
+				if (ap.crownLayerStep > 0)
+				{
+					for (double h0 = 0; h0 < hmax; h0 += ap.crownLayerStep)
+					{
+						std::vector<std::array<float, 2>> lp;
+						for (size_t i = 0; i < m; ++i)
+							if (T.H[i] >= h0 && T.H[i] < h0 + ap.crownLayerStep && T.C[i] != CLS_STEM)
+								lp.push_back(all[i]);
+						if (lp.size() < 20)
+							continue;
+						auto R = convexHull(lp);
+						if (polygonArea(R) < 0.05)
+							continue;
+						CrownLayer cl;
+						cl.z = gz + h0 + 0.5 * ap.crownLayerStep + gmin[2];
+						for (auto& q : R)
+							cl.ring.push_back({q[0] + gmin[0], q[1] + gmin[1]});
+						G.layers.push_back(std::move(cl));
+					}
+				}
+
+				// skeleton
+				if (ap.computeSkeleton && m >= 50)
+				{
+					// voxel nodes
+					std::vector<std::pair<uint64_t, uint32_t>> kv(m);
+					const double sv = ap.skeletonVoxel;
+					for (size_t i = 0; i < m; ++i)
+						kv[i] = {VoxelGrid::pack(int64_t(std::floor(T.P[i][0] / sv)), int64_t(std::floor(T.P[i][1] / sv)), int64_t(std::floor(T.P[i][2] / sv))), uint32_t(i)};
+					std::sort(kv.begin(), kv.end());
+					std::vector<Vec3> N;
+					std::vector<float> NHt;
+					{
+						double a[3] = {0, 0, 0}, ah = 0;
+						int c = 0;
+						for (size_t j = 0; j < m; ++j)
+						{
+							uint32_t i = kv[j].second;
+							for (int d = 0; d < 3; ++d)
+								a[d] += T.P[i][d];
+							ah += T.H[i];
+							++c;
+							if (j + 1 == m || kv[j + 1].first != kv[j].first)
+							{
+								N.push_back({float(a[0] / c), float(a[1] / c), float(a[2] / c)});
+								NHt.push_back(float(ah / c));
+								a[0] = a[1] = a[2] = ah = 0;
+								c = 0;
+							}
+						}
+					}
+					const size_t nn = N.size();
+					CloudAdaptor ad(N);
+					KDTree kd(3, ad, nanoflann::KDTreeSingleIndexAdaptorParams(16));
+					kd.buildIndex();
+					const int K = 10;
+					const float r2 = float(std::pow(3.0 * sv, 2));
+					std::vector<uint32_t> nb(nn * K, std::numeric_limits<uint32_t>::max());
+					{
+						std::vector<uint32_t> idx(K + 1);
+						std::vector<float> d2(K + 1);
+						for (size_t i = 0; i < nn; ++i)
+						{
+							size_t f = kd.knnSearch(N[i].data(), K + 1, idx.data(), d2.data());
+							int c = 0;
+							for (size_t q = 0; q < f && c < K; ++q)
+								if (idx[q] != i && d2[q] <= r2)
+									nb[i * K + c++] = idx[q];
+						}
+					}
+					// root: node closest to the stem base
+					uint32_t root = 0;
+					{
+						double best = 1e18;
+						for (size_t i = 0; i < nn; ++i)
+						{
+							double d = std::hypot(N[i][0] - bx, N[i][1] - by) + 2.0 * NHt[i];
+							if (d < best)
+							{
+								best = d;
+								root = uint32_t(i);
+							}
+						}
+					}
+					// geodesic distances (symmetric relaxation through kNN lists)
+					std::vector<float> dist(nn, std::numeric_limits<float>::infinity());
+					std::vector<uint32_t> pred(nn, std::numeric_limits<uint32_t>::max());
+					using QE = std::pair<float, uint32_t>;
+					std::priority_queue<QE, std::vector<QE>, std::greater<QE>> pq;
+					dist[root] = 0;
+					pq.push({0.f, root});
+					// reverse adjacency for symmetry
+					std::vector<std::vector<uint32_t>> rev(nn);
+					for (size_t i = 0; i < nn; ++i)
+						for (int q = 0; q < K; ++q)
+						{
+							uint32_t j = nb[i * K + q];
+							if (j == std::numeric_limits<uint32_t>::max())
+								break;
+							rev[j].push_back(uint32_t(i));
+						}
+					auto relax = [&](uint32_t u, uint32_t v, float du) {
+						float dx = N[u][0] - N[v][0], dy = N[u][1] - N[v][1], dz = N[u][2] - N[v][2];
+						float nd = du + std::sqrt(dx * dx + dy * dy + dz * dz);
+						if (nd < dist[v])
+						{
+							dist[v] = nd;
+							pred[v] = u;
+							pq.push({nd, v});
+						}
+					};
+					while (!pq.empty())
+					{
+						auto [du, u] = pq.top();
+						pq.pop();
+						if (du > dist[u])
+							continue;
+						for (int q = 0; q < K; ++q)
+						{
+							uint32_t v = nb[size_t(u) * K + q];
+							if (v == std::numeric_limits<uint32_t>::max())
+								break;
+							relax(u, v, du);
+						}
+						for (uint32_t v : rev[u])
+							relax(u, v, du);
+					}
+					// bins of geodesic distance -> clusters
+					const double bin = ap.skeletonBin;
+					std::vector<int32_t> binOf(nn, -1);
+					for (size_t i = 0; i < nn; ++i)
+						if (std::isfinite(dist[i]))
+							binOf[i] = int32_t(dist[i] / bin);
+					UnionFind uf(nn);
+					for (size_t i = 0; i < nn; ++i)
+					{
+						if (binOf[i] < 0)
+							continue;
+						for (int q = 0; q < K; ++q)
+						{
+							uint32_t j = nb[i * K + q];
+							if (j == std::numeric_limits<uint32_t>::max())
+								break;
+							if (binOf[j] == binOf[i])
+								uf.unite(int32_t(i), int32_t(j));
+						}
+					}
+					std::unordered_map<int32_t, int32_t> cid;
+					struct Cl
+					{
+						double x = 0, y = 0, z = 0;
+						int n = 0;
+						int32_t parent = -1;
+						float minDist = std::numeric_limits<float>::infinity();
+						uint32_t minNode = 0;
+						std::vector<int32_t> children;
+						double subLen = 0; // longest path length below (incl. edge to parent)
+					};
+					std::vector<Cl> cl;
+					for (size_t i = 0; i < nn; ++i)
+					{
+						if (binOf[i] < 0)
+							continue;
+						int32_t r = uf.find(int32_t(i));
+						auto it = cid.find(r);
+						int32_t c;
+						if (it == cid.end())
+						{
+							c = int32_t(cl.size());
+							cid[r] = c;
+							cl.emplace_back();
+						}
+						else
+							c = it->second;
+						Cl& C = cl[c];
+						C.x += N[i][0];
+						C.y += N[i][1];
+						C.z += N[i][2];
+						++C.n;
+						if (dist[i] < C.minDist)
+						{
+							C.minDist = dist[i];
+							C.minNode = uint32_t(i);
+						}
+					}
+					for (auto& C : cl)
+					{
+						C.x /= C.n;
+						C.y /= C.n;
+						C.z /= C.n;
+					}
+					int32_t rootCl = -1;
+					for (size_t c = 0; c < cl.size(); ++c)
+					{
+						uint32_t pn = pred[cl[c].minNode];
+						if (pn == std::numeric_limits<uint32_t>::max())
+						{
+							rootCl = int32_t(c);
+							continue;
+						}
+						cl[c].parent = cid[uf.find(int32_t(pn))];
+						if (cl[c].parent == int32_t(c))
+							cl[c].parent = -1;
+					}
+					for (size_t c = 0; c < cl.size(); ++c)
+						if (cl[c].parent >= 0)
+							cl[cl[c].parent].children.push_back(int32_t(c));
+					if (rootCl >= 0)
+					{
+						// post-order: longest path below each cluster
+						std::vector<int32_t> order, stack{rootCl};
+						while (!stack.empty())
+						{
+							int32_t c = stack.back();
+							stack.pop_back();
+							order.push_back(c);
+							for (auto ch : cl[c].children)
+								stack.push_back(ch);
+						}
+						for (auto it = order.rbegin(); it != order.rend(); ++it)
+						{
+							Cl& C = cl[*it];
+							double best = 0;
+							for (auto ch : C.children)
+							{
+								double e = std::sqrt(std::pow(cl[ch].x - C.x, 2) + std::pow(cl[ch].y - C.y, 2) + std::pow(cl[ch].z - C.z, 2));
+								best = std::max(best, cl[ch].subLen + e);
+							}
+							C.subLen = best;
+						}
+						// decompose into chains: follow the longest child, others start new chains
+						auto P3 = [&](int32_t c) {
+							return std::array<double, 3>{cl[c].x + gmin[0], cl[c].y + gmin[1], cl[c].z + gmin[2]};
+						};
+						struct Start
+						{
+							int32_t c, j, order;
+						};
+						std::vector<Start> starts{{rootCl, -1, 0}}; // (cluster, junction, branch order)
+						while (!starts.empty())
+						{
+							Start sc = starts.back();
+							starts.pop_back();
+							int32_t c = sc.c, j = sc.j;
+							std::vector<std::array<double, 3>> line;
+							if (j >= 0)
+								line.push_back(P3(j));
+							int32_t cur = c;
+							double len = 0;
+							for (;;)
+							{
+								if (!line.empty())
+								{
+									auto q = P3(cur);
+									len += std::sqrt(std::pow(q[0] - line.back()[0], 2) + std::pow(q[1] - line.back()[1], 2) + std::pow(q[2] - line.back()[2], 2));
+								}
+								line.push_back(P3(cur));
+								int32_t bestCh = -1;
+								double bl = -1;
+								for (auto ch : cl[cur].children)
+									if (cl[ch].subLen > bl)
+									{
+										bl = cl[ch].subLen;
+										bestCh = ch;
+									}
+								if (sc.order < ap.skeletonMaxOrder)
+									for (auto ch : cl[cur].children)
+										if (ch != bestCh && cl[ch].subLen + 1e-9 >= ap.minBranchLength - ap.skeletonBin)
+											starts.push_back({ch, cur, sc.order + 1});
+								if (bestCh < 0)
+									break;
+								cur = bestCh;
+							}
+							if (line.size() >= 2 && (j < 0 || len >= ap.minBranchLength))
+							{
+								// smooth (keep end points), then simplify
+								for (int it = 0; it < 2 && line.size() > 2; ++it)
+								{
+									auto sm = line;
+									for (size_t q = 1; q + 1 < line.size(); ++q)
+										for (int d = 0; d < 3; ++d)
+											sm[q][d] = 0.25 * line[q - 1][d] + 0.5 * line[q][d] + 0.25 * line[q + 1][d];
+									line.swap(sm);
+								}
+								std::vector<std::array<double, 3>> simp;
+								simplifyDP(line, 0.05, simp);
+								G.skeleton.push_back(std::move(simp));
+							}
+						}
+					}
+				}
+				size_t d = ++doneCount;
+				(void)d;
+			}
+		};
+		{
+			int th = std::max(1, std::min<int>(nThreads, int(ids.size())));
+			std::vector<std::thread> pool;
+			std::exception_ptr err;
+			std::mutex em;
+			for (int t = 0; t < th; ++t)
+				pool.emplace_back([&]() {
+					try
+					{
+						work();
+					}
+					catch (...)
+					{
+						std::lock_guard<std::mutex> lk(em);
+						if (!err)
+							err = std::current_exception();
+						stop = true;
+					}
+				});
+			// progress from the calling thread
+			while (doneCount < ids.size() && !stop)
+			{
+				try
+				{
+					progress(10 + int(85.0 * doneCount / std::max<size_t>(1, ids.size())), "Analysis: trees");
+				}
+				catch (...)
+				{
+					stop = true;
+					for (auto& t : pool)
+						t.join();
+					throw;
+				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			}
+			for (auto& t : pool)
+				t.join();
+			if (err)
+				std::rethrow_exception(err);
+		}
+		size_t withDbh = 0;
+		for (auto& g : out.trees)
+			withDbh += g.info.dbh > 0;
+		log << "Analysed trees: " << out.trees.size() << ", DBH measured: " << withDbh << "\n";
+		progress(100, "Analysis done");
+	}
+	catch (const Cancelled&)
+	{
+		out = Analysis();
+		out.cancelled = true;
+		log << "Cancelled by user\n";
+	}
+	out.log = log.str();
+	return out;
+}
+
+// =====================================================================================
+// splitting one (merged) tree
+
+std::vector<int32_t> splitTree(const double* xyz, size_t n, const uint8_t* isTree, int parts, const Params& base, std::string& logOut)
+{
+	std::ostringstream log;
+	std::vector<int32_t> out(n, -1);
+	std::vector<uint32_t> treeIdx;
+	for (size_t i = 0; i < n; ++i)
+		if (isTree[i])
+			treeIdx.push_back(uint32_t(i));
+	if (treeIdx.size() < 100)
+	{
+		logOut = "Too few points to split\n";
+		return out;
+	}
+
+	// 1) relaxed re-segmentation (more sensitive stem detection)
+	Params p = base;
+	p.minVerticality = std::max(0.6, base.minVerticality - 0.07);
+	p.minStemLength = std::max(0.5, base.minStemLength * 0.6);
+	p.maxStemBaseH = base.maxStemBaseH + 1.0;
+	p.minTreeHeight = 1.0;
+	p.detectStemlessTrees = true;
+	Result r = segment(xyz, n, p);
+	std::map<int32_t, size_t> cnt;
+	for (auto i : treeIdx)
+		if (r.treeId.size() == n && r.treeId[i] > 0)
+			++cnt[r.treeId[i]];
+	// significant parts only (>= 3 % of the tree)
+	std::vector<std::pair<size_t, int32_t>> sig;
+	for (auto& kv : cnt)
+		if (kv.second >= 0.03 * treeIdx.size())
+			sig.push_back({kv.second, kv.first});
+	std::sort(sig.rbegin(), sig.rend());
+	log << "Re-segmentation found " << sig.size() << " part(s)\n";
+
+	std::vector<Vec3> P(treeIdx.size());
+	double g0[3] = {xyz[3 * treeIdx[0]], xyz[3 * treeIdx[0] + 1], xyz[3 * treeIdx[0] + 2]};
+	for (size_t k = 0; k < treeIdx.size(); ++k)
+	{
+		size_t i = treeIdx[k];
+		P[k] = {float(xyz[3 * i] - g0[0]), float(xyz[3 * i + 1] - g0[1]), float(xyz[3 * i + 2] - g0[2])};
+	}
+	std::vector<int32_t> lab(treeIdx.size(), -1);
+
+	bool useSeg = sig.size() >= 2 && (parts <= 0 || int(sig.size()) >= parts);
+	if (useSeg)
+	{
+		if (parts > 0)
+			sig.resize(parts);
+		std::map<int32_t, int32_t> to;
+		for (size_t k = 0; k < sig.size(); ++k)
+			to[sig[k].second] = int32_t(k);
+		for (size_t k = 0; k < treeIdx.size(); ++k)
+		{
+			auto it = to.find(r.treeId[treeIdx[k]]);
+			if (it != to.end())
+				lab[k] = it->second;
+		}
+	}
+	else
+	{
+		// 2) top-down: k highest separated crown tops, geodesic growing downwards
+		int k = parts > 0 ? parts : 2;
+		VoxelGrid vg = voxelize(P, nullptr, 0.1, true, Vec3{0, 0, 0});
+		const auto& C = vg.centroid;
+		float zmin = 1e9f, zmax = -1e9f;
+		for (auto& c : C)
+		{
+			zmin = std::min(zmin, c[2]);
+			zmax = std::max(zmax, c[2]);
+		}
+		double dmin = std::max(1.5, 0.15 * (zmax - zmin));
+		std::vector<uint32_t> order(C.size());
+		std::iota(order.begin(), order.end(), 0);
+		std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return C[a][2] > C[b][2]; });
+		std::vector<uint32_t> seeds;
+		for (double d = dmin; seeds.size() < size_t(k) && d > 0.3; d *= 0.7)
+		{
+			seeds.clear();
+			for (auto v : order)
+			{
+				bool far = true;
+				for (auto s : seeds)
+					if (std::hypot(C[v][0] - C[s][0], C[v][1] - C[s][1]) < d)
+					{
+						far = false;
+						break;
+					}
+				if (far)
+					seeds.push_back(v);
+				if (seeds.size() == size_t(k))
+					break;
+			}
+		}
+		log << "Top-down split from " << seeds.size() << " crown top(s)\n";
+		CloudAdaptor ad(C);
+		KDTree kd(3, ad, nanoflann::KDTreeSingleIndexAdaptorParams(16));
+		kd.buildIndex();
+		const int K = 12;
+		std::vector<float> cost(C.size(), std::numeric_limits<float>::infinity());
+		std::vector<int32_t> vl(C.size(), -1);
+		using QE = std::pair<float, uint32_t>;
+		std::priority_queue<QE, std::vector<QE>, std::greater<QE>> pq;
+		for (size_t s = 0; s < seeds.size(); ++s)
+		{
+			cost[seeds[s]] = 0;
+			vl[seeds[s]] = int32_t(s);
+			pq.push({0.f, seeds[s]});
+		}
+		std::vector<uint32_t> idx(K);
+		std::vector<float> d2(K);
+		while (!pq.empty())
+		{
+			auto [c, u] = pq.top();
+			pq.pop();
+			if (c > cost[u])
+				continue;
+			size_t f = kd.knnSearch(C[u].data(), K, idx.data(), d2.data());
+			for (size_t q = 0; q < f; ++q)
+			{
+				uint32_t v = idx[q];
+				if (v == u || d2[q] > 0.09f)
+					continue;
+				float nc = c + d2[q] / 0.01f; // (len / voxel)^2
+				if (nc < cost[v])
+				{
+					cost[v] = nc;
+					vl[v] = vl[u];
+					pq.push({nc, v});
+				}
+			}
+		}
+		for (size_t q = 0; q < treeIdx.size(); ++q)
+			lab[q] = vl[vg.pointVoxel[q]];
+	}
+
+	// 3) unlabelled tree points -> nearest labelled point
+	{
+		std::vector<Vec3> L;
+		std::vector<int32_t> LL;
+		for (size_t q = 0; q < lab.size(); q += 3)
+			if (lab[q] >= 0)
+			{
+				L.push_back(P[q]);
+				LL.push_back(lab[q]);
+			}
+		if (L.empty())
+		{
+			logOut = log.str() + "Split failed\n";
+			return out;
+		}
+		CloudAdaptor ad(L);
+		KDTree kd(3, ad, nanoflann::KDTreeSingleIndexAdaptorParams(16));
+		kd.buildIndex();
+		for (size_t q = 0; q < lab.size(); ++q)
+			if (lab[q] < 0)
+			{
+				uint32_t id;
+				float d2;
+				kd.knnSearch(P[q].data(), 1, &id, &d2);
+				lab[q] = LL[id];
+			}
+	}
+	int32_t maxLab = 0;
+	for (size_t q = 0; q < treeIdx.size(); ++q)
+	{
+		out[treeIdx[q]] = lab[q];
+		maxLab = std::max(maxLab, lab[q]);
+	}
+	log << "Tree split into " << (maxLab + 1) << " part(s)\n";
+	logOut = log.str();
+	return out;
 }
 
 std::string treesToCSV(const std::vector<TreeInfo>& trees, char sep)

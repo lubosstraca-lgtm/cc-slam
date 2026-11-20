@@ -1,6 +1,7 @@
 // Test harness: treeseg_cli in.bin out_prefix [key=value ...]
 // in.bin: uint64 n, then n*3 double (x,y,z)
 #include "../qTreeSeg/core/TreeSegCore.h"
+#include "../qTreeSeg/core/TreeSegDxf.h"
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -22,11 +23,17 @@ int main(int argc, char** argv)
 	std::vector<double> xyz(n * 3);
 	f.read(reinterpret_cast<char*>(xyz.data()), n * 3 * sizeof(double));
 	treeseg::Params p;
+	std::string dxfPath;
 	for (int i = 3; i < argc; ++i)
 	{
 		std::string a = argv[i];
 		auto e = a.find('=');
 		std::string k = a.substr(0, e);
+		if (k == "dxf")
+		{
+			dxfPath = a.substr(e + 1);
+			continue;
+		}
 		double v = std::stod(a.substr(e + 1));
 #define P(name) if (k == #name) p.name = decltype(p.name)(v);
 		P(voxelSize) P(dtmCell) P(dtmWindow) P(dtmMaxStep) P(groundTolerance) P(stemSampling) P(stemMinH) P(stemMaxH) P(normalRadius)
@@ -46,5 +53,20 @@ int main(int argc, char** argv)
 	std::ofstream(pre + "_cls.bin", std::ios::binary).write(reinterpret_cast<const char*>(r.cls.data()), n);
 	std::ofstream(pre + "_hag.bin", std::ios::binary).write(reinterpret_cast<const char*>(r.hag.data()), n * 4);
 	std::ofstream(pre + "_trees.csv") << treeseg::treesToCSV(r.trees);
+	if (!dxfPath.empty())
+	{
+		t0 = std::chrono::steady_clock::now();
+		treeseg::AnalysisParams ap;
+		auto an = treeseg::analyzeTrees(xyz.data(), n, r.treeId.data(), r.cls.data(), ap);
+		std::cerr << an.log << "Analysis time: " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " s\n";
+		std::vector<treeseg::TreeInfo> ti;
+		for (auto& g : an.trees)
+			ti.push_back(g.info);
+		std::ofstream(pre + "_trees2.csv") << treeseg::treesToCSV(ti);
+		std::string err;
+		treeseg::DxfOptions o;
+		if (!treeseg::writeDXF(dxfPath, an, o, nullptr, err))
+			std::cerr << err << "\n";
+	}
 	return 0;
 }

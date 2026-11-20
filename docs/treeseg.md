@@ -12,25 +12,53 @@ Plugin do CloudCompare na segmentáciu jednotlivých stromov v hustých lesných
 
 ## Použitie
 
-Označ mračno, spusti *Tree segmentation*, nastav parametre a daj OK.
+V menu **Plugins → TreeSeg** sú tri príkazy:
+
+### 1. Segmentácia stromov
+Označ mračno, nastav parametre na záložke **Segmentácia** a voliteľne aj výkres na záložke **DXF export**.
 
 Plugin pridá tieto scalar fieldy:
 
 | Pole | Význam |
 |---|---|
-| `TreeID` | číslo stromu (0 = nepatrí žiadnemu stromu) |
+| `TreeID` | číslo stromu (0 = nepatrí žiadnemu stromu); číslovanie od zadaného čísla |
 | `TreeClass` | 1 terén, 2 podrast, 3 kmeň, 4 koruna/konáre, 0 nezaradené |
 | `HeightAboveGround` | výška nad DTM (voliteľné) |
 
-Voliteľne vie:
-- exportovať každý strom ako samostatné mračno (názov obsahuje výšku a DBH),
-- exportovať terén a podrast ako samostatné mračná,
-- uložiť CSV tabuľku stromov: `TreeID; X; Y; Z; Height_m; DBH_cm; DBH_RMSE_cm; CrownArea_m2; Points; StemDetected`.
+Voliteľne vie exportovať každý strom ako samostatné mračno, terén a podrast ako samostatné mračná, CSV tabuľku stromov a DXF výkres.
 
-Z príkazového riadku (dávkové spracovanie):
+### 2. Export DXF / CSV z TreeID
+Vytvorí výkres a tabuľku z už segmentovaného mračna bez nového výpočtu, napríklad po ručných úpravách. Použije `TreeID` a ak existuje, aj `TreeClass`.
+
+### 3. Úpravy stromov
+- **Zlúčiť stromy**: `12, 15, 18` sa zlúčia do čísla 12.
+- **Rozdeliť strom**: zadáš číslo stromu a počet častí, alebo nechaš „automaticky“. Najprv sa skúsi citlivejšia detekcia kmeňov, inak sa strom rozdelí od zadaného počtu vrcholov korún. Nové časti dostanú čísla za najvyšším existujúcim.
+- **Preradiť do podrastu**: `TreeID` = 0, `TreeClass` = 2.
+- **Prečíslovať**: od zadaného čísla, voliteľne podľa polohy (zo severu na juh, zo západu na východ).
+
+### DXF (R12, 3D)
+
+Každú položku je možné vypnúť.
+
+| Vrstva | Obsah |
+|---|---|
+| `KORUNY` | priemet koruny: konvexný obal alebo kružnica (priemer z plochy); vo výške najširšieho miesta koruny alebo na teréne |
+| `KMENE` | bod päty kmeňa na teréne |
+| `KMENE_DBH` | kruh DBH vo výške 1,3 m |
+| `KMENE_OS` | 3D os kmeňa |
+| `KMENE_REZY` | kružnice priečnych rezov kmeňa v nastaviteľnom intervale |
+| `KORUNY_REZY` | vodorovné obrysy koruny v nastaviteľnom intervale |
+| `KOSTRA` | konáre a vedľajšie kmene (3D čiary; min. dĺžka a úroveň vetvenia sa dajú nastaviť) |
+| `POPIS` | číslo stromu, výška, DBH |
+| `STROMY` | blok `STROM` s atribútmi `CISLO, VYSKA, DBH_CM, KORUNA_PRIEMER, KORUNA_PLOCHA, KMEN_NAJDENY` |
+| `VRSTEVNICE`, `VRSTEVNICE_HLAVNE` | vrstevnice z DTM |
+| `TEREN_BODY`, `TEREN_KOTY` | body terénu s kótami v pravidelnej sieti (len tam, kde bol terén nasnímaný) |
+| `PODRAST` | obrysy plôch podrastu |
+
+### Príkazový riadok
 
 ```
-CloudCompare -SILENT -O mracno.laz -TREESEG [-VOXEL 0.05] [-MIN_TREE_HEIGHT 3] [-UNDERSTORY_HEIGHT 2.5] [-CSV stromy.csv] -SAVE_CLOUDS
+CloudCompare -SILENT -O mracno.laz -TREESEG [-VOXEL 0.05] [-MIN_TREE_HEIGHT 3] [-UNDERSTORY_HEIGHT 2.5] [-FIRST_ID 1] [-CSV stromy.csv] [-DXF stromy.dxf] -SAVE_CLOUDS
 ```
 
 ## Algoritmus

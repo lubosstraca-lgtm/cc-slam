@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <array>
 #include <functional>
 #include <string>
 #include <vector>
@@ -76,6 +77,22 @@ struct TreeInfo
 	double crownBaseHeight = -1;      // [m]
 	size_t pointCount = 0;
 	bool   stemDetected = true;
+
+	// geometry for drawings (same coordinate system as the input points)
+	std::vector<std::array<double, 2>> crown; // convex hull of the crown projection (closed ring, CCW)
+	double crownWidestH = 0;                  // [m] above ground, height of the widest part of the crown
+	double dbhX = 0, dbhY = 0, dbhZ = 0;      // centre of the DBH circle (if dbh > 0)
+};
+
+// regular raster, cell (i,j) centre = (x0 + (i+0.5)*cell, y0 + (j+0.5)*cell)
+struct Raster
+{
+	double x0 = 0, y0 = 0, cell = 1;
+	int nx = 0, ny = 0;
+	std::vector<float> z;             // value per cell (DTM: absolute height)
+	std::vector<uint8_t> mask;        // DTM: 1 = inside the data footprint, 2 = ground observed
+	                                  // understory: 1 = understory present
+	bool valid() const { return nx > 0 && ny > 0; }
 };
 
 struct Result
@@ -84,6 +101,55 @@ struct Result
 	std::vector<uint8_t> cls;         // per input point, PointClass
 	std::vector<float>   hag;         // per input point, height above ground
 	std::vector<TreeInfo> trees;
+	Raster dtm;                       // terrain model
+	Raster understory;                // understory occupancy (0.5 m)
+	std::string log;
+	bool cancelled = false;
+};
+
+// ------------------------------------------------------------------ tree analysis
+// Geometry and statistics of already segmented trees (from TreeID / TreeClass), used for the
+// tree table and the DXF drawing. Works on the output of segment() or on manually edited labels.
+
+struct AnalysisParams
+{
+	double dtmCell = 0.5, dtmWindow = 3.5, dtmMaxStep = 0.5;
+	double dbhHeight = 1.3;
+	double stemSectionStep = 1.0; // [m] stem cross-sections interval
+	double crownLayerStep = 2.0;  // [m] crown outline interval
+	double skeletonVoxel = 0.15;  // [m]
+	double skeletonBin = 0.5;     // [m] geodesic distance bins of the skeleton
+	double minBranchLength = 2.0; // [m] shorter side branches are pruned
+	int    skeletonMaxOrder = 2;  // 0 = main stem only, 1 = + branches, 2 = + their branches
+	bool   computeSkeleton = true;
+	int    numThreads = 0;
+};
+
+struct StemSection
+{
+	double x = 0, y = 0, z = 0, r = 0; // centre (input coordinates), radius
+};
+
+struct CrownLayer
+{
+	double z = 0;                            // absolute height of the outline
+	std::vector<std::array<double, 2>> ring; // convex hull of the layer
+};
+
+struct TreeGeometry
+{
+	TreeInfo info;
+	std::vector<std::array<double, 3>> axis;                   // stem axis, ground -> top of the traced stem
+	std::vector<StemSection> sections;                         // fitted stem cross-sections
+	std::vector<CrownLayer> layers;                            // crown outlines per height interval
+	std::vector<std::vector<std::array<double, 3>>> skeleton;  // branches / secondary stems (3D polylines)
+};
+
+struct Analysis
+{
+	std::vector<TreeGeometry> trees;
+	Raster dtm;
+	Raster understory;
 	std::string log;
 	bool cancelled = false;
 };
@@ -93,6 +159,15 @@ using ProgressFn = std::function<bool(int, const std::string&)>;
 
 // xyz: n points, interleaved x,y,z (double, any coordinate system, Z up)
 Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress = nullptr);
+
+// treeId: per point (0 = none); cls: per point PointClass or nullptr (ground then estimated)
+Analysis analyzeTrees(const double* xyz, size_t n, const int32_t* treeId, const uint8_t* cls, const AnalysisParams& p,
+                      ProgressFn progress = nullptr);
+
+// Splits the points flagged in isTree (one merged tree) into parts. Pass the tree points plus
+// the ground points around it (for the terrain model). parts <= 0: automatic.
+// Returns per point: -1 (not a tree point) or the part index 0..k-1.
+std::vector<int32_t> splitTree(const double* xyz, size_t n, const uint8_t* isTree, int parts, const Params& p, std::string& log);
 
 // helper for output
 std::string treesToCSV(const std::vector<TreeInfo>& trees, char sep = ';');

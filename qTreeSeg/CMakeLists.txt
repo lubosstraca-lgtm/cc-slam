@@ -16,6 +16,8 @@ if( PLUGIN_STANDARD_QTREESEG )
 			${CMAKE_CURRENT_SOURCE_DIR}/src/TreeSegDialog.cpp
 			${TREESEG_CORE_DIR}/TreeSegCore.h
 			${TREESEG_CORE_DIR}/TreeSegCore.cpp
+			${TREESEG_CORE_DIR}/TreeSegDxf.h
+			${TREESEG_CORE_DIR}/TreeSegDxf.cpp
 	)
 	target_include_directories( ${PROJECT_NAME}
 		PRIVATE
@@ -24,7 +26,7 @@ if( PLUGIN_STANDARD_QTREESEG )
 	)
 	set_target_properties( ${PROJECT_NAME} PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON )
 	if( MSVC )
-		target_compile_options( ${PROJECT_NAME} PRIVATE /bigobj /O2 )
+		target_compile_options( ${PROJECT_NAME} PRIVATE /bigobj /O2 /utf-8 )
 		# CloudCompare ships an older msvcp140.dll: avoid the constexpr std::mutex crash (VS 2022 17.10+)
 		target_compile_definitions( ${PROJECT_NAME} PRIVATE _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR )
 	endif()
