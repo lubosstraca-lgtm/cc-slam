@@ -30,11 +30,16 @@ Voliteľne vie exportovať každý strom ako samostatné mračno, terén a podra
 ### 2. Export DXF / CSV z TreeID
 Vytvorí výkres a tabuľku z už segmentovaného mračna bez nového výpočtu, napríklad po ručných úpravách. Použije `TreeID` a ak existuje, aj `TreeClass`.
 
-### 3. Úpravy stromov
-- **Zlúčiť stromy**: `12, 15, 18` sa zlúčia do čísla 12.
-- **Rozdeliť strom**: zadáš číslo stromu a počet častí, alebo nechaš „automaticky“. Najprv sa skúsi citlivejšia detekcia kmeňov, inak sa strom rozdelí od zadaného počtu vrcholov korún. Nové časti dostanú čísla za najvyšším existujúcim.
-- **Preradiť do podrastu**: `TreeID` = 0, `TreeClass` = 2.
-- **Prečíslovať**: od zadaného čísla, voliteľne podľa polohy (zo severu na juh, zo západu na východ).
+### 3. Editor stromov
+Interaktívny nástroj priamo v 3D okne (panel vpravo hore). Úpravy sa zapisujú priamo do `TreeID` a `TreeClass`.
+
+- **Výber stromu**: režim *Vybrať* a klik na bod stromu. Aktívny strom je žltý, ostatné majú náhodné farby, terén je hnedý a podrast tmavozelený. Tlačidlá ◀ ▶ (alebo PageUp / PageDown) prechádzajú stromy, *Priblížiť* zaostrí kameru na aktívny strom.
+- **Zobraziť**: všetko / len stromy / len aktívny strom / aktívny strom a jeho susedia.
+- **Polygón** (ako nástroj Segment): ľavý klik pridá bod, pravý klik polygón uzavrie, Esc ho zruší. Body vo vnútri polygónu (len z práve zobrazených, cez celú hĺbku pohľadu) sa dajú priradiť tlačidlami **→ Aktívny**, **→ Nový strom** alebo **→ Podrast**. Terén sa polygónom nikdy nemení. Počas kreslenia je kamera zamknutá; na otáčanie sa prepni na *Vybrať*.
+- **Pripojiť**: klik na iný strom ho pripojí k aktívnemu.
+- **Rozdeliť**: automaticky rozdelí aktívny strom (počet častí alebo „auto“).
+- **Prečíslovať…**: prečísluje stromy od zadaného čísla podľa polohy (zo severu na juh, zo západu na východ).
+- **Späť** vráti ľubovoľný počet krokov. **Hotovo** editor ukončí a obnoví pôvodné farby mračna.
 
 ### DXF (R12, 3D)
 

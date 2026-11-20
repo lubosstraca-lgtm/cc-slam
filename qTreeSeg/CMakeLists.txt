@@ -14,6 +14,10 @@ if( PLUGIN_STANDARD_QTREESEG )
 			${CMAKE_CURRENT_SOURCE_DIR}/include/TreeSegDialog.h
 			${CMAKE_CURRENT_SOURCE_DIR}/src/qTreeSeg.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/src/TreeSegDialog.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/include/TreeSegUtils.h
+			${CMAKE_CURRENT_SOURCE_DIR}/src/TreeSegUtils.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/include/TreeEditTool.h
+			${CMAKE_CURRENT_SOURCE_DIR}/src/TreeEditTool.cpp
 			${TREESEG_CORE_DIR}/TreeSegCore.h
 			${TREESEG_CORE_DIR}/TreeSegCore.cpp
 			${TREESEG_CORE_DIR}/TreeSegDxf.h

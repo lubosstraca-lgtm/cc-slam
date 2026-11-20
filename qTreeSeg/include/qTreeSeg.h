@@ -2,6 +2,8 @@
 
 #include "ccStdPluginInterface.h"
 
+class TreeEditTool;
+
 //! TreeSeg plugin: individual tree segmentation of dense forest point clouds
 class qTreeSeg : public QObject, public ccStdPluginInterface
 {
@@ -25,4 +27,5 @@ private:
 	QAction* m_actSegment = nullptr;
 	QAction* m_actExport = nullptr;
 	QAction* m_actEdit = nullptr;
+	TreeEditTool* m_editTool = nullptr;
 };

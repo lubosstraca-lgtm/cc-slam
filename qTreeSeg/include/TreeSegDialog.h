@@ -12,7 +12,6 @@ class QDoubleSpinBox;
 class QLineEdit;
 class QRadioButton;
 class QSpinBox;
-class QStackedWidget;
 
 //! DXF export settings (own tab / own dialog)
 class DxfOptionsWidget : public QWidget
@@ -124,40 +123,4 @@ private:
 	DxfOptionsWidget* m_dxf;
 	QCheckBox* m_saveCsv;
 	QLineEdit* m_csvPath;
-};
-
-//! Manual corrections of TreeID
-class TreeEditDialog : public QDialog
-{
-	Q_OBJECT
-
-public:
-	enum Op
-	{
-		Merge = 0,
-		Split = 1,
-		ToUnderstory = 2,
-		Renumber = 3
-	};
-	explicit TreeEditDialog(QWidget* parent = nullptr);
-
-	Op operation() const;
-	QList<int> mergeIds() const; // first = target
-	int splitId() const;
-	int splitParts() const;      // 0 = automatic
-	QList<int> understoryIds() const;
-	int renumberStart() const;
-	bool renumberByPosition() const;
-
-	static QList<int> parseIds(const QString& s);
-
-private:
-	QComboBox* m_op;
-	QStackedWidget* m_pages;
-	QLineEdit* m_mergeIds;
-	QSpinBox* m_splitId;
-	QSpinBox* m_splitParts;
-	QLineEdit* m_underIds;
-	QSpinBox* m_renStart;
-	QCheckBox* m_renByPos;
 };

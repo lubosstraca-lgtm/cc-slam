@@ -719,8 +719,35 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 		KDTree sTree(3, sAd, nanoflann::KDTreeSingleIndexAdaptorParams(16));
 		sTree.buildIndex();
 
+		// adapt to the real point spacing (subsampled clouds): median nearest-neighbour distance
+		double spacing = p.stemSampling;
+		if (ns > 100)
+		{
+			std::vector<float> nn;
+			size_t step = std::max<size_t>(1, ns / 5000);
+			uint32_t id2[2];
+			float d2[2];
+			for (size_t i = 0; i < ns; i += step)
+				if (sTree.knnSearch(S[i].data(), 2, id2, d2) == 2)
+					nn.push_back(std::sqrt(d2[1]));
+			if (!nn.empty())
+			{
+				std::nth_element(nn.begin(), nn.begin() + nn.size() / 2, nn.end());
+				spacing = std::max(p.stemSampling, double(nn[nn.size() / 2]));
+			}
+		}
+		if (spacing <= 1.15 * p.stemSampling)
+			spacing = p.stemSampling; // native density: keep the tuned parameters
+		const double sampling = spacing;
+		const double normalRadius = std::max(p.normalRadius, 3.5 * sampling);
+		const double densityF = std::pow(p.stemSampling / sampling, 2); // < 1 for sparser clouds
+		const int minArcPts = std::max(5, int(std::round(8 * std::sqrt(densityF))));
+		const size_t minStemPts = size_t(std::max(15.0, 60 * densityF));
+		if (sampling > p.stemSampling)
+			log << "Point spacing in the stem band: " << std::setprecision(3) << sampling << std::setprecision(2) << " m (stem detection adapted)\n";
+
 		std::vector<char> cand(ns, 0);
-		const float r2 = float(p.normalRadius * p.normalRadius);
+		const float r2 = float(normalRadius * normalRadius);
 		parallelFor(ns, nThreads, [&](size_t b, size_t e) {
 			std::vector<nanoflann::ResultItem<uint32_t, float>> nb;
 			nanoflann::SearchParameters sp;
@@ -778,7 +805,7 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 			for (size_t i = 0; i < C.size(); ++i)
 				slice[i] = int32_t(std::floor((sh[candIdx[i]] - p.stemMinH) / sliceH));
 			UnionFind uf(C.size());
-			const float e2 = float(2.5 * p.stemSampling) * float(2.5 * p.stemSampling);
+			const float e2 = float(2.5 * sampling) * float(2.5 * sampling);
 			{
 				std::vector<nanoflann::ResultItem<uint32_t, float>> nb;
 				nanoflann::SearchParameters sp;
@@ -806,7 +833,7 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 			for (auto& kv : comps)
 			{
 				auto& ii = kv.second;
-				if (ii.size() < 8)
+				if (ii.size() < size_t(minArcPts))
 					continue;
 				double mx = 0, my = 0;
 				float hlo = 1e9f, hhi = -1e9f, xlo = 1e9f, xhi = -1e9f, ylo = 1e9f, yhi = -1e9f;
@@ -895,7 +922,7 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 					}
 				}
 				int nSl = int(std::count(usedSlice.begin(), usedSlice.end(), 1));
-				if (st.hMax - st.hMin < p.minStemLength || st.hMin > p.maxStemBaseH || st.samples.size() < 60)
+				if (st.hMax - st.hMin < p.minStemLength || st.hMin > p.maxStemBaseH || st.samples.size() < minStemPts)
 					continue;
 				// visible in enough slices (occlusion tolerant, but not one tall blob)
 				if (nSl < std::max(3, int(0.4 * (st.hMax - st.hMin) / sliceH)))

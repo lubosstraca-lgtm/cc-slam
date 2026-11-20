@@ -2,6 +2,8 @@
 #include "TreeSegCore.h"
 #include "TreeSegDialog.h"
 #include "TreeSegDxf.h"
+#include "TreeSegUtils.h"
+#include "TreeEditTool.h"
 
 // CloudCompare
 #include <ReferenceCloud.h>
@@ -9,6 +11,7 @@
 #include <ccHObjectCaster.h>
 #include <ccPointCloud.h>
 #include <ccScalarField.h>
+#include <ccGLWindowInterface.h>
 
 // Qt
 #include <QAction>
@@ -66,8 +69,8 @@ QList<QAction*> qTreeSeg::getActions()
 		m_actExport->setIcon(getIcon());
 		connect(m_actExport, &QAction::triggered, this, &qTreeSeg::doExport);
 
-		m_actEdit = new QAction("Úpravy stromov", this);
-		m_actEdit->setToolTip("Zlúčiť, rozdeliť, preradiť do podrastu, prečíslovať");
+		m_actEdit = new QAction("Editor stromov", this);
+		m_actEdit->setToolTip("Interaktívne úpravy v 3D okne: výber stromu, polygón, pripojenie, rozdelenie, prečíslovanie");
 		m_actEdit->setIcon(getIcon());
 		connect(m_actEdit, &QAction::triggered, this, &qTreeSeg::doEdit);
 	}
@@ -76,19 +79,6 @@ QList<QAction*> qTreeSeg::getActions()
 
 namespace
 {
-
-// diagnostic log (%TEMP%/TreeSeg_log.txt), flushed after every line
-void diagLog(const QString& line)
-{
-	static QMutex m;
-	QMutexLocker lk(&m);
-	QFile f(QDir::temp().filePath("TreeSeg_log.txt"));
-	if (f.open(QIODevice::Append | QIODevice::Text))
-	{
-		QTextStream(&f) << QDateTime::currentDateTime().toString("yyyy-MM-dd hh:mm:ss.zzz") << "  " << line << "\n";
-		f.flush();
-	}
-}
 
 int setSF(ccPointCloud* pc, const char* name, size_t n, const std::function<ScalarType(size_t)>& val)
 {
@@ -108,12 +98,6 @@ int setSF(ccPointCloud* pc, const char* name, size_t n, const std::function<Scal
 	if (idx < 0)
 		sf->release();
 	return idx;
-}
-
-CCCoreLib::ScalarField* getSF(ccPointCloud* pc, const char* name)
-{
-	int idx = pc->getScalarFieldIndexByName(name);
-	return idx >= 0 ? pc->getScalarField(idx) : nullptr;
 }
 
 std::vector<double> localCoords(const ccPointCloud* pc)
@@ -201,68 +185,6 @@ bool readLabels(ccPointCloud* pc, std::vector<int32_t>& ids, std::vector<uint8_t
 			cls[i] = std::isfinite(v) ? uint8_t(std::max(0L, std::min(4L, std::lround(v)))) : 0;
 		}
 	return true;
-}
-
-// Runs job(progress) in a worker thread while the GUI shows a progress dialog.
-// Returns false if cancelled. Exceptions are reported in 'error'.
-bool runWithProgress(QWidget* parent, const QString& title, const std::function<void(const treeseg::ProgressFn&)>& job, QString& error)
-{
-	QProgressDialog pdlg(title, "Zrušiť", 0, 100, parent);
-	pdlg.setWindowTitle("TreeSeg");
-	pdlg.setWindowModality(Qt::WindowModal);
-	pdlg.setMinimumDuration(0);
-	pdlg.setValue(0);
-
-	std::atomic<int> pct{0};
-	std::atomic<bool> cancel{false}, done{false};
-	QMutex msgMutex;
-	std::string msg;
-	std::string err;
-	treeseg::ProgressFn progress = [&](int p, const std::string& m) {
-		pct = p;
-		{
-			QMutexLocker lk(&msgMutex);
-			if (m != msg)
-				diagLog(QString("  [%1%] %2").arg(p).arg(QString::fromStdString(m)));
-			msg = m;
-		}
-		return !cancel.load();
-	};
-	std::thread worker([&]() {
-		try
-		{
-			job(progress);
-		}
-		catch (const std::bad_alloc&)
-		{
-			err = "Nedostatok pamäte (skús väčší voxel alebo menší výrez)";
-		}
-		catch (const std::exception& e)
-		{
-			err = std::string("Chyba: ") + e.what();
-		}
-		catch (...)
-		{
-			err = "Neznáma chyba";
-		}
-		done = true;
-	});
-	while (!done)
-	{
-		{
-			QMutexLocker lk(&msgMutex);
-			pdlg.setLabelText(QString("%1\n%2").arg(title, QString::fromStdString(msg)));
-		}
-		pdlg.setValue(std::min(99, pct.load()));
-		QApplication::processEvents(QEventLoop::AllEvents, 50);
-		if (pdlg.wasCanceled())
-			cancel = true;
-		QThread::msleep(30);
-	}
-	worker.join();
-	pdlg.close();
-	error = QString::fromStdString(err);
-	return !cancel.load() && err.empty();
 }
 
 // analysis + CSV + DXF for one cloud
@@ -645,195 +567,33 @@ void qTreeSeg::doEdit()
 		m_app->dispToConsole("[TreeSeg] Vyber jedno mračno so scalar fieldom TreeID", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
 		return;
 	}
-	ccPointCloud* pc = clouds[0];
-	CCCoreLib::ScalarField* sid = getSF(pc, "TreeID");
-	if (!sid)
+	ccGLWindowInterface* win = m_app->getActiveGLWindow();
+	if (!win)
 	{
-		m_app->dispToConsole("[TreeSeg] Mračno nemá scalar field TreeID", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+		m_app->dispToConsole("[TreeSeg] Nie je otvorené 3D okno", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
 		return;
 	}
-	CCCoreLib::ScalarField* scl = getSF(pc, "TreeClass");
-	TreeEditDialog dlg(m_app->getMainWindow());
-	if (!dlg.exec())
+	if (!m_editTool)
+	{
+		m_editTool = new TreeEditTool(m_app, m_app->getMainWindow());
+		connect(m_editTool, &ccOverlayDialog::processFinished, this, [this](bool) {
+			m_app->unregisterOverlayDialog(m_editTool);
+			m_app->updateUI();
+		});
+	}
+	if (m_editTool->started())
 		return;
-	const unsigned n = pc->size();
-	auto idAt = [&](unsigned i) {
-		ScalarType v = sid->getValue(i);
-		return std::isfinite(v) ? int(std::lround(v)) : 0;
-	};
-	std::map<int, size_t> count;
-	for (unsigned i = 0; i < n; ++i)
-		if (idAt(i) > 0)
-			++count[idAt(i)];
-	auto exists = [&](int id) { return count.count(id) > 0; };
-	int maxId = count.empty() ? 0 : count.rbegin()->first;
-	QString msg;
-
-	switch (dlg.operation())
+	if (!m_editTool->setCloud(clouds[0]))
 	{
-	case TreeEditDialog::Merge:
+		m_app->dispToConsole("[TreeSeg] Mračno nemá scalar field TreeID – najprv spusti segmentáciu", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+		return;
+	}
+	m_editTool->linkWith(win);
+	m_app->registerOverlayDialog(m_editTool, Qt::TopRightCorner);
+	if (!m_editTool->start())
 	{
-		QList<int> ids = dlg.mergeIds();
-		ids.erase(std::remove_if(ids.begin(), ids.end(), [&](int v) { return !exists(v); }), ids.end());
-		if (ids.size() < 2)
-		{
-			m_app->dispToConsole("[TreeSeg] Zadaj aspoň dve existujúce čísla stromov", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
-			return;
-		}
-		const int target = ids.front();
-		size_t changed = 0;
-		for (unsigned i = 0; i < n; ++i)
-		{
-			int v = idAt(i);
-			if (v != target && ids.contains(v))
-			{
-				sid->setValue(i, ScalarType(target));
-				++changed;
-			}
-		}
-		QStringList s;
-		for (int v : ids)
-			s << QString::number(v);
-		msg = QString("Zlúčené stromy %1 → %2 (%3 bodov)").arg(s.join(", ")).arg(target).arg(changed);
-		break;
+		m_app->unregisterOverlayDialog(m_editTool);
+		return;
 	}
-	case TreeEditDialog::ToUnderstory:
-	{
-		QList<int> ids = dlg.understoryIds();
-		size_t changed = 0;
-		for (unsigned i = 0; i < n; ++i)
-			if (ids.contains(idAt(i)))
-			{
-				sid->setValue(i, 0);
-				if (scl)
-					scl->setValue(i, ScalarType(treeseg::CLS_UNDERSTORY));
-				++changed;
-			}
-		msg = QString("Do podrastu preradených %1 bodov").arg(changed);
-		break;
-	}
-	case TreeEditDialog::Renumber:
-	{
-		std::vector<int> old;
-		for (auto& kv : count)
-			old.push_back(kv.first);
-		if (dlg.renumberByPosition())
-		{
-			std::map<int, std::array<double, 3>> c; // sum x, sum y, count
-			for (unsigned i = 0; i < n; ++i)
-			{
-				int v = idAt(i);
-				if (v <= 0)
-					continue;
-				CCVector3d g = pc->toGlobal3d(CCVector3d::fromArray(pc->getPoint(i)->u));
-				auto& a = c[v];
-				a[0] += g.x;
-				a[1] += g.y;
-				a[2] += 1;
-			}
-			// north to south in rows of 5 m, west to east inside a row
-			std::sort(old.begin(), old.end(), [&](int a, int b) {
-				double ya = c[a][1] / c[a][2], yb = c[b][1] / c[b][2];
-				long ra = long(std::floor(-ya / 5.0)), rb = long(std::floor(-yb / 5.0));
-				if (ra != rb)
-					return ra < rb;
-				return c[a][0] / c[a][2] < c[b][0] / c[b][2];
-			});
-		}
-		std::map<int, int> to;
-		for (size_t k = 0; k < old.size(); ++k)
-			to[old[k]] = dlg.renumberStart() + int(k);
-		for (unsigned i = 0; i < n; ++i)
-		{
-			int v = idAt(i);
-			if (v > 0)
-				sid->setValue(i, ScalarType(to[v]));
-		}
-		msg = QString("Prečíslovaných %1 stromov (%2–%3)").arg(old.size()).arg(dlg.renumberStart()).arg(dlg.renumberStart() + int(old.size()) - 1);
-		break;
-	}
-	case TreeEditDialog::Split:
-	{
-		const int id = dlg.splitId();
-		if (!exists(id))
-		{
-			m_app->dispToConsole(QString("[TreeSeg] Strom %1 neexistuje").arg(id), ccMainAppInterface::ERR_CONSOLE_MESSAGE);
-			return;
-		}
-		// tree points + ground points around (terrain model)
-		CCVector3 bbMin(1e30f, 1e30f, 1e30f), bbMax(-1e30f, -1e30f, -1e30f);
-		for (unsigned i = 0; i < n; ++i)
-			if (idAt(i) == id)
-			{
-				const CCVector3* P = pc->getPoint(i);
-				for (int d = 0; d < 3; ++d)
-				{
-					bbMin.u[d] = std::min(bbMin.u[d], P->u[d]);
-					bbMax.u[d] = std::max(bbMax.u[d], P->u[d]);
-				}
-			}
-		std::vector<unsigned> idx;
-		std::vector<uint8_t> isTree;
-		std::vector<double> xyz;
-		for (unsigned i = 0; i < n; ++i)
-		{
-			const CCVector3* P = pc->getPoint(i);
-			bool t = idAt(i) == id;
-			bool g = scl && std::lround(scl->getValue(i)) == treeseg::CLS_GROUND && P->x > bbMin.x - 2 && P->x < bbMax.x + 2 && P->y > bbMin.y - 2 &&
-			         P->y < bbMax.y + 2;
-			if (t || g)
-			{
-				idx.push_back(i);
-				isTree.push_back(t ? 1 : 0);
-				xyz.push_back(P->x);
-				xyz.push_back(P->y);
-				xyz.push_back(P->z);
-			}
-		}
-		TreeSegDialog segDlg(m_app->getMainWindow()); // saved segmentation parameters
-		treeseg::Params p = segDlg.params();
-		std::vector<int32_t> parts;
-		std::string log;
-		QString error;
-		bool ok = runWithProgress(m_app->getMainWindow(), QString("Rozdeľovanie stromu %1").arg(id),
-		                          [&](const treeseg::ProgressFn&) { parts = treeseg::splitTree(xyz.data(), idx.size(), isTree.data(), dlg.splitParts(), p, log); },
-		                          error);
-		for (const QString& line : QString::fromStdString(log).split('\n', Qt::SkipEmptyParts))
-			m_app->dispToConsole("[TreeSeg] " + line);
-		if (!ok || parts.size() != idx.size())
-		{
-			m_app->dispToConsole("[TreeSeg] Rozdelenie zlyhalo " + error, ccMainAppInterface::ERR_CONSOLE_MESSAGE);
-			return;
-		}
-		int nParts = 0;
-		for (size_t k = 0; k < idx.size(); ++k)
-			if (parts[k] > 0)
-			{
-				sid->setValue(idx[k], ScalarType(maxId + parts[k]));
-				nParts = std::max(nParts, parts[k]);
-			}
-		if (nParts == 0)
-			msg = QString("Strom %1 sa nepodarilo rozdeliť").arg(id);
-		else
-		{
-			QStringList s;
-			s << QString::number(id);
-			for (int k = 1; k <= nParts; ++k)
-				s << QString::number(maxId + k);
-			msg = QString("Strom %1 rozdelený na %2 časti: %3").arg(id).arg(nParts + 1).arg(s.join(", "));
-		}
-		break;
-	}
-	}
-
-	sid->computeMinAndMax();
-	if (scl)
-		scl->computeMinAndMax();
-	int idx = pc->getScalarFieldIndexByName("TreeID");
-	pc->setCurrentDisplayedScalarField(idx);
-	pc->showSF(true);
-	pc->prepareDisplayForRefresh();
-	m_app->dispToConsole("[TreeSeg] " + msg);
-	m_app->refreshAll();
-	m_app->updateUI();
+	m_app->updateOverlayDialogsPlacement();
 }
