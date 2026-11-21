@@ -18,6 +18,12 @@
 #include <exception>
 #include <array>
 #include <chrono>
+#include <cfloat>
+#include <deque>
+#include <fstream>
+#include <climits>
+#include <set>
+#include <functional>
 #include <cmath>
 #include <iomanip>
 #include <limits>
@@ -2916,27 +2922,526 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 		double T = std::max(ext - 2 * overlap, std::max(10.0, overlap));
 		const int nx = std::max(1, int(std::ceil((x1 - x0) / T))), ny = std::max(1, int(std::ceil((y1 - y0) / T)));
 		T = std::max((x1 - x0) / nx, (y1 - y0) / ny) + 1e-3; // even tiles
-		log << "Tiling: " << nx << " x " << ny << " tiles of " << T << " m, overlap " << overlap << " m\n";
+		const double targetCore = density * T * T; // points in the core of a tile
 		if (overlap >= T)
 			log << "WARNING: overlap larger than the tile - increase the points per tile\n";
 
-		// core tile of every point, points sorted by core tile
-		auto coreOf = [&](const Vec3& q) {
+		// rectangular tile of every point (only used to gather points), points sorted by it
+		auto rectOf = [&](const Vec3& q) {
 			int i = std::min(nx - 1, std::max(0, int((q[0] - x0) / T)));
 			int j = std::min(ny - 1, std::max(0, int((q[1] - y0) / T)));
 			return j * nx + i;
 		};
-		const int nt = nx * ny;
-		std::vector<uint32_t> start(nt + 1, 0);
+		const int nRect = nx * ny;
+
+		// ---- canopy height model and tile boundaries routed through canopy gaps
+		// The straight tile borders are replaced by seams that follow the lowest canopy (gaps between
+		// crowns), like seamlines in orthophoto mosaics, so that a border rarely crosses a crown.
+		progress(0, "Canopy height model");
+		const double g = 0.5;
+		const int gw = int((x1 - x0) / g) + 1, gh = int((y1 - y0) / g) + 1;
+		std::vector<float> zmax(size_t(gw) * gh, -FLT_MAX);
+		std::vector<uint32_t> cellPts(size_t(gw) * gh, 0);
+		const int B2 = 4; // ground blocks of 2 m
+		const int bw = gw / B2 + 1, bh = gh / B2 + 1;
+		std::vector<float> bmin(size_t(bw) * bh, FLT_MAX);
 		for (size_t i = 0; i < n; ++i)
-			start[coreOf(P[i]) + 1]++;
-		for (int t = 0; t < nt; ++t)
+		{
+			int c = std::min(gw - 1, int((P[i][0] - x0) / g)), r = std::min(gh - 1, int((P[i][1] - y0) / g));
+			cellPts[size_t(r) * gw + c]++;
+			float& zm = zmax[size_t(r) * gw + c];
+			zm = std::max(zm, P[i][2]);
+			float& bm = bmin[size_t(r / B2) * bw + c / B2];
+			bm = std::min(bm, P[i][2]);
+		}
+		// ground = lowest point in a 6 x 6 m window (coarse, only used to find low canopy)
+		std::vector<float> gmin(bmin.size(), FLT_MAX);
+		for (int r = 0; r < bh; ++r)
+			for (int c = 0; c < bw; ++c)
+			{
+				float m = FLT_MAX;
+				for (int dr = -1; dr <= 1; ++dr)
+					for (int dc = -1; dc <= 1; ++dc)
+					{
+						int rr = r + dr, cc = c + dc;
+						if (rr >= 0 && cc >= 0 && rr < bh && cc < bw)
+							m = std::min(m, bmin[size_t(rr) * bw + cc]);
+					}
+				gmin[size_t(r) * bw + c] = m;
+			}
+		std::vector<float> chm0(size_t(gw) * gh, 0.f);
+		for (int r = 0; r < gh; ++r)
+			for (int c = 0; c < gw; ++c)
+			{
+				float zm = zmax[size_t(r) * gw + c], gz = gmin[size_t(r / B2) * bw + c / B2];
+				if (zm > -FLT_MAX && gz < FLT_MAX)
+					chm0[size_t(r) * gw + c] = std::max(0.f, zm - gz);
+			}
+		auto groundAt = [&](int r, int c) {
+			float gz = gmin[size_t(std::min(bh - 1, r / B2)) * bw + std::min(bw - 1, c / B2)];
+			return gz < FLT_MAX ? double(gz) : 0.0;
+		};
+		// close small holes inside crowns (3x3 maximum), then smooth (2 x box 5x5)
+		std::vector<float> chm(chm0.size(), 0.f);
+		for (int r = 0; r < gh; ++r)
+			for (int c = 0; c < gw; ++c)
+			{
+				float m = 0;
+				for (int dr = -1; dr <= 1; ++dr)
+					for (int dc = -1; dc <= 1; ++dc)
+					{
+						int rr = r + dr, cc = c + dc;
+						if (rr >= 0 && cc >= 0 && rr < gh && cc < gw)
+							m = std::max(m, chm0[size_t(rr) * gw + cc]);
+					}
+				chm[size_t(r) * gw + c] = m;
+			}
+		for (int pass = 0; pass < 1; ++pass)
+		{
+			// separable box filter 5 x 5 (2.5 m)
+			for (int r = 0; r < gh; ++r)
+				for (int c = 0; c < gw; ++c)
+				{
+					double sum = 0;
+					int cnt = 0;
+					for (int d = -2; d <= 2; ++d)
+						if (c + d >= 0 && c + d < gw)
+						{
+							sum += chm[size_t(r) * gw + c + d];
+							++cnt;
+						}
+					chm0[size_t(r) * gw + c] = float(sum / cnt);
+				}
+			for (int r = 0; r < gh; ++r)
+				for (int c = 0; c < gw; ++c)
+				{
+					double sum = 0;
+					int cnt = 0;
+					for (int d = -2; d <= 2; ++d)
+						if (r + d >= 0 && r + d < gh)
+						{
+							sum += chm0[size_t(r + d) * gw + c];
+							++cnt;
+						}
+					chm[size_t(r) * gw + c] = float(sum / cnt);
+				}
+		}
+		std::vector<float>().swap(chm0);
+
+		// crowns in the canopy height model: watershed (priority flood from local maxima), cells
+		// below the understory height are gaps
+		progress(0, "Canopy map - crowns");
+		const float hGap = float(std::max(1.0, p.understoryHeight));
+		const float hTop = float(std::max<double>(hGap + 1.0, 0.5 * p.minTreeHeight));
+		const size_t ncell = size_t(gw) * gh;
+		std::vector<int32_t> reg(ncell, -1);
+		std::vector<float> peakH;
+		std::vector<int> peakCell;
+		struct QItem
+		{
+			float h;
+			uint32_t cell;
+			bool operator<(const QItem& o) const { return h < o.h; }
+		};
+		std::priority_queue<QItem> pq;
+		for (int r = 0; r < gh; ++r)
+			for (int c = 0; c < gw; ++c)
+			{
+				const float h = chm[size_t(r) * gw + c];
+				if (h < hTop)
+					continue;
+				bool isMax = true;
+				for (int dr = -2; dr <= 2 && isMax; ++dr)
+					for (int dc = -2; dc <= 2; ++dc)
+					{
+						int rr = r + dr, cc = c + dc;
+						if ((dr || dc) && rr >= 0 && cc >= 0 && rr < gh && cc < gw)
+						{
+							float h2 = chm[size_t(rr) * gw + cc];
+							// strict for earlier cells so that plateaus get one marker
+							if (h2 > h || (h2 == h && (dr < 0 || (dr == 0 && dc < 0))))
+							{
+								isMax = false;
+								break;
+							}
+						}
+					}
+				if (!isMax)
+					continue;
+				const size_t cell = size_t(r) * gw + c;
+				reg[cell] = int32_t(peakH.size());
+				peakH.push_back(h);
+				peakCell.push_back(int(cell));
+				pq.push({h, uint32_t(cell)});
+			}
+		if (peakH.empty())
+			return segment(xyz, n, p, progressFn, ground); // no canopy at all
+		std::map<std::pair<int, int>, float> saddle; // highest contact between two crowns
+		while (!pq.empty())
+		{
+			const QItem it = pq.top();
+			pq.pop();
+			const int r = int(it.cell / gw), c = int(it.cell % gw);
+			const int32_t L = reg[it.cell];
+			const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+			for (int k = 0; k < 4; ++k)
+			{
+				int rr = r + dr4[k], cc = c + dc4[k];
+				if (rr < 0 || cc < 0 || rr >= gh || cc >= gw)
+					continue;
+				const size_t nc = size_t(rr) * gw + cc;
+				const float h2 = chm[nc];
+				if (reg[nc] < 0)
+				{
+					// crowns meet on the lowest canopy between them (watershed lines); gaps below
+					// the understory height are assigned later
+					if (h2 >= hGap)
+					{
+						reg[nc] = L;
+						pq.push({h2, uint32_t(nc)});
+					}
+				}
+				else if (reg[nc] != L)
+				{
+					auto key = std::make_pair(std::min(L, reg[nc]), std::max(L, reg[nc]));
+					float sh = std::min(it.h, h2);
+					auto f = saddle.find(key);
+					if (f == saddle.end() || f->second < sh)
+						saddle[key] = sh;
+				}
+			}
+		}
+		// merge maxima of one crown (shallow dip between them); size limited so that one tile
+		// cannot grow without bounds in a closed canopy
+		const int nreg = int(peakH.size());
+		std::vector<int> parent(nreg), regArea(nreg, 0);
+		std::vector<float> top(peakH);
+		for (int k = 0; k < nreg; ++k)
+			parent[k] = k;
+		for (size_t c = 0; c < ncell; ++c)
+			if (reg[c] >= 0)
+				regArea[reg[c]]++;
+		std::function<int(int)> findR = [&](int a) { return parent[a] == a ? a : parent[a] = findR(parent[a]); };
+		{
+			std::vector<std::pair<float, std::pair<int, int>>> sad;
+			for (auto& kv : saddle)
+				sad.push_back({kv.second, kv.first});
+			std::sort(sad.begin(), sad.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+			const int maxCells = int(500.0 / (g * g)); // ~ crown of 25 m
+			for (auto& sd : sad)
+			{
+				int A = findR(sd.second.first), Bq = findR(sd.second.second);
+				if (A == Bq)
+					continue;
+				const float lower = std::min(top[A], top[Bq]);
+				const float dip = lower - sd.first;
+				if (dip <= std::max(1.0f, 0.06f * lower) && regArea[A] + regArea[Bq] <= maxCells)
+				{
+					if (top[A] < top[Bq])
+						std::swap(A, Bq);
+					parent[Bq] = A;
+					regArea[A] += regArea[Bq];
+				}
+			}
+		}
+		// ---- crowns grouped into tiles of irregular shape: a tile grows from a seed crown over
+		// neighbouring crowns (closest first) until it holds enough points; the borders between
+		// tiles therefore always run along the lowest canopy between crowns
+		std::vector<int> root(nreg);
+		for (int k = 0; k < nreg; ++k)
+			root[k] = findR(k);
+		std::vector<double> regPts(nreg, 0);
+		std::vector<std::array<int, 4>> regBox(nreg, {INT_MAX, INT_MAX, -1, -1}); // c0 r0 c1 r1
+		for (size_t c = 0; c < ncell; ++c)
+			if (reg[c] >= 0)
+			{
+				const int k = root[reg[c]];
+				regPts[k] += cellPts[c];
+				if (!cellPts[c])
+					continue;
+				auto& b = regBox[k];
+				const int cc = int(c % gw), rr = int(c / gw);
+				b = {std::min(b[0], cc), std::min(b[1], rr), std::max(b[2], cc), std::max(b[3], rr)};
+			}
+		std::vector<std::set<int>> adj(nreg);
+		for (auto& kv : saddle)
+		{
+			int A = root[kv.first.first], Bq = root[kv.first.second];
+			if (A != Bq)
+			{
+				adj[A].insert(Bq);
+				adj[Bq].insert(A);
+			}
+		}
+		auto peakXY = [&](int k) {
+			const int cell = peakCell[k];
+			return std::array<double, 2>{x0 + (cell % gw + 0.5) * g, y0 + (cell / gw + 0.5) * g};
+		};
+		std::vector<int> roots;
+		for (int k = 0; k < nreg; ++k)
+			if (root[k] == k)
+				roots.push_back(k);
+		// seeds in rows from south to north (serpentine), so that tiles stay compact
+		std::sort(roots.begin(), roots.end(), [&](int a, int b) {
+			auto pa = peakXY(a), pb = peakXY(b);
+			int ra = int((pa[1] - y0) / T), rb = int((pb[1] - y0) / T);
+			if (ra != rb)
+				return ra < rb;
+			return (ra % 2 == 0) ? pa[0] < pb[0] : pa[0] > pb[0];
+		});
+		std::vector<int> regTile(nreg, -1);
+		std::vector<double> tilePts;
+		for (int seed : roots)
+		{
+			if (regTile[seed] >= 0)
+				continue;
+			const int tId = int(tilePts.size());
+			tilePts.push_back(0);
+			const auto sp = peakXY(seed);
+			std::array<int, 4> tb{INT_MAX, INT_MAX, -1, -1};
+			std::priority_queue<std::pair<double, int>, std::vector<std::pair<double, int>>, std::greater<>> fr;
+			fr.push({0.0, seed});
+			while (!fr.empty() && tilePts[tId] < targetCore)
+			{
+				int k = fr.top().second;
+				fr.pop();
+				if (regTile[k] >= 0)
+					continue;
+				// keep the extended tile (bounding box + overlap) within the point budget
+				const auto& rb = regBox[k];
+				std::array<int, 4> nbx{std::min(tb[0], rb[0]), std::min(tb[1], rb[1]), std::max(tb[2], rb[2]), std::max(tb[3], rb[3])};
+				const double extPts = density * ((nbx[2] - nbx[0] + 1) * g + 2 * overlap) * ((nbx[3] - nbx[1] + 1) * g + 2 * overlap);
+				if (tilePts[tId] > 0 && extPts > double(maxPointsPerTile))
+					continue; // left for another tile
+				tb = nbx;
+				regTile[k] = tId;
+				tilePts[tId] += regPts[k];
+				for (int nb2 : adj[k])
+					if (regTile[nb2] < 0)
+					{
+						auto q = peakXY(nb2);
+						fr.push({std::hypot(q[0] - sp[0], q[1] - sp[1]), nb2});
+					}
+			}
+		}
+		// small leftover tiles join their smallest neighbouring tile
+		int nt = int(tilePts.size());
+		{
+			std::vector<int> remap(nt);
+			for (int t = 0; t < nt; ++t)
+				remap[t] = t;
+			std::function<int(int)> findT = [&](int a) { return remap[a] == a ? a : remap[a] = findT(remap[a]); };
+			bool changed = true;
+			while (changed)
+			{
+				changed = false;
+				for (int t = 0; t < nt; ++t)
+				{
+					if (findT(t) != t || tilePts[t] >= 0.3 * targetCore)
+						continue;
+					int best = -1;
+					for (int k : roots)
+						if (findT(regTile[k]) == t)
+							for (int nb2 : adj[k])
+							{
+								int t2 = findT(regTile[nb2]);
+								if (t2 != t && (best < 0 || tilePts[t2] < tilePts[best]))
+									best = t2;
+							}
+					if (best >= 0 && tilePts[best] + tilePts[t] < 1.6 * targetCore)
+					{
+						remap[t] = best;
+						tilePts[best] += tilePts[t];
+						changed = true;
+					}
+				}
+			}
+			std::vector<int> dense(nt, -1);
+			int m = 0;
+			for (int t = 0; t < nt; ++t)
+				if (findT(t) == t)
+					dense[t] = m++;
+			for (int k : roots)
+				regTile[k] = dense[findT(regTile[k])];
+			nt = m;
+		}
+		const int ntCrown = nt;
+		std::vector<int32_t> label(ncell, -1);
+		for (size_t c = 0; c < ncell; ++c)
+			if (reg[c] >= 0)
+				label[c] = regTile[root[reg[c]]];
+		// gaps: nearest tile up to half a tile away (the border then lies in the middle of the gap),
+		// larger open areas get tiles of their own
+		{
+			const int maxD = std::max(4, int(0.5 * T / g));
+			std::vector<int> dist(ncell, -1);
+			std::deque<uint32_t> q;
+			for (size_t c = 0; c < ncell; ++c)
+				if (label[c] >= 0)
+				{
+					dist[c] = 0;
+					q.push_back(uint32_t(c));
+				}
+			while (!q.empty())
+			{
+				const uint32_t cur = q.front();
+				q.pop_front();
+				if (dist[cur] >= maxD)
+					continue;
+				const int r = int(cur / gw), c = int(cur % gw);
+				const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+				for (int k = 0; k < 4; ++k)
+				{
+					int rr = r + dr4[k], cc = c + dc4[k];
+					if (rr < 0 || cc < 0 || rr >= gh || cc >= gw)
+						continue;
+					const size_t nc = size_t(rr) * gw + cc;
+					if (label[nc] < 0)
+					{
+						label[nc] = label[cur];
+						dist[nc] = dist[cur] + 1;
+						q.push_back(uint32_t(nc));
+					}
+				}
+			}
+			std::map<int, int> openTile;
+			std::map<int, char> openHasPts;
+			int nOpen = 0;
+			for (int r = 0; r < gh; ++r)
+				for (int c = 0; c < gw; ++c)
+				{
+					const size_t cell = size_t(r) * gw + c;
+					if (label[cell] >= 0)
+						continue;
+					const int rect = std::min(ny - 1, int((r + 0.5) * g / T)) * nx + std::min(nx - 1, int((c + 0.5) * g / T));
+					auto it = openTile.find(rect);
+					if (it == openTile.end())
+						it = openTile.emplace(rect, nt++).first;
+					label[cell] = it->second;
+					if (cellPts[cell] && !openHasPts[it->second])
+					{
+						openHasPts[it->second] = 1;
+						++nOpen;
+					}
+				}
+			if (nOpen)
+				log << "Open areas without canopy: " << nOpen << " extra tiles\n";
+		}
+		log << "Canopy map: " << nreg << " maxima, " << roots.size() << " crowns grouped into " << ntCrown << " tiles (~" << std::setprecision(1)
+		    << targetCore / 1e6 << " M points each + overlap " << std::setprecision(2) << overlap
+		    << " m), tile borders follow the lowest canopy\n";
+		// border lines between tiles (cell edges), for display
+		{
+			std::vector<std::pair<uint64_t, uint64_t>> segs;
+			auto node = [&](int r, int c) { return uint64_t(r) * uint64_t(gw + 1) + uint64_t(c); };
+			for (int r = 0; r < gh; ++r)
+				for (int c = 0; c < gw; ++c)
+				{
+					const size_t cell = size_t(r) * gw + c;
+					const int32_t l = label[cell];
+					// only inside the data footprint
+					if (c + 1 < gw && label[cell + 1] != l && (cellPts[cell] || cellPts[cell + 1]))
+						segs.push_back({node(r, c + 1), node(r + 1, c + 1)});
+					if (r + 1 < gh && label[cell + gw] != l && (cellPts[cell] || cellPts[cell + gw]))
+						segs.push_back({node(r + 1, c), node(r + 1, c + 1)});
+				}
+			std::unordered_map<uint64_t, std::vector<size_t>> at;
+			for (size_t k = 0; k < segs.size(); ++k)
+			{
+				at[segs[k].first].push_back(k);
+				at[segs[k].second].push_back(k);
+			}
+			std::vector<char> used(segs.size(), 0);
+			auto vtx = [&](uint64_t nd) {
+				int r = int(nd / uint64_t(gw + 1)), c = int(nd % uint64_t(gw + 1));
+				return std::array<double, 3>{x0 + c * g, y0 + r * g, groundAt(std::min(gh - 1, r), std::min(gw - 1, c))};
+			};
+			auto walk = [&](size_t k0, uint64_t from) {
+				std::vector<std::array<double, 3>> pl{vtx(from)};
+				uint64_t cur = from;
+				size_t k = k0;
+				for (;;)
+				{
+					used[k] = 1;
+					cur = segs[k].first == cur ? segs[k].second : segs[k].first;
+					auto v = vtx(cur);
+					if (pl.size() >= 2)
+					{
+						auto& p0 = pl[pl.size() - 2];
+						auto& p1 = pl.back();
+						if (std::abs((p1[0] - p0[0]) * (v[1] - p0[1]) - (p1[1] - p0[1]) * (v[0] - p0[0])) < 1e-9)
+							pl.pop_back(); // collinear
+					}
+					pl.push_back(v);
+					auto& lst = at[cur];
+					if (lst.size() != 2) // end or junction
+						break;
+					size_t nk = lst[0] == k ? lst[1] : lst[0];
+					if (used[nk])
+						break;
+					k = nk;
+				}
+				// smooth the staircase of grid edges (Douglas-Peucker)
+				std::vector<char> keepV(pl.size(), 0);
+				keepV.front() = keepV.back() = 1;
+				std::function<void(size_t, size_t)> dp = [&](size_t a, size_t b) {
+					if (b <= a + 1)
+						return;
+					const double dx = pl[b][0] - pl[a][0], dy = pl[b][1] - pl[a][1], L = std::hypot(dx, dy);
+					double best = -1;
+					size_t bi = a;
+					for (size_t i = a + 1; i < b; ++i)
+					{
+						double d = L > 1e-9 ? std::abs(dx * (pl[i][1] - pl[a][1]) - dy * (pl[i][0] - pl[a][0])) / L
+						                    : std::hypot(pl[i][0] - pl[a][0], pl[i][1] - pl[a][1]);
+						if (d > best)
+						{
+							best = d;
+							bi = i;
+						}
+					}
+					if (best > 0.75 * g)
+					{
+						keepV[bi] = 1;
+						dp(a, bi);
+						dp(bi, b);
+					}
+				};
+				dp(0, pl.size() - 1);
+				std::vector<std::array<double, 3>> out;
+				for (size_t i = 0; i < pl.size(); ++i)
+					if (keepV[i])
+						out.push_back(pl[i]);
+				res.tileSeams.push_back(std::move(out));
+			};
+			for (auto& kv : at)
+				if (kv.second.size() != 2)
+					for (size_t k : kv.second)
+						if (!used[k])
+							walk(k, kv.first);
+			for (size_t k = 0; k < segs.size(); ++k)
+				if (!used[k])
+					walk(k, segs[k].first);
+		}
+		std::vector<float>().swap(chm);
+		auto coreOf = [&](double x, double y) {
+			int c = std::min(gw - 1, std::max(0, int((x - x0) / g))), r = std::min(gh - 1, std::max(0, int((y - y0) / g)));
+			return int(label[size_t(r) * gw + c]);
+		};
+		std::vector<uint32_t> coreCount(nt, 0);
+		for (size_t i = 0; i < n; ++i)
+			coreCount[coreOf(P[i][0], P[i][1])]++;
+
+		std::vector<uint32_t> start(nRect + 1, 0);
+		for (size_t i = 0; i < n; ++i)
+			start[rectOf(P[i]) + 1]++;
+		for (int t = 0; t < nRect; ++t)
 			start[t + 1] += start[t];
 		std::vector<uint32_t> order(n);
 		{
 			std::vector<uint32_t> fill(start.begin(), start.end() - 1);
 			for (size_t i = 0; i < n; ++i)
-				order[fill[coreOf(P[i])]++] = uint32_t(i);
+				order[fill[rectOf(P[i])]++] = uint32_t(i);
 		}
 
 		res.treeId.assign(n, 0);
@@ -2945,22 +3450,33 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 		std::vector<uint8_t> clsTree(n, 0);
 		std::vector<int32_t> owner(n, -1); // tile that assigned the tree id
 		int32_t nextId = 0;
-		const int nb = std::max(1, int(std::ceil(overlap / T)));
-
-		for (int tj = 0; tj < ny; ++tj)
-			for (int ti = 0; ti < nx; ++ti)
+		// bounding box of every tile core (crowns may reach over the straight tile border)
+		std::vector<std::array<double, 4>> coreBox(nt, {1e300, 1e300, -1e300, -1e300});
+		for (int r = 0; r < gh; ++r)
+			for (int c = 0; c < gw; ++c)
 			{
-				const int tile = tj * nx + ti;
-				const double cx0 = x0 + ti * T, cy0 = y0 + tj * T, cx1 = cx0 + T, cy1 = cy0 + T;
-				const double ex0 = cx0 - overlap, ey0 = cy0 - overlap, ex1 = cx1 + overlap, ey1 = cy1 + overlap;
-				// gather points of the extended tile from the neighbouring core tiles
+				if (!cellPts[size_t(r) * gw + c])
+					continue;
+				auto& bx = coreBox[label[size_t(r) * gw + c]];
+				bx[0] = std::min(bx[0], x0 + c * g);
+				bx[1] = std::min(bx[1], y0 + r * g);
+				bx[2] = std::max(bx[2], x0 + (c + 1) * g);
+				bx[3] = std::max(bx[3], y0 + (r + 1) * g);
+			}
+
+		for (int tile = 0; tile < nt; ++tile)
+			{
+				if (coreCount[tile] == 0)
+					continue; // empty core
+				const auto& bx = coreBox[tile];
+				const double ex0 = bx[0] - overlap, ey0 = bx[1] - overlap, ex1 = bx[2] + overlap, ey1 = bx[3] + overlap;
+				// gather points of the extended tile from the rectangular tiles it touches
 				std::vector<uint32_t> idx;
-				for (int dj = -nb; dj <= nb; ++dj)
-					for (int di = -nb; di <= nb; ++di)
+				const int i0 = std::max(0, int((ex0 - x0) / T)), i1 = std::min(nx - 1, int((ex1 - x0) / T));
+				const int j0 = std::max(0, int((ey0 - y0) / T)), j1 = std::min(ny - 1, int((ey1 - y0) / T));
+				for (int jj = j0; jj <= j1; ++jj)
+					for (int ii = i0; ii <= i1; ++ii)
 					{
-						int ii = ti + di, jj = tj + dj;
-						if (ii < 0 || jj < 0 || ii >= nx || jj >= ny)
-							continue;
 						int t2 = jj * nx + ii;
 						for (uint32_t k = start[t2]; k < start[t2 + 1]; ++k)
 						{
@@ -2969,8 +3485,6 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 								idx.push_back(order[k]);
 						}
 					}
-				if (start[tile + 1] == start[tile])
-					continue; // empty core
 				std::vector<double> sub(idx.size() * 3);
 				for (size_t k = 0; k < idx.size(); ++k)
 					for (int d = 0; d < 3; ++d)
@@ -3004,7 +3518,7 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 				// trees whose stem base lies in the core of this tile
 				std::unordered_map<int32_t, int32_t> keep;
 				for (const TreeInfo& t : r.trees)
-					if (t.x >= cx0 && t.x < cx1 && t.y >= cy0 && t.y < cy1)
+					if (coreOf(t.x, t.y) == tile)
 					{
 						TreeInfo ti2 = t;
 						ti2.id = ++nextId;
@@ -3015,8 +3529,8 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 				{
 					const uint32_t i = idx[k];
 					const Vec3& q = P[i];
-					const bool inCore = q[0] >= cx0 && q[0] < cx1 && q[1] >= cy0 && q[1] < cy1;
-					if (inCore || coreOf(q) == tile)
+					const bool inCore = coreOf(q[0], q[1]) == tile;
+					if (inCore)
 					{
 						res.cls[i] = r.cls[k];
 						res.hag[i] = r.hag[k];
@@ -3024,7 +3538,7 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 					if (r.treeId[k] > 0)
 					{
 						auto it = keep.find(r.treeId[k]);
-						if (it != keep.end() && (res.treeId[i] == 0 || coreOf(q) == tile))
+						if (it != keep.end() && (res.treeId[i] == 0 || inCore))
 						{
 							res.treeId[i] = it->second;
 							clsTree[i] = r.cls[k];
@@ -3032,7 +3546,8 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 						}
 					}
 				}
-				log << "Tile " << (tile + 1) << "/" << nt << ": " << idx.size() << " points, " << keep.size() << " trees\n";
+				log << "Tile " << (tile + 1) << "/" << nt << ": " << idx.size() << " points, " << keep.size() << " trees"
+				    << (idx.size() > 1.5 * maxPointsPerTile ? " (more than the tile limit: large continuous canopy)" : "") << "\n";
 			}
 		// final classes: tree points take the class from the tile that owns the tree
 		for (size_t i = 0; i < n; ++i)

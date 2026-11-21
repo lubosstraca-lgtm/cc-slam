@@ -19,7 +19,7 @@ Označ mračno, nastav parametre na záložke **Segmentácia** a voliteľne aj v
 
 **Predvoľby:** hore v dialógu sa dá vybrať uložená sada nastavení (segmentácia aj DXF). Vstavané sú *Hustý les (predvolené)* a *Solitéry / park*. Vlastné nastavenia sa uložia pod menom tlačidlom **Uložiť ako…** a zmažú tlačidlom **Zmazať**.
 
-**Dlaždice:** mračná väčšie ako nastavený počet bodov (predvolene 20 mil.) sa spracujú po dlaždiciach s presahom (predvolene 12 m). Strom patrí tej dlaždici, v ktorej jadre má pätu kmeňa, takže na hraniciach dlaždíc nevznikajú rozrezané ani zdvojené stromy. Šetrí to pamäť pri veľkých mračnách.
+**Dlaždice:** mračná väčšie ako nastavený počet bodov (predvolene 20 mil.) sa spracujú po dlaždiciach, čo šetrí pamäť. Dlaždice nie sú pravidelné štvorce. Z mapy výšok porastu (CHM, 0,5 m) sa nájdu koruny (watershed od vrcholov) a hranice medzi nimi vedú cez najnižšie miesta. Koruny sa potom zoskupia do dlaždíc nepravidelného tvaru podľa počtu bodov, takže hranica dlaždice vedie vždy medzerou alebo údolím medzi korunami a nerozdelí strom. Každá dlaždica sa spracuje aj s okolím (*Presah dlaždíc*, predvolene 12 m) a strom patrí dlaždici, v ktorej má pätu kmeňa. Hranice dlaždíc sa pridajú do CloudCompare ako červené polylínie na teréne („hranice dlaždíc“), aby sa dali skontrolovať.
 
 Plugin pridá tieto scalar fieldy:
 

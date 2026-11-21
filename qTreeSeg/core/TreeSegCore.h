@@ -129,6 +129,8 @@ struct Result
 	std::vector<TreeInfo> trees;
 	Raster dtm;                       // terrain model
 	Raster understory;                // understory occupancy (0.5 m)
+	// tiled processing only: tile boundaries routed through canopy gaps (x, y, z per vertex)
+	std::vector<std::vector<std::array<double, 3>>> tileSeams;
 	std::string log;
 	bool cancelled = false;
 };

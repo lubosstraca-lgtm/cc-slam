@@ -12,6 +12,7 @@
 #include <ccBBox.h>
 #include <ccHObjectCaster.h>
 #include <ccPointCloud.h>
+#include <ccPolyline.h>
 #include <ccScalarField.h>
 #include <FileIOFilter.h>
 #include <QFileInfo>
@@ -434,6 +435,51 @@ struct CommandTreeSeg : public ccCommandLineInterface::Command
 };
 
 // segmentation of one cloud with the settings of the dialog (external ground, tiling); false = cancelled / failed
+// tile borders of a tiled segmentation (they follow the lowest canopy) as polylines on the terrain
+static ccHObject* tileBorders(ccPointCloud* pc, const treeseg::Result& result)
+{
+	if (result.tileSeams.empty())
+		return nullptr;
+	auto* group = new ccHObject("Hranice dlaždíc");
+	for (const auto& seam : result.tileSeams)
+	{
+		if (seam.size() < 2)
+			continue;
+		auto* vert = new ccPointCloud("vertices");
+		if (!vert->reserve(unsigned(seam.size())))
+		{
+			delete vert;
+			continue;
+		}
+		for (const auto& v : seam)
+			vert->addPoint(CCVector3(PointCoordinateType(v[0]), PointCoordinateType(v[1]), PointCoordinateType(v[2] + 0.2)));
+		vert->copyGlobalShiftAndScale(*pc);
+		vert->setEnabled(false);
+		auto* pl = new ccPolyline(vert);
+		if (!pl->reserve(unsigned(seam.size())))
+		{
+			delete pl;
+			delete vert;
+			continue;
+		}
+		pl->addPointIndex(0, unsigned(seam.size()));
+		pl->setClosed(false);
+		pl->addChild(vert);
+		pl->copyGlobalShiftAndScale(*pc);
+		pl->setColor(ccColor::red);
+		pl->showColors(true);
+		pl->setWidth(2);
+		pl->setName(QString("Hranica %1").arg(group->getChildrenNumber() + 1));
+		group->addChild(pl);
+	}
+	if (!group->getChildrenNumber())
+	{
+		delete group;
+		return nullptr;
+	}
+	return group;
+}
+
 bool segmentOneCloud(ccMainAppInterface* m_app, ccPointCloud* pc, const TreeSegDialog& dlg, treeseg::Result& result)
 {
 	const size_t n = pc->size();
@@ -555,6 +601,12 @@ void qTreeSeg::doSegmentation()
 		if (!segmentOneCloud(m_app, pc, dlg, result))
 			return;
 		applyScalarFields(pc, result, dlg.addHeightField(), idOffset);
+		if (ccHObject* borders = tileBorders(pc, result))
+		{
+			borders->setName(pc->getName() + " - hranice dlaždíc");
+			m_app->addToDB(borders, false, true, false, false);
+			m_app->dispToConsole("[TreeSeg] Hranice dlaždíc (vedú cez najnižšie miesta medzi korunami) sú pridané ako polylínie");
+		}
 		m_app->dispToConsole("[TreeSeg] Scalar fieldy: TreeID (0 = bez stromu), TreeClass (1 terén, 2 podrast, 3 kmeň, 4 koruna/konáre, 0 nezaradené)");
 
 		// separate clouds

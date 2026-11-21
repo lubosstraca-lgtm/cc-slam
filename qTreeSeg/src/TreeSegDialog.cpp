@@ -434,8 +434,8 @@ TreeSegDialog::TreeSegDialog(QWidget* parent, const std::vector<ccPointCloud*>& 
 	fGen->addRow("Veľkosť voxelu", m_voxel);
 	fGen->addRow("Tolerancia terénu", m_groundTol);
 	fGen->addRow("Číslovať od", m_firstNumber);
-	m_tileMillions = spin(0, 500, 5, 0, "mil. bodov", "Mračná väčšie ako tento počet bodov sa spracujú po dlaždiciach s presahom (menej pamäte). 0 = vypnuté.");
-	m_tileOverlap = spin(2, 50, 1, 1, "m", "Presah dlaždíc – má byť väčší ako najväčší polomer koruny.");
+	m_tileMillions = spin(0, 500, 5, 0, "mil. bodov", "Mračná väčšie ako tento počet bodov sa spracujú po dlaždiciach (menej pamäte). Dlaždice majú nepravidelný tvar: z mapy výšok porastu (CHM) sa nájdu koruny a hranice dlaždíc vedú cez najnižšie miesta medzi nimi, takže nerozdelia strom. 0 = vypnuté.");
+	m_tileOverlap = spin(2, 50, 1, 1, "m", "Okolie dlaždice, ktoré sa spracuje navyše, aby stromy pri hranici mali celý kontext (kmene a koruny susedov).");
 	fGen->addRow("Dlaždice nad", m_tileMillions);
 	fGen->addRow("Presah dlaždíc", m_tileOverlap);
 

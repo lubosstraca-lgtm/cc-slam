@@ -87,6 +87,15 @@ int main(int argc, char** argv)
 			g2[i] = groundXyz[i] - o[i % 3];
 		eg.xyz = g2.data();
 		r = treeseg::segmentTiled(f.data(), n, p, tileMax, overlap, prog, eg.n ? &eg : nullptr);
+		{
+			std::ofstream sf(std::string(argv[2]) + "_seams.txt");
+			sf.precision(12);
+			for (size_t k = 0; k < r.tileSeams.size(); ++k)
+				for (auto& v : r.tileSeams[k])
+					sf << k << " " << v[0] + o[0] << " " << v[1] + o[1] << " " << v[2] + o[2] << "\n";
+			if (getenv("TREESEG_SEAMS_ONLY"))
+				return 0;
+		}
 		for (auto& t : r.trees)
 		{
 			t.x += o[0];
