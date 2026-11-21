@@ -83,6 +83,10 @@ struct TreeInfo
 	double crownWidestH = 0;                  // [m] above ground, height of the widest part of the crown
 	double dbhX = 0, dbhY = 0, dbhZ = 0;      // centre of the DBH circle (if dbh > 0)
 
+	// estimated attributes
+	int    type = 0;                  // 0 unknown, 1 conifer, 2 broadleaf (from the crown shape)
+	double volume = -1;               // [m3] stem volume estimate (form factor), <0 if no DBH
+
 	// quality control (see QcFlag)
 	uint32_t qc = 0;
 	int crownTops = 1;
@@ -143,6 +147,7 @@ struct AnalysisParams
 	double skeletonBin = 0.5;     // [m] geodesic distance bins of the skeleton
 	double minBranchLength = 2.0; // [m] shorter side branches are pruned
 	int    skeletonMaxOrder = 2;  // 0 = main stem only, 1 = + branches, 2 = + their branches
+	bool   skeletonSmooth = false; // false: plain polylines through the skeleton nodes
 	bool   computeSkeleton = true;
 	int    numThreads = 0;
 };
@@ -190,13 +195,24 @@ struct ExternalGround
 };
 
 Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress = nullptr, const ExternalGround* ground = nullptr);
+// float input (e.g. the local coordinates of a CloudCompare cloud) is used in place, without a copy
+Result segment(const float* xyz, size_t n, const Params& p, ProgressFn progress = nullptr, const ExternalGround* ground = nullptr);
+
+// Large clouds: tiles with overlap, each segmented separately; a tree belongs to the tile that
+// contains its stem base. maxPointsPerTile <= 0 or a cloud below the limit: single run.
+// overlap should exceed the largest crown radius.
+Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPointsPerTile, double overlap, ProgressFn progress = nullptr,
+                    const ExternalGround* ground = nullptr);
 
 // treeId: per point (0 = none); cls: per point PointClass or nullptr (ground then estimated)
 Analysis analyzeTrees(const double* xyz, size_t n, const int32_t* treeId, const uint8_t* cls, const AnalysisParams& p,
                       ProgressFn progress = nullptr);
+Analysis analyzeTrees(const float* xyz, size_t n, const int32_t* treeId, const uint8_t* cls, const AnalysisParams& p,
+                      ProgressFn progress = nullptr);
 
 // height above the terrain model for every point (cls may be nullptr)
 std::vector<float> heightAboveGround(const double* xyz, size_t n, const uint8_t* cls, const AnalysisParams& p);
+std::vector<float> heightAboveGround(const float* xyz, size_t n, const uint8_t* cls, const AnalysisParams& p);
 
 // Splits the points flagged in isTree (one merged tree) into parts. Pass the tree points plus
 // the ground points around it (for the terrain model). parts <= 0: automatic.

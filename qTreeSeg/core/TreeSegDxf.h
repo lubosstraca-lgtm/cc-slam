@@ -21,10 +21,13 @@ struct DxfOptions
 	bool labels = true;           // text: number, height, DBH, layer POPIS
 	bool blocks = true;           // block STROM with attributes, layer STROMY
 	bool stemAxis = true;         // 3D stem axis, layer KMENE_OS
+	int  axisMode = 0;            // 0 polyline through the sections, 1 simplified polyline, 2 straight line base-top
 	bool stemSections = true;     // stem cross-section circles, layer KMENE_REZY
 	bool crownLayers = true;      // crown outlines per height interval, layer KORUNY_REZY
 	bool skeleton = true;         // branches / secondary stems, layer KOSTRA
 	bool qcMarkers = true;        // trees flagged by the quality control, layer QC_KONTROLA
+	bool protectionZone = false;  // crown projection + distance, layer OCHRANNE_PASMO
+	double protectionDist = 1.5;  // [m] (STN 83 7010: 1.5 m)
 	// terrain
 	bool contours = true;         // layers VRSTEVNICE / VRSTEVNICE_HLAVNE
 	double contourStep = 0.5;     // [m]

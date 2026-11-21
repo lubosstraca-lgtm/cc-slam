@@ -29,8 +29,8 @@ public:
 	treeseg::DxfOptions options() const;
 	void applyTo(treeseg::AnalysisParams& ap) const;
 
-	void loadSettings();
-	void saveSettings() const;
+	void loadSettings(const QString& group = "qTreeSegDxf");
+	void saveSettings(const QString& group = "qTreeSegDxf") const;
 	void resetDefaults();
 
 private:
@@ -48,12 +48,16 @@ private:
 	QCheckBox* m_labels;
 	QCheckBox* m_blocks;
 	QCheckBox* m_axis;
+	QComboBox* m_axisMode;
+	QCheckBox* m_skelSmooth;
 	QCheckBox* m_sections;
 	QDoubleSpinBox* m_sectionStep;
 	QCheckBox* m_layers;
 	QDoubleSpinBox* m_layerStep;
 	QCheckBox* m_skeleton;
 	QCheckBox* m_qc;
+	QCheckBox* m_zone;
+	QDoubleSpinBox* m_zoneDist;
 	QDoubleSpinBox* m_minBranch;
 	QSpinBox* m_branchOrder;
 	QCheckBox* m_contours;
@@ -89,13 +93,20 @@ public:
 	QString csvPath() const;
 	QString pdfPath() const;
 	int firstNumber() const;
+	size_t tilePoints() const; // 0 = no tiling
+	double tileOverlap() const;
 	DxfOptionsWidget* dxf() const { return m_dxf; }
 
-	void loadSettings();
-	void saveSettings() const;
+	void loadSettings(const QString& group = "qTreeSeg2");
+	void saveSettings(const QString& group = "qTreeSeg2") const;
 
 private:
 	void resetDefaults();
+	void refreshPresets(const QString& select = QString());
+	void applyPreset(const QString& name);
+	void savePreset();
+	void deletePreset();
+	QComboBox* m_preset;
 
 	QDoubleSpinBox* m_voxel;
 	QDoubleSpinBox* m_groundTol;
@@ -120,6 +131,8 @@ private:
 	QCheckBox* m_savePdf;
 	QLineEdit* m_pdfPath;
 	QSpinBox* m_firstNumber;
+	QDoubleSpinBox* m_tileMillions;
+	QDoubleSpinBox* m_tileOverlap;
 	DxfOptionsWidget* m_dxf;
 
 	std::vector<ccPointCloud*> m_groundCandidates;
@@ -150,4 +163,38 @@ private:
 	QLineEdit* m_csvPath;
 	QCheckBox* m_savePdf;
 	QLineEdit* m_pdfPath;
+};
+
+class QListWidget;
+class QLabel;
+
+//! Batch processing of several files
+class TreeBatchDialog : public QDialog
+{
+	Q_OBJECT
+
+public:
+	explicit TreeBatchDialog(QWidget* parent = nullptr);
+
+	QStringList files() const;
+	QString outputFolder() const;
+	bool saveCloud() const;
+	QString cloudFormat() const; // "bin" or "laz"
+	bool csv() const;
+	bool dxf() const;
+	bool pdf() const;
+	void saveSettings() const;
+
+signals:
+	void editSettingsRequested();
+
+private:
+	QListWidget* m_list;
+	QLineEdit* m_out;
+	QCheckBox* m_saveCloud;
+	QComboBox* m_format;
+	QCheckBox* m_csv;
+	QCheckBox* m_dxf;
+	QCheckBox* m_pdf;
+	QLabel* m_presetInfo;
 };

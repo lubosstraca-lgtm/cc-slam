@@ -23,9 +23,11 @@ private:
 	void doSegmentation();
 	void doExport();
 	void doEdit();
+	void doBatch();
 
 	QAction* m_actSegment = nullptr;
 	QAction* m_actExport = nullptr;
 	QAction* m_actEdit = nullptr;
+	QAction* m_actBatch = nullptr;
 	TreeEditTool* m_editTool = nullptr;
 };

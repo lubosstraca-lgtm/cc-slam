@@ -25,6 +25,8 @@ int main(int argc, char** argv)
 	treeseg::Params p;
 	std::string dxfPath;
 	std::vector<double> groundXyz;
+	size_t tileMax = 0;
+	double overlap = 10.0;
 	for (int i = 3; i < argc; ++i)
 	{
 		std::string a = argv[i];
@@ -33,6 +35,16 @@ int main(int argc, char** argv)
 		if (k == "dxf")
 		{
 			dxfPath = a.substr(e + 1);
+			continue;
+		}
+		if (k == "tile")
+		{
+			tileMax = size_t(std::stod(a.substr(e + 1)));
+			continue;
+		}
+		if (k == "overlap")
+		{
+			overlap = std::stod(a.substr(e + 1));
 			continue;
 		}
 		if (k == "ground")
@@ -55,13 +67,35 @@ int main(int argc, char** argv)
 	treeseg::ExternalGround eg;
 	eg.xyz = groundXyz.data();
 	eg.n = groundXyz.size() / 3;
-	auto r = treeseg::segment(
-	    xyz.data(), n, p,
-	    [](int pct, const std::string& m) {
-		    std::cerr << "\r[" << pct << "%] " << m << "            " << std::flush;
-		    return true;
-	    },
-	    eg.n ? &eg : nullptr);
+	auto prog = [](int pct, const std::string& m) {
+		std::cerr << "\r[" << pct << "%] " << m << "            " << std::flush;
+		return true;
+	};
+	treeseg::Result r;
+	if (tileMax > 0)
+	{
+		// float local coordinates (like CloudCompare), offset restored afterwards
+		double o[3] = {xyz[0], xyz[1], xyz[2]};
+		for (size_t i = 0; i < n; ++i)
+			for (int d = 0; d < 3; ++d)
+				o[d] = std::min(o[d], xyz[3 * i + d]);
+		std::vector<float> f(n * 3);
+		for (size_t i = 0; i < n * 3; ++i)
+			f[i] = float(xyz[i] - o[i % 3]);
+		std::vector<double> g2(groundXyz.size());
+		for (size_t i = 0; i < g2.size(); ++i)
+			g2[i] = groundXyz[i] - o[i % 3];
+		eg.xyz = g2.data();
+		r = treeseg::segmentTiled(f.data(), n, p, tileMax, overlap, prog, eg.n ? &eg : nullptr);
+		for (auto& t : r.trees)
+		{
+			t.x += o[0];
+			t.y += o[1];
+			t.z += o[2];
+		}
+	}
+	else
+		r = treeseg::segment(xyz.data(), n, p, prog, eg.n ? &eg : nullptr);
 	double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 	std::cerr << "\n" << r.log << "Time: " << s << " s\n";
 	std::string pre = argv[2];

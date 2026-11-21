@@ -402,7 +402,51 @@ bool writeDXF(const std::string& path, const Analysis& a, const DxfOptions& o, c
 		if (o.dbhCircles && I.dbh > 0)
 			E.circleOrRing("KMENE_DBH", I.dbhX, I.dbhY, I.dbhZ, I.dbh / 2, o.circlesAsPolylines);
 		if (o.stemAxis && G.axis.size() >= 2)
-			E.poly3("KMENE_OS", G.axis, false);
+		{
+			if (o.axisMode == 2)
+				E.poly3("KMENE_OS", {G.axis.front(), G.axis.back()}, false);
+			else if (o.axisMode == 1)
+			{
+				// Douglas-Peucker, 10 cm
+				std::vector<char> keep(G.axis.size(), 0);
+				keep.front() = keep.back() = 1;
+				std::vector<std::pair<size_t, size_t>> st{{0, G.axis.size() - 1}};
+				while (!st.empty())
+				{
+					auto ab = st.back();
+					st.pop_back();
+					const P3 &A = G.axis[ab.first], &B = G.axis[ab.second];
+					double ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2], L2 = ux * ux + uy * uy + uz * uz;
+					double best = -1;
+					size_t bi = ab.first;
+					for (size_t i = ab.first + 1; i < ab.second; ++i)
+					{
+						const P3& Q = G.axis[i];
+						double vx = Q[0] - A[0], vy = Q[1] - A[1], vz = Q[2] - A[2];
+						double t = L2 > 0 ? std::max(0.0, std::min(1.0, (vx * ux + vy * uy + vz * uz) / L2)) : 0.0;
+						double dx = vx - t * ux, dy = vy - t * uy, dz = vz - t * uz, d = dx * dx + dy * dy + dz * dz;
+						if (d > best)
+						{
+							best = d;
+							bi = i;
+						}
+					}
+					if (best > 0.01)
+					{
+						keep[bi] = 1;
+						st.push_back({ab.first, bi});
+						st.push_back({bi, ab.second});
+					}
+				}
+				std::vector<P3> simp;
+				for (size_t i = 0; i < G.axis.size(); ++i)
+					if (keep[i])
+						simp.push_back(G.axis[i]);
+				E.poly3("KMENE_OS", simp, false);
+			}
+			else
+				E.poly3("KMENE_OS", G.axis, false);
+		}
 		if (o.stemSections)
 			for (auto& s : G.sections)
 				E.circleOrRing("KMENE_REZY", s.x, s.y, s.z, s.r, o.circlesAsPolylines);
@@ -417,6 +461,43 @@ bool writeDXF(const std::string& path, const Analysis& a, const DxfOptions& o, c
 		if (o.skeleton)
 			for (auto& line : G.skeleton)
 				E.poly3("KOSTRA", line, false);
+		if (o.protectionZone)
+		{
+			if (o.crownAsCircle || I.crown.size() < 3)
+				E.circleOrRing("OCHRANNE_PASMO", I.x, I.y, I.z, crownR + o.protectionDist, o.circlesAsPolylines);
+			else
+			{
+				// buffered convex hull = convex hull of circles around the hull vertices
+				std::vector<P2> pts;
+				for (auto& q : I.crown)
+					for (int k = 0; k < 24; ++k)
+					{
+						double a = 2 * 3.14159265358979 * k / 24;
+						pts.push_back({q[0] + o.protectionDist * std::cos(a), q[1] + o.protectionDist * std::sin(a)});
+					}
+				std::sort(pts.begin(), pts.end());
+				auto cross = [](const P2& O, const P2& A, const P2& B) { return (A[0] - O[0]) * (B[1] - O[1]) - (A[1] - O[1]) * (B[0] - O[0]); };
+				std::vector<P2> H(2 * pts.size());
+				size_t k = 0;
+				for (size_t i = 0; i < pts.size(); ++i)
+				{
+					while (k >= 2 && cross(H[k - 2], H[k - 1], pts[i]) <= 0)
+						--k;
+					H[k++] = pts[i];
+				}
+				for (size_t i = pts.size() - 1, t = k + 1; i > 0; --i)
+				{
+					while (k >= t && cross(H[k - 2], H[k - 1], pts[i - 1]) <= 0)
+						--k;
+					H[k++] = pts[i - 1];
+				}
+				H.resize(k - 1);
+				std::vector<P3> ring;
+				for (auto& q : H)
+					ring.push_back({q[0], q[1], double(rasterHeight(a.dtm, q[0], q[1]))});
+				E.poly3("OCHRANNE_PASMO", ring, true);
+			}
+		}
 		if (o.qcMarkers && qcNeedsReview(I.qc))
 		{
 			E.circleOrRing("QC_KONTROLA", I.x, I.y, I.z, 1.0, o.circlesAsPolylines);
@@ -428,6 +509,8 @@ bool writeDXF(const std::string& path, const Analysis& a, const DxfOptions& o, c
 			std::string l2 = "h=" + fmt(I.height, 1);
 			if (I.dbh > 0)
 				l2 += " d=" + fmt(I.dbh * 100, 0);
+			if (I.type)
+				l2 += I.type == 1 ? " IHL" : " LIST";
 			E.text("POPIS", I.x + 0.4, I.y + 0.4 - th * 1.5, I.z, th * 0.7, l2);
 		}
 		if (o.blocks)
@@ -438,7 +521,10 @@ bool writeDXF(const std::string& path, const Analysis& a, const DxfOptions& o, c
 			              {"DBH_CM", I.dbh > 0 ? fmt(I.dbh * 100, 1) : std::string("-")},
 			              {"KORUNA_PRIEMER", fmt(2 * crownR, 2)},
 			              {"KORUNA_PLOCHA", fmt(I.crownArea, 2)},
-			              {"KMEN_NAJDENY", I.stemDetected ? "1" : "0"}},
+			              {"KMEN_NAJDENY", I.stemDetected ? "1" : "0"},
+			              {"TYP", I.type == 1 ? "IHL" : (I.type == 2 ? "LIST" : "-")},
+			              {"NASADENIE_KORUNY", I.crownBaseHeight >= 0 ? fmt(I.crownBaseHeight, 1) : std::string("-")},
+			              {"OBJEM_M3", I.volume > 0 ? fmt(I.volume, 3) : std::string("-")}},
 			             th);
 		}
 	}
@@ -608,7 +694,7 @@ bool writeDXF(const std::string& path, const Analysis& a, const DxfOptions& o, c
 	const LayerDef layers[] = {{"0", 7},          {"KORUNY", 3},     {"KORUNY_REZY", 82}, {"KMENE", 1},
 	                           {"KMENE_DBH", 1},  {"KMENE_OS", 14},  {"KMENE_REZY", 15},  {"KOSTRA", 34},
 	                           {"POPIS", 7},      {"STROMY", 2},     {"VRSTEVNICE", 9},   {"VRSTEVNICE_HLAVNE", 32},
-	                           {"TEREN_BODY", 7}, {"TEREN_KOTY", 8}, {"PODRAST", 96}, {"QC_KONTROLA", 1}};
+	                           {"TEREN_BODY", 7}, {"TEREN_KOTY", 8}, {"PODRAST", 96}, {"QC_KONTROLA", 1}, {"OCHRANNE_PASMO", 30}};
 	G(0, "SECTION");
 	G(2, "TABLES");
 	G(0, "TABLE");
@@ -675,9 +761,10 @@ bool writeDXF(const std::string& path, const Analysis& a, const DxfOptions& o, c
 	GD(20, 0);
 	GD(30, 0);
 	GD(40, 0.3);
-	const char* tags[] = {"CISLO", "VYSKA", "DBH_CM", "KORUNA_PRIEMER", "KORUNA_PLOCHA", "KMEN_NAJDENY"};
-	const char* prompts[] = {"Cislo stromu", "Vyska [m]", "DBH [cm]", "Priemer koruny [m]", "Plocha koruny [m2]", "Kmen najdeny (1/0)"};
-	for (int k = 0; k < 6; ++k)
+	const char* tags[] = {"CISLO", "VYSKA", "DBH_CM", "KORUNA_PRIEMER", "KORUNA_PLOCHA", "KMEN_NAJDENY", "TYP", "NASADENIE_KORUNY", "OBJEM_M3"};
+	const char* prompts[] = {"Cislo stromu", "Vyska [m]", "DBH [cm]", "Priemer koruny [m]", "Plocha koruny [m2]", "Kmen najdeny (1/0)",
+	                         "Typ (IHL/LIST)", "Nasadenie koruny [m]", "Objem kmena [m3]"};
+	for (int k = 0; k < 9; ++k)
 	{
 		G(0, "ATTDEF");
 		G(8, "0");

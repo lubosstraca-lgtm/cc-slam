@@ -203,6 +203,58 @@ void eigenSym3(const double A_in[3][3], double w[3], double V[3][3])
 			V[r][c] = Vs[r][c];
 }
 
+// ---------------------------------------------------------------- point access
+
+// read-only view on xyz float triplets (no copy)
+struct PtsView
+{
+	const Vec3* d = nullptr;
+	size_t n = 0;
+	PtsView() = default;
+	PtsView(const std::vector<Vec3>& v) : d(v.data()), n(v.size()) {}
+	PtsView(const Vec3* p, size_t c) : d(p), n(c) {}
+	size_t size() const { return n; }
+	const Vec3& operator[](size_t i) const { return d[i]; }
+};
+
+// input points: double (copied to local floats) or float (used in place)
+struct PointsIn
+{
+	const double* dbl = nullptr;
+	const float* flt = nullptr;
+	size_t n = 0;
+};
+
+// local float points + offset (gmin) such that input = local + gmin
+struct LocalPoints
+{
+	std::vector<Vec3> own;
+	PtsView view;
+	double gmin[3] = {0, 0, 0};
+	explicit LocalPoints(const PointsIn& in)
+	{
+		if (in.flt)
+		{
+			view = PtsView(reinterpret_cast<const Vec3*>(in.flt), in.n);
+			return;
+		}
+		const double* xyz = in.dbl;
+		const size_t n = in.n;
+		if (n == 0)
+			return;
+		for (int d = 0; d < 3; ++d)
+			gmin[d] = xyz[d];
+		for (size_t i = 0; i < n; ++i)
+			for (int d = 0; d < 3; ++d)
+				gmin[d] = std::min(gmin[d], xyz[3 * i + d]);
+		own.resize(n);
+		for (size_t i = 0; i < n; ++i)
+			own[i] = {float(xyz[3 * i] - gmin[0]), float(xyz[3 * i + 1] - gmin[1]), float(xyz[3 * i + 2] - gmin[2])};
+		view = PtsView(own);
+	}
+};
+static_assert(sizeof(Vec3) == 3 * sizeof(float), "Vec3 must be 3 packed floats");
+
 // ---------------------------------------------------------------- voxel grid
 
 struct VoxelGrid
@@ -231,7 +283,7 @@ struct VoxelGrid
 };
 
 // pts: local float coordinates; subset: optional list of point indices to use
-VoxelGrid voxelize(const std::vector<Vec3>& pts, const std::vector<uint32_t>* subset, double size, bool keepMapping,
+VoxelGrid voxelize(const PtsView& pts, const std::vector<uint32_t>* subset, double size, bool keepMapping,
                    const Vec3& minCorner)
 {
 	VoxelGrid g;
@@ -666,8 +718,9 @@ Circle stemCircle(const Stem& st, const std::vector<Vec3>& S, const std::vector<
 
 // =====================================================================================
 
-Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progressFn, const ExternalGround* ground)
+static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progressFn, const ExternalGround* ground)
 {
+	const size_t n = in.n;
 	Result res;
 	Progress progress(progressFn);
 	std::ostringstream log;
@@ -681,13 +734,9 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 		progress(0, "Preparing");
 
 		// ---- local float coordinates
-		double gmin[3] = {xyz[0], xyz[1], xyz[2]};
-		for (size_t i = 0; i < n; ++i)
-			for (int d = 0; d < 3; ++d)
-				gmin[d] = std::min(gmin[d], xyz[3 * i + d]);
-		std::vector<Vec3> pts(n);
-		for (size_t i = 0; i < n; ++i)
-			pts[i] = {float(xyz[3 * i] - gmin[0]), float(xyz[3 * i + 1] - gmin[1]), float(xyz[3 * i + 2] - gmin[2])};
+		LocalPoints lp(in);
+		const PtsView& pts = lp.view;
+		const double* gmin = lp.gmin;
 		const Vec3 origin{0.f, 0.f, 0.f};
 
 		// ---- 1. voxelisation
@@ -1712,8 +1761,9 @@ Circle sectionAt(const TreePts& T, double h, double band, double cx, double cy, 
 
 } // namespace
 
-Analysis analyzeTrees(const double* xyz, size_t n, const int32_t* treeId, const uint8_t* cls, const AnalysisParams& ap, ProgressFn progressFn)
+static Analysis analyzeImpl(const PointsIn& in, const int32_t* treeId, const uint8_t* cls, const AnalysisParams& ap, ProgressFn progressFn)
 {
+	const size_t n = in.n;
 	Analysis out;
 	Progress progress(progressFn);
 	std::ostringstream log;
@@ -1723,13 +1773,9 @@ Analysis analyzeTrees(const double* xyz, size_t n, const int32_t* treeId, const 
 		if (n == 0)
 			return out;
 		progress(0, "Analysis: terrain");
-		double gmin[3] = {xyz[0], xyz[1], xyz[2]};
-		for (size_t i = 0; i < n; ++i)
-			for (int d = 0; d < 3; ++d)
-				gmin[d] = std::min(gmin[d], xyz[3 * i + d]);
-		std::vector<Vec3> pts(n);
-		for (size_t i = 0; i < n; ++i)
-			pts[i] = {float(xyz[3 * i] - gmin[0]), float(xyz[3 * i + 1] - gmin[1]), float(xyz[3 * i + 2] - gmin[2])};
+		LocalPoints lp(in);
+		const PtsView& pts = lp.view;
+		const double* gmin = lp.gmin;
 
 		// --- DTM (from ground class if available, else robust lowest points)
 		Params dp;
@@ -2289,8 +2335,8 @@ Analysis analyzeTrees(const double* xyz, size_t n, const int32_t* treeId, const 
 							}
 							if (line.size() >= 2 && (j < 0 || len >= ap.minBranchLength))
 							{
-								// smooth (keep end points), then simplify
-								for (int it = 0; it < 2 && line.size() > 2; ++it)
+								// optional smoothing (keep end points), then simplify
+								for (int it = 0; ap.skeletonSmooth && it < 2 && line.size() > 2; ++it)
 								{
 									auto sm = line;
 									for (size_t q = 1; q + 1 < line.size(); ++q)
@@ -2303,6 +2349,71 @@ Analysis analyzeTrees(const double* xyz, size_t n, const int32_t* treeId, const 
 								G.skeleton.push_back(std::move(simp));
 							}
 						}
+					}
+				}
+				// ---------------- crown profile: type, crown base, volume
+				{
+					const float L = 0.5f;
+					int nb = std::max(1, int(hmax / L) + 1);
+					std::vector<std::vector<std::array<float, 2>>> lay(nb);
+					std::vector<size_t> far(nb, 0);
+					double ax0 = st.axisX(0), ay0 = st.axisY(0);
+					for (size_t i = 0; i < m; ++i)
+					{
+						int b = std::min(nb - 1, std::max(0, int(T.H[i] / L)));
+						if (lay[b].size() < 4000)
+							lay[b].push_back(all[i]);
+						if (T.C[i] != CLS_STEM)
+						{
+							double h = T.H[i];
+							double cx = hasStemClass ? st.axisX(std::min(h, st.hMax)) : ax0, cy = hasStemClass ? st.axisY(std::min(h, st.hMax)) : ay0;
+							if (std::hypot(T.P[i][0] - cx, T.P[i][1] - cy) > 0.6)
+								far[b]++;
+						}
+					}
+					std::vector<double> area(nb, 0.0);
+					int bw = 0;
+					for (int b = 0; b < nb; ++b)
+					{
+						if (lay[b].size() >= 3)
+							area[b] = convexHullArea(lay[b]);
+						if (area[b] > area[bw])
+							bw = b;
+					}
+					// crown base: lowest layer from which branches/foliage are continuous upwards
+					size_t fmax = *std::max_element(far.begin(), far.end());
+					if (fmax > 0)
+						for (int b = 0; b + 1 < nb; ++b)
+							if (far[b] >= 0.1 * fmax && far[b + 1] >= 0.1 * fmax)
+							{
+								I.crownBaseHeight = b * L;
+								break;
+							}
+					// type from the vertical crown profile (conical crown = conifer)
+					if (hmax > 5 && area[bw] > 0.5 && m >= 500)
+					{
+						double relW = (bw + 0.5) * L / hmax;
+						double a75 = 0;
+						int c75 = 0;
+						for (int b = 0; b < nb; ++b)
+						{
+							double hm = (b + 0.5) * L;
+							if (hm >= 0.7 * hmax && hm <= 0.85 * hmax)
+							{
+								a75 += area[b];
+								++c75;
+							}
+						}
+						double r75 = c75 ? std::sqrt(a75 / c75 / area[bw]) : 1.0;
+						if (relW < 0.45 && r75 < 0.45)
+							I.type = 1;
+						else if (relW > 0.5 || r75 > 0.6)
+							I.type = 2;
+					}
+					if (I.dbh > 0)
+					{
+						double f = I.type == 1 ? 0.45 : (I.type == 2 ? 0.50 : 0.48);
+						I.volume = 3.14159265358979 / 4 * I.dbh * I.dbh * I.height * f;
 					}
 				}
 				// ---------------- quality control
@@ -2697,18 +2808,14 @@ std::vector<int32_t> splitTree(const double* xyz, size_t n, const uint8_t* isTre
 	return out;
 }
 
-std::vector<float> heightAboveGround(const double* xyz, size_t n, const uint8_t* cls, const AnalysisParams& ap)
+static std::vector<float> hagImpl(const PointsIn& in, const uint8_t* cls, const AnalysisParams& ap)
 {
+	const size_t n = in.n;
 	std::vector<float> hag(n, 0.f);
 	if (n == 0)
 		return hag;
-	double gmin[3] = {xyz[0], xyz[1], xyz[2]};
-	for (size_t i = 0; i < n; ++i)
-		for (int d = 0; d < 3; ++d)
-			gmin[d] = std::min(gmin[d], xyz[3 * i + d]);
-	std::vector<Vec3> pts(n);
-	for (size_t i = 0; i < n; ++i)
-		pts[i] = {float(xyz[3 * i] - gmin[0]), float(xyz[3 * i + 1] - gmin[1]), float(xyz[3 * i + 2] - gmin[2])};
+	LocalPoints lp(in);
+	const PtsView& pts = lp.view;
 	Params dp;
 	dp.dtmCell = ap.dtmCell;
 	dp.dtmWindow = ap.dtmWindow;
@@ -2733,6 +2840,227 @@ std::vector<float> heightAboveGround(const double* xyz, size_t n, const uint8_t*
 			hag[i] = pts[i][2] - dtm.height(pts[i][0], pts[i][1]);
 	});
 	return hag;
+}
+
+Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress, const ExternalGround* ground)
+{
+	PointsIn in;
+	in.dbl = xyz;
+	in.n = n;
+	return segmentImpl(in, p, progress, ground);
+}
+Result segment(const float* xyz, size_t n, const Params& p, ProgressFn progress, const ExternalGround* ground)
+{
+	PointsIn in;
+	in.flt = xyz;
+	in.n = n;
+	return segmentImpl(in, p, progress, ground);
+}
+Analysis analyzeTrees(const double* xyz, size_t n, const int32_t* treeId, const uint8_t* cls, const AnalysisParams& p, ProgressFn progress)
+{
+	PointsIn in;
+	in.dbl = xyz;
+	in.n = n;
+	return analyzeImpl(in, treeId, cls, p, progress);
+}
+Analysis analyzeTrees(const float* xyz, size_t n, const int32_t* treeId, const uint8_t* cls, const AnalysisParams& p, ProgressFn progress)
+{
+	PointsIn in;
+	in.flt = xyz;
+	in.n = n;
+	return analyzeImpl(in, treeId, cls, p, progress);
+}
+std::vector<float> heightAboveGround(const double* xyz, size_t n, const uint8_t* cls, const AnalysisParams& p)
+{
+	PointsIn in;
+	in.dbl = xyz;
+	in.n = n;
+	return hagImpl(in, cls, p);
+}
+std::vector<float> heightAboveGround(const float* xyz, size_t n, const uint8_t* cls, const AnalysisParams& p)
+{
+	PointsIn in;
+	in.flt = xyz;
+	in.n = n;
+	return hagImpl(in, cls, p);
+}
+
+// =====================================================================================
+// tiled segmentation (large clouds)
+
+Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPointsPerTile, double overlap, ProgressFn progressFn,
+                    const ExternalGround* ground)
+{
+	if (n == 0 || maxPointsPerTile == 0 || n <= maxPointsPerTile)
+		return segment(xyz, n, p, progressFn, ground);
+
+	Result res;
+	std::ostringstream log;
+	log << std::fixed << std::setprecision(2);
+	try
+	{
+		Progress progress(progressFn);
+		const Vec3* P = reinterpret_cast<const Vec3*>(xyz);
+		double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+		for (size_t i = 0; i < n; ++i)
+		{
+			x0 = std::min<double>(x0, P[i][0]);
+			y0 = std::min<double>(y0, P[i][1]);
+			x1 = std::max<double>(x1, P[i][0]);
+			y1 = std::max<double>(y1, P[i][1]);
+		}
+		// tile size from the mean density so that an extended tile holds ~maxPointsPerTile points
+		const double area = std::max(1.0, (x1 - x0) * (y1 - y0));
+		const double density = n / area;
+		double ext = std::sqrt(double(maxPointsPerTile) / density);
+		double T = std::max(ext - 2 * overlap, std::max(10.0, overlap));
+		const int nx = std::max(1, int(std::ceil((x1 - x0) / T))), ny = std::max(1, int(std::ceil((y1 - y0) / T)));
+		T = std::max((x1 - x0) / nx, (y1 - y0) / ny) + 1e-3; // even tiles
+		log << "Tiling: " << nx << " x " << ny << " tiles of " << T << " m, overlap " << overlap << " m\n";
+		if (overlap >= T)
+			log << "WARNING: overlap larger than the tile - increase the points per tile\n";
+
+		// core tile of every point, points sorted by core tile
+		auto coreOf = [&](const Vec3& q) {
+			int i = std::min(nx - 1, std::max(0, int((q[0] - x0) / T)));
+			int j = std::min(ny - 1, std::max(0, int((q[1] - y0) / T)));
+			return j * nx + i;
+		};
+		const int nt = nx * ny;
+		std::vector<uint32_t> start(nt + 1, 0);
+		for (size_t i = 0; i < n; ++i)
+			start[coreOf(P[i]) + 1]++;
+		for (int t = 0; t < nt; ++t)
+			start[t + 1] += start[t];
+		std::vector<uint32_t> order(n);
+		{
+			std::vector<uint32_t> fill(start.begin(), start.end() - 1);
+			for (size_t i = 0; i < n; ++i)
+				order[fill[coreOf(P[i])]++] = uint32_t(i);
+		}
+
+		res.treeId.assign(n, 0);
+		res.cls.assign(n, CLS_UNCLASSIFIED);
+		res.hag.assign(n, 0.f);
+		std::vector<uint8_t> clsTree(n, 0);
+		std::vector<int32_t> owner(n, -1); // tile that assigned the tree id
+		int32_t nextId = 0;
+		const int nb = std::max(1, int(std::ceil(overlap / T)));
+
+		for (int tj = 0; tj < ny; ++tj)
+			for (int ti = 0; ti < nx; ++ti)
+			{
+				const int tile = tj * nx + ti;
+				const double cx0 = x0 + ti * T, cy0 = y0 + tj * T, cx1 = cx0 + T, cy1 = cy0 + T;
+				const double ex0 = cx0 - overlap, ey0 = cy0 - overlap, ex1 = cx1 + overlap, ey1 = cy1 + overlap;
+				// gather points of the extended tile from the neighbouring core tiles
+				std::vector<uint32_t> idx;
+				for (int dj = -nb; dj <= nb; ++dj)
+					for (int di = -nb; di <= nb; ++di)
+					{
+						int ii = ti + di, jj = tj + dj;
+						if (ii < 0 || jj < 0 || ii >= nx || jj >= ny)
+							continue;
+						int t2 = jj * nx + ii;
+						for (uint32_t k = start[t2]; k < start[t2 + 1]; ++k)
+						{
+							const Vec3& q = P[order[k]];
+							if (q[0] >= ex0 && q[0] <= ex1 && q[1] >= ey0 && q[1] <= ey1)
+								idx.push_back(order[k]);
+						}
+					}
+				if (start[tile + 1] == start[tile])
+					continue; // empty core
+				std::vector<double> sub(idx.size() * 3);
+				for (size_t k = 0; k < idx.size(); ++k)
+					for (int d = 0; d < 3; ++d)
+						sub[3 * k + d] = P[idx[k]][d];
+				std::vector<double> gsub;
+				ExternalGround eg;
+				if (ground && ground->n)
+				{
+					for (size_t g = 0; g < ground->n; ++g)
+					{
+						double gx = ground->xyz[3 * g], gy = ground->xyz[3 * g + 1];
+						if (gx >= ex0 - 5 && gx <= ex1 + 5 && gy >= ey0 - 5 && gy <= ey1 + 5)
+							for (int d = 0; d < 3; ++d)
+								gsub.push_back(ground->xyz[3 * g + d]);
+					}
+					eg.xyz = gsub.data();
+					eg.n = gsub.size() / 3;
+					eg.alignHeight = ground->alignHeight;
+				}
+				const int done = tile;
+				Result r = segment(
+				    sub.data(), idx.size(), p,
+				    [&](int pct, const std::string& msg) {
+					    progress(int((done + pct / 100.0) * 100.0 / nt), "Tile " + std::to_string(done + 1) + "/" + std::to_string(nt) + ": " + msg);
+					    return true;
+				    },
+				    eg.n ? &eg : nullptr);
+				std::vector<double>().swap(sub);
+				if (r.cancelled)
+					throw Cancelled{};
+				// trees whose stem base lies in the core of this tile
+				std::unordered_map<int32_t, int32_t> keep;
+				for (const TreeInfo& t : r.trees)
+					if (t.x >= cx0 && t.x < cx1 && t.y >= cy0 && t.y < cy1)
+					{
+						TreeInfo ti2 = t;
+						ti2.id = ++nextId;
+						keep[t.id] = ti2.id;
+						res.trees.push_back(ti2);
+					}
+				for (size_t k = 0; k < idx.size(); ++k)
+				{
+					const uint32_t i = idx[k];
+					const Vec3& q = P[i];
+					const bool inCore = q[0] >= cx0 && q[0] < cx1 && q[1] >= cy0 && q[1] < cy1;
+					if (inCore || coreOf(q) == tile)
+					{
+						res.cls[i] = r.cls[k];
+						res.hag[i] = r.hag[k];
+					}
+					if (r.treeId[k] > 0)
+					{
+						auto it = keep.find(r.treeId[k]);
+						if (it != keep.end() && (res.treeId[i] == 0 || coreOf(q) == tile))
+						{
+							res.treeId[i] = it->second;
+							clsTree[i] = r.cls[k];
+							owner[i] = tile;
+						}
+					}
+				}
+				log << "Tile " << (tile + 1) << "/" << nt << ": " << idx.size() << " points, " << keep.size() << " trees\n";
+			}
+		// final classes: tree points take the class from the tile that owns the tree
+		for (size_t i = 0; i < n; ++i)
+		{
+			if (res.treeId[i] > 0)
+				res.cls[i] = clsTree[i];
+			else if (res.cls[i] == CLS_STEM || res.cls[i] == CLS_CROWN)
+				res.cls[i] = CLS_UNCLASSIFIED; // tree whose base lies in another tile but which that tile did not claim
+		}
+		// point counts
+		std::vector<size_t> cnt(nextId + 1, 0);
+		for (size_t i = 0; i < n; ++i)
+			cnt[res.treeId[i]]++;
+		for (auto& t : res.trees)
+			t.pointCount = cnt[t.id];
+		size_t withStem = 0;
+		for (auto& t : res.trees)
+			withStem += t.stemDetected;
+		log << "Trees: " << res.trees.size() << " (with detected stem: " << withStem << ")\n";
+	}
+	catch (const Cancelled&)
+	{
+		res = Result();
+		res.cancelled = true;
+		log << "Cancelled by user\n";
+	}
+	res.log = log.str();
+	return res;
 }
 
 std::string qcCodes(uint32_t f)
@@ -2776,7 +3104,7 @@ std::string treesToCSV(const std::vector<TreeInfo>& trees, char sep)
 {
 	std::ostringstream o;
 	o << "TreeID" << sep << "X" << sep << "Y" << sep << "Z" << sep << "Height_m" << sep << "DBH_cm" << sep << "DBH_RMSE_cm" << sep
-	  << "CrownArea_m2" << sep << "Points" << sep << "StemDetected" << sep << "QC\n";
+	  << "CrownArea_m2" << sep << "Points" << sep << "StemDetected" << sep << "Type" << sep << "CrownBase_m" << sep << "Volume_m3" << sep << "QC\n";
 	for (auto& t : trees)
 	{
 		o << t.id << sep << std::fixed << std::setprecision(3) << t.x << sep << t.y << sep << t.z << sep << std::setprecision(2) << t.height
@@ -2785,7 +3113,14 @@ std::string treesToCSV(const std::vector<TreeInfo>& trees, char sep)
 			o << std::setprecision(1) << t.dbh * 100 << sep << t.dbhRmse * 100;
 		else
 			o << sep;
-		o << sep << std::setprecision(2) << t.crownArea << sep << t.pointCount << sep << (t.stemDetected ? 1 : 0) << sep << qcCodes(t.qc) << "\n";
+		o << sep << std::setprecision(2) << t.crownArea << sep << t.pointCount << sep << (t.stemDetected ? 1 : 0) << sep
+		  << (t.type == 1 ? "IHL" : (t.type == 2 ? "LIST" : "")) << sep;
+		if (t.crownBaseHeight >= 0)
+			o << std::setprecision(1) << t.crownBaseHeight;
+		o << sep;
+		if (t.volume > 0)
+			o << std::setprecision(3) << t.volume;
+		o << sep << qcCodes(t.qc) << "\n";
 	}
 	return o.str();
 }

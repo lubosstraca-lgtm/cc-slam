@@ -12,10 +12,14 @@ Plugin do CloudCompare na segmentáciu jednotlivých stromov v hustých lesných
 
 ## Použitie
 
-V menu **Plugins → TreeSeg** sú tri príkazy:
+V menu **Plugins → TreeSeg** sú štyri príkazy:
 
 ### 1. Segmentácia stromov
 Označ mračno, nastav parametre na záložke **Segmentácia** a voliteľne aj výkres na záložke **DXF export**.
+
+**Predvoľby:** hore v dialógu sa dá vybrať uložená sada nastavení (segmentácia aj DXF). Vstavané sú *Hustý les (predvolené)* a *Solitéry / park*. Vlastné nastavenia sa uložia pod menom tlačidlom **Uložiť ako…** a zmažú tlačidlom **Zmazať**.
+
+**Dlaždice:** mračná väčšie ako nastavený počet bodov (predvolene 20 mil.) sa spracujú po dlaždiciach s presahom (predvolene 12 m). Strom patrí tej dlaždici, v ktorej jadre má pätu kmeňa, takže na hraniciach dlaždíc nevznikajú rozrezané ani zdvojené stromy. Šetrí to pamäť pri veľkých mračnách.
 
 Plugin pridá tieto scalar fieldy:
 
@@ -36,7 +40,10 @@ Voliteľne vie exportovať každý strom ako samostatné mračno, terén a podra
 ### 2. Export DXF / CSV z TreeID
 Vytvorí výkres, tabuľku a PDF report z už segmentovaného mračna bez nového výpočtu, napríklad po ručných úpravách. Použije `TreeID` a ak existuje, aj `TreeClass`.
 
-### 3. Editor stromov
+### 3. Dávkové spracovanie
+Spracuje viac súborov za sebou (LAS, LAZ, PLY, BIN, E57, TXT…) bez ručného otvárania v CloudCompare. Vyber súbory, výstupný priečinok a výstupy: segmentované mračno (BIN alebo LAZ s poliami `TreeID`, `TreeClass`, `TreeQC`), CSV, DXF a PDF. Výstupy majú názov podľa vstupného súboru. Použijú sa posledné nastavenia segmentácie a DXF; tlačidlom **Nastavenia segmentácie…** sa dajú zmeniť (aj výberom predvoľby). Chyba v jednom súbore spracovanie nezastaví, súhrn sa vypíše do konzoly.
+
+### 4. Editor stromov
 Interaktívny nástroj priamo v 3D okne (panel vpravo hore). Úpravy sa zapisujú priamo do `TreeID` a `TreeClass`.
 
 - **Čísla stromov v 3D** pri vrchole každého zobrazeného stromu. Aktívny strom má žlté číslo, stromy na kontrolu červené.
@@ -63,8 +70,16 @@ Interaktívny nástroj priamo v 3D okne (panel vpravo hore). Úpravy sa zapisuj�
 
 `TreeQC` je bitová maska (1 BK, 2 SK, 4 VV, 8 DV, 16 OK, 32 FR, 64 NK). Kódy sú aj v CSV (stĺpec `QC`), v DXF (vrstva `QC_KONTROLA`) a v PDF.
 
+### Ďalšie atribúty stromu
+- **Typ**: odhad ihličnatý (IHL) / listnatý (LIST) z tvaru koruny. Ihličnany majú najširšie miesto nízko a kužeľovitý profil, listnáče širokú korunu vo vyššej časti. Je to len odhad z geometrie.
+- **Nasadenie koruny**: výška nad terénom, kde začínajú súvislé konáre. Hodnota nikdy nie je nižšia ako *Understory height*, lebo nižšie body sú podrast.
+- **Objem kmeňa**: hrubý odhad `π/4 · DBH² · h · f` (f = 0,45 ihličnany, 0,50 listnáče), len pre stromy s DBH.
+- **Ochranné pásmo**: polomer koruny + 1,5 m podľa STN 83 7010 (vrstva `OCHRANNE_PASMO`, vzdialenosť sa dá nastaviť).
+
+Všetko je v CSV (`Type`, `CrownBase_m`, `Volume_m3`), v PDF aj v atribútoch bloku v DXF.
+
 ### PDF report
-Obsahuje súhrn (počet stromov, plochu, počet stromov na hektár, pokryvnosť korún, výčetnú základňu, štatistiky výšok a DBH), výsledky kontroly kvality, histogramy hrúbok a výšok, situáciu s korunami a číslami stromov, zoznam stromov a legendu.
+Obsahuje súhrn (počet stromov, plochu, počet stromov na hektár, pokryvnosť korún, výčetnú základňu, štatistiky výšok a DBH, počty ihličnanov a listnáčov, objem), výsledky kontroly kvality, histogramy hrúbok a výšok, situáciu s korunami a číslami stromov, zoznam stromov a legendu.
 
 ### DXF (R12, 3D)
 
@@ -75,23 +90,24 @@ Každú položku je možné vypnúť.
 | `KORUNY` | priemet koruny: konvexný obal alebo kružnica (priemer z plochy); vo výške najširšieho miesta koruny alebo na teréne |
 | `KMENE` | bod päty kmeňa na teréne |
 | `KMENE_DBH` | kruh DBH vo výške 1,3 m |
-| `KMENE_OS` | 3D os kmeňa |
+| `KMENE_OS` | 3D os kmeňa: lomená čiara cez stredy rezov, zjednodušená lomená čiara (tolerancia 0,1 m) alebo priamka od päty po vrchol |
 | `KMENE_REZY` | kružnice priečnych rezov kmeňa v nastaviteľnom intervale |
 | `KORUNY_REZY` | vodorovné obrysy koruny v nastaviteľnom intervale |
-| `KOSTRA` | konáre a vedľajšie kmene (3D čiary; min. dĺžka a úroveň vetvenia sa dajú nastaviť) |
+| `KOSTRA` | konáre a vedľajšie kmene (3D lomené čiary, voliteľne vyhladené; min. dĺžka a úroveň vetvenia sa dajú nastaviť) |
 | `POPIS` | číslo stromu, výška, DBH |
-| `STROMY` | blok `STROM` s atribútmi `CISLO, VYSKA, DBH_CM, KORUNA_PRIEMER, KORUNA_PLOCHA, KMEN_NAJDENY` (CloudCompare bloky nenačíta) |
+| `STROMY` | blok `STROM` s atribútmi `CISLO, VYSKA, DBH_CM, KORUNA_PRIEMER, KORUNA_PLOCHA, KMEN_NAJDENY, TYP, NASADENIE_KORUNY, OBJEM_M3` (CloudCompare bloky nenačíta) |
 | `VRSTEVNICE`, `VRSTEVNICE_HLAVNE` | vrstevnice z DTM |
 | `TEREN_BODY`, `TEREN_KOTY` | body terénu s kótami v pravidelnej sieti (len tam, kde bol terén nasnímaný) |
 | `PODRAST` | obrysy plôch podrastu |
 | `QC_KONTROLA` | červený kruh a kód problému pri stromoch na kontrolu |
+| `OCHRANNE_PASMO` | ochranné pásmo stromu (koruna + 1,5 m) |
 
 > **CloudCompare a DXF:** CloudCompare z DXF nenačíta kružnice (CIRCLE) ani bloky (INSERT). Pri zapnutej voľbe *Kružnice ako polylínie* (predvolene) sa kružnice zapíšu ako uzavreté 3D polylínie, ktoré otvorí CloudCompare aj CAD. Pre čistý CAD výkres so skutočnými kružnicami ju vypni.
 
 ### Príkazový riadok
 
 ```
-CloudCompare -SILENT -O mracno.laz -TREESEG [-VOXEL 0.05] [-MIN_TREE_HEIGHT 3] [-UNDERSTORY_HEIGHT 2.5] [-FIRST_ID 1] [-CSV stromy.csv] [-DXF stromy.dxf] [-PDF report.pdf] -SAVE_CLOUDS
+CloudCompare -SILENT -O mracno.laz -TREESEG [-VOXEL 0.05] [-MIN_TREE_HEIGHT 3] [-UNDERSTORY_HEIGHT 2.5] [-TILE_POINTS 20] [-TILE_OVERLAP 12] [-FIRST_ID 1] [-CSV stromy.csv] [-DXF stromy.dxf] [-PDF report.pdf] -SAVE_CLOUDS
 ```
 
 ## Algoritmus

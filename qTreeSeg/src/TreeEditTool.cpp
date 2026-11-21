@@ -386,20 +386,14 @@ bool TreeEditTool::start()
 		}
 		else
 		{
-			std::vector<double> xyz(size_t(n) * 3);
 			std::vector<uint8_t> cls(n);
 			for (unsigned i = 0; i < n; ++i)
-			{
-				const CCVector3* P = pc->getPoint(i);
-				xyz[3 * size_t(i)] = P->x;
-				xyz[3 * size_t(i) + 1] = P->y;
-				xyz[3 * size_t(i) + 2] = P->z;
 				cls[i] = uint8_t(clsAt(i));
-			}
 			treeseg::AnalysisParams ap;
 			QString err;
+			const float* f = reinterpret_cast<const float*>(pc->getPoint(0));
 			runWithProgress(m_app->getMainWindow(), "Editor stromov: výška nad terénom",
-			                [&](const treeseg::ProgressFn&) { m_hag = treeseg::heightAboveGround(xyz.data(), n, m_sfCls ? cls.data() : nullptr, ap); }, err);
+			                [&](const treeseg::ProgressFn&) { m_hag = treeseg::heightAboveGround(f, n, m_sfCls ? cls.data() : nullptr, ap); }, err);
 			if (m_hag.size() != n)
 				m_hag.assign(n, 0.f);
 		}
@@ -1167,25 +1161,21 @@ QString TreeEditTool::qcText(uint32_t f)
 bool TreeEditTool::computeQC()
 {
 	const unsigned n = m_cloud->size();
-	std::vector<double> xyz(size_t(n) * 3);
 	std::vector<int32_t> ids(n);
 	std::vector<uint8_t> cls(n);
 	for (unsigned i = 0; i < n; ++i)
 	{
-		const CCVector3* P = m_cloud->getPoint(i);
-		xyz[3 * size_t(i)] = P->x;
-		xyz[3 * size_t(i) + 1] = P->y;
-		xyz[3 * size_t(i) + 2] = P->z;
 		ids[i] = idAt(i);
 		cls[i] = uint8_t(clsAt(i));
 	}
+	const float* xyzf = reinterpret_cast<const float*>(m_cloud->getPoint(0));
 	treeseg::AnalysisParams ap;
 	ap.computeSkeleton = false;
 	ap.crownLayerStep = 0;
 	treeseg::Analysis an;
 	QString err;
 	bool ok = runWithProgress(m_app->getMainWindow(), "Kontrola kvality stromov",
-	                          [&](const treeseg::ProgressFn& pf) { an = treeseg::analyzeTrees(xyz.data(), n, ids.data(), m_sfCls ? cls.data() : nullptr, ap, pf); },
+	                          [&](const treeseg::ProgressFn& pf) { an = treeseg::analyzeTrees(xyzf, n, ids.data(), m_sfCls ? cls.data() : nullptr, ap, pf); },
 	                          err);
 	if (!ok || an.cancelled)
 		return false;

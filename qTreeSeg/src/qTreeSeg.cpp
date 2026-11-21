@@ -13,6 +13,8 @@
 #include <ccHObjectCaster.h>
 #include <ccPointCloud.h>
 #include <ccScalarField.h>
+#include <FileIOFilter.h>
+#include <QFileInfo>
 #include <ccGLWindowInterface.h>
 
 // Qt
@@ -55,6 +57,8 @@ void qTreeSeg::onNewSelection(const ccHObject::Container& selectedEntities)
 	for (QAction* a : {m_actSegment, m_actExport, m_actEdit})
 		if (a)
 			a->setEnabled(hasCloud);
+	if (m_actBatch)
+		m_actBatch->setEnabled(true);
 }
 
 QList<QAction*> qTreeSeg::getActions()
@@ -75,8 +79,13 @@ QList<QAction*> qTreeSeg::getActions()
 		m_actEdit->setToolTip("Interaktívne úpravy v 3D okne: výber stromu, polygón, pripojenie, rozdelenie, prečíslovanie");
 		m_actEdit->setIcon(getIcon());
 		connect(m_actEdit, &QAction::triggered, this, &qTreeSeg::doEdit);
+
+		m_actBatch = new QAction("Dávkové spracovanie…", this);
+		m_actBatch->setToolTip("Segmentácia a export viacerých súborov naraz");
+		m_actBatch->setIcon(getIcon());
+		connect(m_actBatch, &QAction::triggered, this, &qTreeSeg::doBatch);
 	}
-	return {m_actSegment, m_actExport, m_actEdit};
+	return {m_actSegment, m_actExport, m_actEdit, m_actBatch};
 }
 
 namespace
@@ -100,6 +109,12 @@ int setSF(ccPointCloud* pc, const char* name, size_t n, const std::function<Scal
 	if (idx < 0)
 		sf->release();
 	return idx;
+}
+
+// the cloud's local coordinates as packed floats (used in place, no copy)
+const float* cloudFloats(const ccPointCloud* pc)
+{
+	return pc->size() ? reinterpret_cast<const float*>(pc->getPoint(0)) : nullptr;
 }
 
 std::vector<double> localCoords(const ccPointCloud* pc)
@@ -194,11 +209,10 @@ bool exportTrees(ccMainAppInterface* app, ccPointCloud* pc, const std::vector<in
                  const treeseg::AnalysisParams& ap, const QString& csv, const QString& dxf, const treeseg::DxfOptions& dopt, QWidget* parent,
                  const QString& pdf = QString())
 {
-	std::vector<double> xyz = localCoords(pc);
 	treeseg::Analysis an;
 	QString error;
 	auto job = [&](const treeseg::ProgressFn& pf) {
-		an = treeseg::analyzeTrees(xyz.data(), pc->size(), ids.data(), hasCls ? cls.data() : nullptr, ap, pf);
+		an = treeseg::analyzeTrees(cloudFloats(pc), pc->size(), ids.data(), hasCls ? cls.data() : nullptr, ap, pf);
 	};
 	bool ok;
 	if (parent)
@@ -310,6 +324,7 @@ struct CommandTreeSeg : public ccCommandLineInterface::Command
 		treeseg::Params p;
 		QString csv, dxf, pdf;
 		int firstId = 1;
+		double tileMillions = 20, tileOverlap = 12;
 		while (!cmd.arguments().empty())
 		{
 			const QString arg = cmd.arguments().front();
@@ -343,6 +358,16 @@ struct CommandTreeSeg : public ccCommandLineInterface::Command
 				if (!takeNum(p.understoryHeight))
 					return cmd.error("Invalid -UNDERSTORY_HEIGHT value");
 			}
+			else if (ccCommandLineInterface::IsCommand(arg, "TILE_POINTS"))
+			{
+				if (!takeNum(tileMillions))
+					return cmd.error("Invalid -TILE_POINTS value (millions, 0 = off)");
+			}
+			else if (ccCommandLineInterface::IsCommand(arg, "TILE_OVERLAP"))
+			{
+				if (!takeNum(tileOverlap))
+					return cmd.error("Invalid -TILE_OVERLAP value");
+			}
 			else if (ccCommandLineInterface::IsCommand(arg, "FIRST_ID"))
 			{
 				if (!takeNum(tmp))
@@ -373,8 +398,7 @@ struct CommandTreeSeg : public ccCommandLineInterface::Command
 			ccPointCloud* pc = desc.pc;
 			if (!pc || pc->size() == 0)
 				continue;
-			std::vector<double> xyz = localCoords(pc);
-			treeseg::Result r = treeseg::segment(xyz.data(), pc->size(), p);
+			treeseg::Result r = treeseg::segmentTiled(cloudFloats(pc), pc->size(), p, size_t(tileMillions * 1e6), tileOverlap);
 			for (const QString& line : QString::fromStdString(r.log).split('\n', Qt::SkipEmptyParts))
 				cmd.print("[TreeSeg] " + line);
 			if (r.cancelled || r.treeId.size() != pc->size())
@@ -408,6 +432,67 @@ struct CommandTreeSeg : public ccCommandLineInterface::Command
 		return true;
 	}
 };
+
+// segmentation of one cloud with the settings of the dialog (external ground, tiling); false = cancelled / failed
+bool segmentOneCloud(ccMainAppInterface* m_app, ccPointCloud* pc, const TreeSegDialog& dlg, treeseg::Result& result)
+{
+	const size_t n = pc->size();
+	const treeseg::Params params = dlg.params();
+	// external ground (classified airborne lidar) in the local coordinates of this cloud
+	std::vector<double> groundXyz;
+	treeseg::ExternalGround eg;
+	if (ccPointCloud* gc = dlg.groundCloud())
+	{
+		int sfIdx = gc->getScalarFieldIndexByName(dlg.groundField().toStdString());
+		if (sfIdx < 0)
+		{
+			m_app->dispToConsole(QString("[TreeSeg] Mračno '%1' nemá scalar field '%2'").arg(gc->getName(), dlg.groundField()),
+			                     ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+			return false;
+		}
+		CCCoreLib::ScalarField* gsf = gc->getScalarField(sfIdx);
+		ccBBox bb = pc->getOwnBB();
+		const double m = 5.0;
+		for (unsigned i = 0; i < gc->size(); ++i)
+		{
+			ScalarType v = gsf->getValue(i);
+			if (!std::isfinite(v) || std::lround(v) != dlg.groundClass())
+				continue;
+			CCVector3d L = pc->toLocal3d(gc->toGlobal3d(*gc->getPoint(i)));
+			if (L.x < bb.minCorner().x - m || L.x > bb.maxCorner().x + m || L.y < bb.minCorner().y - m || L.y > bb.maxCorner().y + m)
+				continue;
+			groundXyz.push_back(L.x);
+			groundXyz.push_back(L.y);
+			groundXyz.push_back(L.z);
+		}
+		eg.xyz = groundXyz.data();
+		eg.n = groundXyz.size() / 3;
+		eg.alignHeight = dlg.alignGroundHeight();
+		m_app->dispToConsole(QString("[TreeSeg] Terén z mračna '%1': %2 bodov triedy %3 v oblasti").arg(gc->getName()).arg(eg.n).arg(dlg.groundClass()));
+		if (eg.n == 0)
+			m_app->dispToConsole("[TreeSeg] V oblasti SLAM mračna nie sú žiadne body terénu – použije sa terén zo SLAM mračna (skontroluj súradnice / triedu)",
+			                     ccMainAppInterface::WRN_CONSOLE_MESSAGE);
+	}
+	QElapsedTimer timer;
+	timer.start();
+	QString error;
+	bool ok = runWithProgress(m_app->getMainWindow(), QString("Segmentácia '%1' (%2 bodov)").arg(pc->getName()).arg(n),
+	                          [&](const treeseg::ProgressFn& pf) {
+		                          result = treeseg::segmentTiled(cloudFloats(pc), n, params, dlg.tilePoints(), dlg.tileOverlap(), pf, eg.n ? &eg : nullptr);
+	                          },
+	                          error);
+	diagLog("Worker finished: " + QString::fromStdString(result.log).replace('\n', " | ") + error);
+	for (const QString& line : QString::fromStdString(result.log).split('\n', Qt::SkipEmptyParts))
+		m_app->dispToConsole("[TreeSeg] " + line, line.startsWith("WARNING") ? ccMainAppInterface::WRN_CONSOLE_MESSAGE : ccMainAppInterface::STD_CONSOLE_MESSAGE);
+	if (!ok || result.cancelled || result.treeId.size() != n)
+	{
+		m_app->dispToConsole("[TreeSeg] Segmentácia prerušená " + error, ccMainAppInterface::WRN_CONSOLE_MESSAGE);
+		return false;
+	}
+	m_app->dispToConsole(QString("[TreeSeg] Hotovo za %1 s").arg(timer.elapsed() / 1000.0, 0, 'f', 1));
+
+	return true;
+}
 
 std::vector<ccPointCloud*> selectedClouds(ccMainAppInterface* app)
 {
@@ -466,68 +551,9 @@ void qTreeSeg::doSegmentation()
 		if (n == 0)
 			continue;
 		diagLog(QString("Cloud '%1': %2 points").arg(pc->getName()).arg(n));
-		std::vector<double> xyz;
-		try
-		{
-			xyz = localCoords(pc);
-		}
-		catch (const std::bad_alloc&)
-		{
-			m_app->dispToConsole("[TreeSeg] Nedostatok pamäte", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
-			return;
-		}
-		// external ground (classified airborne lidar) in the local coordinates of this cloud
-		std::vector<double> groundXyz;
-		treeseg::ExternalGround eg;
-		if (ccPointCloud* gc = dlg.groundCloud())
-		{
-			int sfIdx = gc->getScalarFieldIndexByName(dlg.groundField().toStdString());
-			if (sfIdx < 0)
-			{
-				m_app->dispToConsole(QString("[TreeSeg] Mračno '%1' nemá scalar field '%2'").arg(gc->getName(), dlg.groundField()),
-				                     ccMainAppInterface::ERR_CONSOLE_MESSAGE);
-				return;
-			}
-			CCCoreLib::ScalarField* gsf = gc->getScalarField(sfIdx);
-			ccBBox bb = pc->getOwnBB();
-			const double m = 5.0;
-			for (unsigned i = 0; i < gc->size(); ++i)
-			{
-				ScalarType v = gsf->getValue(i);
-				if (!std::isfinite(v) || std::lround(v) != dlg.groundClass())
-					continue;
-				CCVector3d L = pc->toLocal3d(gc->toGlobal3d(*gc->getPoint(i)));
-				if (L.x < bb.minCorner().x - m || L.x > bb.maxCorner().x + m || L.y < bb.minCorner().y - m || L.y > bb.maxCorner().y + m)
-					continue;
-				groundXyz.push_back(L.x);
-				groundXyz.push_back(L.y);
-				groundXyz.push_back(L.z);
-			}
-			eg.xyz = groundXyz.data();
-			eg.n = groundXyz.size() / 3;
-			eg.alignHeight = dlg.alignGroundHeight();
-			m_app->dispToConsole(QString("[TreeSeg] Terén z mračna '%1': %2 bodov triedy %3 v oblasti").arg(gc->getName()).arg(eg.n).arg(dlg.groundClass()));
-			if (eg.n == 0)
-				m_app->dispToConsole("[TreeSeg] V oblasti SLAM mračna nie sú žiadne body terénu – použije sa terén zo SLAM mračna (skontroluj súradnice / triedu)",
-				                     ccMainAppInterface::WRN_CONSOLE_MESSAGE);
-		}
 		treeseg::Result result;
-		QElapsedTimer timer;
-		timer.start();
-		QString error;
-		bool ok = runWithProgress(m_app->getMainWindow(), QString("Segmentácia '%1' (%2 bodov)").arg(pc->getName()).arg(n),
-		                          [&](const treeseg::ProgressFn& pf) { result = treeseg::segment(xyz.data(), n, params, pf, eg.n ? &eg : nullptr); }, error);
-		std::vector<double>().swap(xyz);
-		diagLog("Worker finished: " + QString::fromStdString(result.log).replace('\n', " | ") + error);
-		for (const QString& line : QString::fromStdString(result.log).split('\n', Qt::SkipEmptyParts))
-			m_app->dispToConsole("[TreeSeg] " + line, line.startsWith("WARNING") ? ccMainAppInterface::WRN_CONSOLE_MESSAGE : ccMainAppInterface::STD_CONSOLE_MESSAGE);
-		if (!ok || result.cancelled || result.treeId.size() != n)
-		{
-			m_app->dispToConsole("[TreeSeg] Segmentácia prerušená " + error, ccMainAppInterface::WRN_CONSOLE_MESSAGE);
+		if (!segmentOneCloud(m_app, pc, dlg, result))
 			return;
-		}
-		m_app->dispToConsole(QString("[TreeSeg] Hotovo za %1 s").arg(timer.elapsed() / 1000.0, 0, 'f', 1));
-
 		applyScalarFields(pc, result, dlg.addHeightField(), idOffset);
 		m_app->dispToConsole("[TreeSeg] Scalar fieldy: TreeID (0 = bez stromu), TreeClass (1 terén, 2 podrast, 3 kmeň, 4 koruna/konáre, 0 nezaradené)");
 
@@ -726,4 +752,135 @@ void qTreeSeg::doEdit()
 		return;
 	}
 	m_app->updateOverlayDialogsPlacement();
+}
+
+// =====================================================================================
+// batch processing
+
+void qTreeSeg::doBatch()
+{
+	if (!m_app)
+		return;
+	QWidget* mw = m_app->getMainWindow();
+	// ground candidates = clouds loaded in the DB (e.g. classified airborne lidar)
+	auto candidates = [this]() {
+		std::vector<ccPointCloud*> c;
+		if (ccHObject* root = m_app->dbRootObject())
+		{
+			ccHObject::Container all;
+			root->filterChildren(all, true, CC_TYPES::POINT_CLOUD, true);
+			for (ccHObject* o : all)
+				if (ccPointCloud* pc = ccHObjectCaster::ToPointCloud(o))
+					if (pc->getNumberOfScalarFields() > 0)
+						c.push_back(pc);
+		}
+		return c;
+	};
+	TreeBatchDialog bdlg(mw);
+	connect(&bdlg, &TreeBatchDialog::editSettingsRequested, this, [&]() {
+		TreeSegDialog sd(&bdlg, candidates());
+		sd.setWindowTitle("TreeSeg – nastavenia pre dávkové spracovanie");
+		if (sd.exec())
+			sd.saveSettings();
+	});
+	if (!bdlg.exec())
+		return;
+	bdlg.saveSettings();
+	TreeSegDialog dlg(mw, candidates()); // stored settings, not shown
+	QDir outDir(bdlg.outputFolder());
+	if (!outDir.exists() && !outDir.mkpath("."))
+	{
+		m_app->dispToConsole("[TreeSeg] Nedá sa vytvoriť priečinok " + bdlg.outputFolder(), ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+		return;
+	}
+	const QStringList files = bdlg.files();
+	int okCount = 0;
+	QElapsedTimer total;
+	total.start();
+	for (int f = 0; f < files.size(); ++f)
+	{
+		const QString& file = files[f];
+		m_app->dispToConsole(QString("[TreeSeg] === Dávka %1/%2: %3").arg(f + 1).arg(files.size()).arg(file));
+		FileIOFilter::LoadParameters lp;
+		lp.shiftHandlingMode = ccGlobalShiftManager::NO_DIALOG_AUTO_SHIFT;
+		lp.alwaysDisplayLoadDialog = false;
+		lp.parentWidget = mw;
+		CC_FILE_ERROR err = CC_FERR_NO_ERROR;
+		ccHObject* loaded = FileIOFilter::LoadFromFile(file, lp, err, QString());
+		if (!loaded || err != CC_FERR_NO_ERROR)
+		{
+			m_app->dispToConsole("[TreeSeg] Súbor sa nepodarilo načítať: " + file, ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+			delete loaded;
+			continue;
+		}
+		ccHObject::Container clouds;
+		if (loaded->isA(CC_TYPES::POINT_CLOUD))
+			clouds.push_back(loaded);
+		else
+			loaded->filterChildren(clouds, true, CC_TYPES::POINT_CLOUD, true);
+		const QString base = QFileInfo(file).completeBaseName();
+		bool fileOk = !clouds.empty();
+		for (size_t c = 0; c < clouds.size(); ++c)
+		{
+			ccPointCloud* pc = ccHObjectCaster::ToPointCloud(clouds[c]);
+			if (!pc || pc->size() == 0)
+				continue;
+			const QString name = clouds.size() > 1 ? QString("%1_%2").arg(base).arg(c + 1) : base;
+			treeseg::Result result;
+			if (!segmentOneCloud(m_app, pc, dlg, result))
+			{
+				fileOk = false;
+				if (QMessageBox::question(mw, "TreeSeg", "Segmentácia bola prerušená. Zastaviť celé dávkové spracovanie?") == QMessageBox::Yes)
+				{
+					delete loaded;
+					m_app->dispToConsole("[TreeSeg] Dávkové spracovanie zastavené", ccMainAppInterface::WRN_CONSOLE_MESSAGE);
+					return;
+				}
+				continue;
+			}
+			applyScalarFields(pc, result, dlg.addHeightField(), dlg.firstNumber() - 1);
+			std::vector<treeseg::TreeInfo>().swap(result.trees);
+			result = treeseg::Result(); // free memory before the analysis
+
+			std::vector<int32_t> ids;
+			std::vector<uint8_t> cls;
+			bool hasCls = false;
+			readLabels(pc, ids, cls, hasCls);
+			treeseg::AnalysisParams ap;
+			dlg.dxf()->applyTo(ap);
+			if (!bdlg.dxf())
+			{
+				ap.computeSkeleton = false;
+				ap.crownLayerStep = 0;
+			}
+			fileOk &= exportTrees(m_app, pc, ids, cls, hasCls, ap, bdlg.csv() ? outDir.filePath(name + ".csv") : QString(),
+			                      bdlg.dxf() ? outDir.filePath(name + ".dxf") : QString(), dlg.dxf()->options(), mw,
+			                      bdlg.pdf() ? outDir.filePath(name + ".pdf") : QString());
+			if (bdlg.saveCloud())
+			{
+				const QString ext = bdlg.cloudFormat();
+				const QString outFile = outDir.filePath(name + "_treeseg." + ext);
+				FileIOFilter::SaveParameters sp;
+				sp.alwaysDisplaySaveDialog = false;
+				sp.parentWidget = mw;
+				FileIOFilter::Shared filter = FileIOFilter::FindBestFilterForExtension(ext);
+				CC_FILE_ERROR se = filter ? FileIOFilter::SaveToFile(pc, outFile, sp, filter) : CC_FERR_UNKNOWN_FILE;
+				if (se == CC_FERR_NO_ERROR)
+					m_app->dispToConsole("[TreeSeg] Mračno uložené: " + outFile);
+				else
+				{
+					fileOk = false;
+					m_app->dispToConsole("[TreeSeg] Mračno sa nepodarilo uložiť: " + outFile + (filter ? QString() : QString(" (formát nie je dostupný)")),
+					                     ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+				}
+			}
+		}
+		delete loaded;
+		okCount += fileOk;
+		QApplication::processEvents();
+	}
+	m_app->dispToConsole(QString("[TreeSeg] Dávkové spracovanie hotové: %1 z %2 súborov bez chýb, %3 min")
+	                         .arg(okCount)
+	                         .arg(files.size())
+	                         .arg(total.elapsed() / 60000.0, 0, 'f', 1));
 }

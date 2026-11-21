@@ -260,9 +260,10 @@ bool writePdfReport(const QString& path, const treeseg::Analysis& a, const trees
 		coverPct = 100.0 * c * cellA / area;
 	}
 
-	std::vector<double> hs, ds;
-	size_t withStem = 0, flagged = 0;
-	double G = 0;
+	std::vector<double> hs, ds, cbs;
+	size_t withStem = 0, flagged = 0, nCon = 0, nBro = 0;
+	double G = 0, V = 0;
+	size_t nV = 0;
 	size_t flagCount[7] = {0};
 	for (const auto& t : trees)
 	{
@@ -274,6 +275,15 @@ bool writePdfReport(const QString& path, const treeseg::Analysis& a, const trees
 			G += 3.14159265358979 * I.dbh * I.dbh / 4;
 		}
 		withStem += I.stemDetected;
+		nCon += I.type == 1;
+		nBro += I.type == 2;
+		if (I.crownBaseHeight >= 0)
+			cbs.push_back(I.crownBaseHeight);
+		if (I.volume > 0)
+		{
+			V += I.volume;
+			++nV;
+		}
 		flagged += qcNeedsReview(I.qc);
 		for (int b = 0; b < 7; ++b)
 			flagCount[b] += (I.qc >> b) & 1u;
@@ -333,9 +343,16 @@ bool writePdfReport(const QString& path, const treeseg::Analysis& a, const trees
 	row("Zakmenenie – pokryvnosť korún", QString("%1 %").arg(num(coverPct, 1)));
 	row("Výčetná základňa G", ds.empty() ? QString("–") : QString("%1 m²  (%2 m²/ha, z %3 stromov s DBH)").arg(num(G, 2), ha > 0 ? num(G / ha, 1) : QString("–")).arg(ds.size()));
 
+	row("Ihličnany / listnáče / neurčené", QString("%1 / %2 / %3   (odhad podľa tvaru koruny)").arg(nCon).arg(nBro).arg(trees.size() - nCon - nBro));
+	row("Objem kmeňov (odhad)", nV ? QString("%1 m³  (%2 m³/ha, z %3 stromov s DBH)").arg(num(V, 2), ha > 0 ? num(V / ha, 1) : QString("–")).arg(nV) : QString("–"));
+
 	section("Výška stromov [m]");
 	row("Priemer / medián", sh.n ? QString("%1 / %2").arg(num(sh.mean, 1), num(sh.median, 1)) : QString("–"));
 	row("Minimum / maximum", sh.n ? QString("%1 / %2").arg(num(sh.mn, 1), num(sh.mx, 1)) : QString("–"));
+	{
+		Stats sc = stats(cbs);
+		row("Nasadenie koruny – priemer / medián", sc.n ? QString("%1 / %2").arg(num(sc.mean, 1), num(sc.median, 1)) : QString("–"));
+	}
 
 	section("Hrúbka d1,3 (DBH) [cm]");
 	row("Počet zmeraných", QString("%1 z %2").arg(ds.size()).arg(trees.size()));
@@ -455,8 +472,9 @@ bool writePdfReport(const QString& path, const treeseg::Analysis& a, const trees
 
 	// ------------------------------------------------ table
 	R.newPage(foot);
-	const QStringList hdr = {"Č.", "X", "Y", "Z", "Výška [m]", "DBH [cm]", "Ø koruny [m]", "Koruna [m²]", "Kmeň", "QC"};
-	const double cw[] = {10, 26, 26, 17, 15, 14, 17, 16, 10, 29};
+	const QStringList hdr = {"Č.", "X", "Y", "Z", "Výška [m]", "DBH [cm]", "Ø kor. [m]", "Kor. [m²]", "Nas. [m]", "V [m³]", "Typ", "Kmeň", "QC"};
+	const double cw[] = {9, 23, 24, 15, 13, 13, 13, 13, 12, 12, 9, 9, 15};
+	const int lastCol = 12;
 	auto drawHeader = [&](double yy) {
 		R.font(7.5, true);
 		double x = 0;
@@ -466,7 +484,7 @@ bool writePdfReport(const QString& path, const treeseg::Analysis& a, const trees
 		p.setPen(Qt::black);
 		for (int c = 0; c < hdr.size(); ++c)
 		{
-			p.drawText(QRectF(x + R.mm(0.5), yy, R.mm(cw[c]) - R.mm(1), R.mm(5.5)), (c == 0 || c == 9 ? Qt::AlignLeft : Qt::AlignRight) | Qt::AlignVCenter, hdr[c]);
+			p.drawText(QRectF(x + R.mm(0.5), yy, R.mm(cw[c]) - R.mm(1), R.mm(5.5)), (c == 0 || c == lastCol ? Qt::AlignLeft : Qt::AlignRight) | Qt::AlignVCenter, hdr[c]);
 			x += R.mm(cw[c]);
 		}
 		return yy + R.mm(6);
@@ -493,11 +511,23 @@ bool writePdfReport(const QString& path, const treeseg::Analysis& a, const trees
 		p.setPen(qcNeedsReview(I.qc) ? QColor(180, 30, 30) : Qt::black);
 		R.font(7.5);
 		double crownD = 2 * std::sqrt(I.crownArea / 3.14159265358979);
-		QStringList v = {QString::number(I.id), num(t.x, 2), num(t.y, 2), num(t.z, 2), num(I.height, 1), I.dbh > 0 ? num(I.dbh * 100, 1) : "–", num(crownD, 1), num(I.crownArea, 1), I.stemDetected ? "áno" : "nie", qcShort(I.qc)};
+		QStringList v = {QString::number(I.id),
+		                 num(t.x, 2),
+		                 num(t.y, 2),
+		                 num(t.z, 2),
+		                 num(I.height, 1),
+		                 I.dbh > 0 ? num(I.dbh * 100, 1) : "–",
+		                 num(crownD, 1),
+		                 num(I.crownArea, 1),
+		                 I.crownBaseHeight >= 0 ? num(I.crownBaseHeight, 1) : "–",
+		                 I.volume > 0 ? num(I.volume, 2) : "–",
+		                 I.type == 1 ? "ihl" : (I.type == 2 ? "list" : "–"),
+		                 I.stemDetected ? "áno" : "nie",
+		                 qcShort(I.qc)};
 		double x = 0;
 		for (int c = 0; c < v.size(); ++c)
 		{
-			p.drawText(QRectF(x + R.mm(0.5), y, R.mm(cw[c]) - R.mm(1), rowH), (c == 0 || c == 9 ? Qt::AlignLeft : Qt::AlignRight) | Qt::AlignVCenter, v[c]);
+			p.drawText(QRectF(x + R.mm(0.5), y, R.mm(cw[c]) - R.mm(1), rowH), (c == 0 || c == lastCol ? Qt::AlignLeft : Qt::AlignRight) | Qt::AlignVCenter, v[c]);
 			x += R.mm(cw[c]);
 		}
 		y += rowH;
@@ -517,7 +547,9 @@ bool writePdfReport(const QString& path, const treeseg::Analysis& a, const trees
 	const QString legend = "VV – viac oddelených vrcholov koruny (možné zliatie stromov) · SK – koruna široká na danú výšku (možné zliatie) · "
 	                       "FR – malý fragment · DV – štíhlosť h/d mimo bežného rozsahu · BK – kmeň nebol nájdený (strom zo zhluku) · "
 	                       "NK – náklon kmeňa nad 30° · OK – strom zasahuje k okraju mračna (môže byť neúplný). "
-	                       "Súradnice v systéme mračna; DBH meraný vo výške 1,3 m nad terénom; plocha územia = pôdorys mračna.";
+	                       "Súradnice v systéme mračna; DBH meraný vo výške 1,3 m nad terénom; plocha územia = pôdorys mračna. "
+	                       "Nas. = výška nasadenia koruny. V = objem kmeňa odhadnutý ako π/4·d²·h·f (f = 0,45 ihličnan, 0,50 listnáč, 0,48 neurčený) – "
+	                       "orientačná hodnota, nie náhrada objemových tabuliek. Typ = odhad podľa tvaru koruny (kužeľovitá koruna = ihličnan).";
 	p.drawText(QRectF(0, y, R.W, R.mm(20)), Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, legend);
 	R.footer(foot);
 	p.end();
