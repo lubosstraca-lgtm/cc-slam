@@ -25,21 +25,42 @@ Plugin pridá tieto scalar fieldy:
 | `TreeClass` | 1 terén, 2 podrast, 3 kmeň, 4 koruna/konáre, 0 nezaradené |
 | `HeightAboveGround` | výška nad DTM (voliteľné) |
 
-Voliteľne vie exportovať každý strom ako samostatné mračno, terén a podrast ako samostatné mračná, CSV tabuľku stromov a DXF výkres.
+Po segmentácii vždy prebehne **kontrola kvality** a pridá sa scalar field `TreeQC` s kódmi problémov stromu (pozri nižšie).
+
+Voliteľne vie exportovať každý strom ako samostatné mračno, terén a podrast ako samostatné mračná, CSV tabuľku stromov, DXF výkres a PDF report.
 
 ### 2. Export DXF / CSV z TreeID
-Vytvorí výkres a tabuľku z už segmentovaného mračna bez nového výpočtu, napríklad po ručných úpravách. Použije `TreeID` a ak existuje, aj `TreeClass`.
+Vytvorí výkres, tabuľku a PDF report z už segmentovaného mračna bez nového výpočtu, napríklad po ručných úpravách. Použije `TreeID` a ak existuje, aj `TreeClass`.
 
 ### 3. Editor stromov
 Interaktívny nástroj priamo v 3D okne (panel vpravo hore). Úpravy sa zapisujú priamo do `TreeID` a `TreeClass`.
 
+- **Čísla stromov v 3D** pri vrchole každého zobrazeného stromu. Aktívny strom má žlté číslo, stromy na kontrolu červené.
+- **Ďalší podozrivý**: prechádza stromy označené kontrolou kvality, od najzávažnejších. Pri aktívnom strome je červeno vypísaný dôvod. Po úpravách stačí stlačiť *Prepočítať*.
 - **Výber stromu**: režim *Vybrať* a klik na bod stromu. Aktívny strom je žltý, ostatné majú náhodné farby, terén je hnedý a podrast tmavozelený. Tlačidlá ◀ ▶ (alebo PageUp / PageDown) prechádzajú stromy, *Priblížiť* zaostrí kameru na aktívny strom.
 - **Zobraziť**: všetko / len stromy / len aktívny strom / aktívny strom a jeho susedia.
-- **Polygón** (ako nástroj Segment): ľavý klik pridá bod, pravý klik polygón uzavrie, Esc ho zruší. Body vo vnútri polygónu (len z práve zobrazených, cez celú hĺbku pohľadu) sa dajú priradiť tlačidlami **→ Aktívny**, **→ Nový strom** alebo **→ Podrast**. Terén sa polygónom nikdy nemení. Počas kreslenia je kamera zamknutá; na otáčanie sa prepni na *Vybrať*.
+- **Polygón** (ako nástroj Segment): ľavý klik pridá bod, pravý klik polygón uzavrie, Esc ho zruší. Body vo vnútri polygónu (len z práve zobrazených, cez celú hĺbku pohľadu, voliteľne len v rozsahu **výšky nad terénom**, napríklad 2–100 m bez podrastu) sa dajú priradiť tlačidlami **→ Aktívny**, **→ Nový strom** alebo **→ Podrast**. Terén sa polygónom nikdy nemení. Počas kreslenia je kamera zamknutá; na otáčanie sa prepni na *Vybrať*.
 - **Pripojiť**: klik na iný strom ho pripojí k aktívnemu.
 - **Rozdeliť**: automaticky rozdelí aktívny strom (počet častí alebo „auto“).
 - **Prečíslovať…**: prečísluje stromy od zadaného čísla podľa polohy (zo severu na juh, zo západu na východ).
 - **Späť** vráti ľubovoľný počet krokov. **Hotovo** editor ukončí a obnoví pôvodné farby mračna.
+
+### Kontrola kvality (QC)
+
+| Kód | Kód v PDF | Význam |
+|---|---|---|
+| `VIAC_VRCHOLOV` | VV | viac oddelených vrcholov koruny (možné zliatie stromov) |
+| `SIROKA_KORUNA` | SK | priemer koruny väčší ako výška + 2 m (možné zliatie) |
+| `FRAGMENT` | FR | veľmi malý strom alebo zvyšok |
+| `DBH_VYSKA` | DV | štíhlosť h/d mimo rozsahu 20–160 |
+| `BEZ_KMENA` | BK | kmeň nebol nájdený |
+| `NAKLON` | NK | náklon kmeňa nad ~30° |
+| `OKRAJ` | OK | strom zasahuje k okraju mračna; len informatívne, do kontroly sa nepočíta |
+
+`TreeQC` je bitová maska (1 BK, 2 SK, 4 VV, 8 DV, 16 OK, 32 FR, 64 NK). Kódy sú aj v CSV (stĺpec `QC`), v DXF (vrstva `QC_KONTROLA`) a v PDF.
+
+### PDF report
+Obsahuje súhrn (počet stromov, plochu, počet stromov na hektár, pokryvnosť korún, výčetnú základňu, štatistiky výšok a DBH), výsledky kontroly kvality, histogramy hrúbok a výšok, situáciu s korunami a číslami stromov, zoznam stromov a legendu.
 
 ### DXF (R12, 3D)
 
@@ -59,13 +80,14 @@ Každú položku je možné vypnúť.
 | `VRSTEVNICE`, `VRSTEVNICE_HLAVNE` | vrstevnice z DTM |
 | `TEREN_BODY`, `TEREN_KOTY` | body terénu s kótami v pravidelnej sieti (len tam, kde bol terén nasnímaný) |
 | `PODRAST` | obrysy plôch podrastu |
+| `QC_KONTROLA` | červený kruh a kód problému pri stromoch na kontrolu |
 
 > **CloudCompare a DXF:** CloudCompare z DXF nenačíta kružnice (CIRCLE) ani bloky (INSERT). Pri zapnutej voľbe *Kružnice ako polylínie* (predvolene) sa kružnice zapíšu ako uzavreté 3D polylínie, ktoré otvorí CloudCompare aj CAD. Pre čistý CAD výkres so skutočnými kružnicami ju vypni.
 
 ### Príkazový riadok
 
 ```
-CloudCompare -SILENT -O mracno.laz -TREESEG [-VOXEL 0.05] [-MIN_TREE_HEIGHT 3] [-UNDERSTORY_HEIGHT 2.5] [-FIRST_ID 1] [-CSV stromy.csv] [-DXF stromy.dxf] -SAVE_CLOUDS
+CloudCompare -SILENT -O mracno.laz -TREESEG [-VOXEL 0.05] [-MIN_TREE_HEIGHT 3] [-UNDERSTORY_HEIGHT 2.5] [-FIRST_ID 1] [-CSV stromy.csv] [-DXF stromy.dxf] [-PDF report.pdf] -SAVE_CLOUDS
 ```
 
 ## Algoritmus

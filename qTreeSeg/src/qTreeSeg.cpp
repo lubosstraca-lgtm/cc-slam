@@ -4,6 +4,7 @@
 #include "TreeSegDxf.h"
 #include "TreeSegUtils.h"
 #include "TreeEditTool.h"
+#include "TreeSegReport.h"
 
 // CloudCompare
 #include <ReferenceCloud.h>
@@ -187,9 +188,10 @@ bool readLabels(ccPointCloud* pc, std::vector<int32_t>& ids, std::vector<uint8_t
 	return true;
 }
 
-// analysis + CSV + DXF for one cloud
+// analysis (incl. quality control -> scalar field TreeQC) + CSV + DXF + PDF for one cloud
 bool exportTrees(ccMainAppInterface* app, ccPointCloud* pc, const std::vector<int32_t>& ids, const std::vector<uint8_t>& cls, bool hasCls,
-                 const treeseg::AnalysisParams& ap, const QString& csv, const QString& dxf, const treeseg::DxfOptions& dopt, QWidget* parent)
+                 const treeseg::AnalysisParams& ap, const QString& csv, const QString& dxf, const treeseg::DxfOptions& dopt, QWidget* parent,
+                 const QString& pdf = QString())
 {
 	std::vector<double> xyz = localCoords(pc);
 	treeseg::Analysis an;
@@ -214,6 +216,48 @@ bool exportTrees(ccMainAppInterface* app, ccPointCloud* pc, const std::vector<in
 	for (const QString& line : QString::fromStdString(an.log).split('\n', Qt::SkipEmptyParts))
 		if (app)
 			app->dispToConsole("[TreeSeg] " + line);
+
+	// quality control: per-point flags of the tree + summary
+	{
+		std::map<int, uint32_t> qc;
+		std::vector<std::pair<int, int>> list;
+		for (auto& g : an.trees)
+		{
+			qc[g.info.id] = g.info.qc;
+			if (treeseg::qcNeedsReview(g.info.qc))
+				list.push_back({-treeseg::qcSeverity(g.info.qc), g.info.id});
+		}
+		int old = pc->getScalarFieldIndexByName("TreeQC");
+		if (old >= 0)
+			pc->deleteScalarField(old);
+		auto* sf = new ccScalarField("TreeQC");
+		if (sf->resizeSafe(pc->size()))
+		{
+			for (unsigned i = 0; i < pc->size(); ++i)
+			{
+				auto it = qc.find(ids[i]);
+				sf->setValue(i, ScalarType(it != qc.end() ? it->second : 0));
+			}
+			sf->computeMinAndMax();
+			if (pc->addScalarField(sf) < 0)
+				sf->release();
+		}
+		else
+			sf->release();
+		if (app)
+		{
+			std::sort(list.begin(), list.end());
+			app->dispToConsole(QString("[TreeSeg] Kontrola kvality: %1 z %2 stromov na kontrolu (scalar field TreeQC, v editore 'Ďalší podozrivý')")
+			                       .arg(list.size())
+			                       .arg(an.trees.size()),
+			                   list.empty() ? ccMainAppInterface::STD_CONSOLE_MESSAGE : ccMainAppInterface::WRN_CONSOLE_MESSAGE);
+			for (size_t k = 0; k < list.size() && k < 15; ++k)
+				app->dispToConsole(QString("[TreeSeg]   strom %1: %2").arg(list[k].second).arg(qcTextSk(qc[list[k].second])));
+			if (list.size() > 15)
+				app->dispToConsole(QString("[TreeSeg]   ... a ďalších %1").arg(list.size() - 15));
+		}
+	}
+
 	bool allOk = true;
 	if (!csv.isEmpty())
 	{
@@ -232,6 +276,15 @@ bool exportTrees(ccMainAppInterface* app, ccPointCloud* pc, const std::vector<in
 			app->dispToConsole(w ? QString("[TreeSeg] DXF: ") + dxf : QString("[TreeSeg] DXF chyba: ") + QString::fromStdString(err),
 			                   w ? ccMainAppInterface::STD_CONSOLE_MESSAGE : ccMainAppInterface::ERR_CONSOLE_MESSAGE);
 	}
+	if (!pdf.isEmpty())
+	{
+		QString err;
+		bool w = writePdfReport(pdf, an, globalTransform(pc), pc->getName(), err);
+		allOk &= w;
+		if (app)
+			app->dispToConsole(w ? QString("[TreeSeg] PDF report: ") + pdf : QString("[TreeSeg] PDF chyba: ") + err,
+			                   w ? ccMainAppInterface::STD_CONSOLE_MESSAGE : ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+	}
 	return allOk;
 }
 
@@ -243,7 +296,7 @@ QString perCloudPath(QString path, const QString& cloudName, size_t cloudCount, 
 }
 
 // command line:
-// -TREESEG [-VOXEL v] [-MIN_TREE_HEIGHT h] [-UNDERSTORY_HEIGHT h] [-FIRST_ID n] [-CSV file] [-DXF file]
+// -TREESEG [-VOXEL v] [-MIN_TREE_HEIGHT h] [-UNDERSTORY_HEIGHT h] [-FIRST_ID n] [-CSV file] [-DXF file] [-PDF file]
 struct CommandTreeSeg : public ccCommandLineInterface::Command
 {
 	CommandTreeSeg() : ccCommandLineInterface::Command("TreeSeg", "TREESEG") {}
@@ -254,7 +307,7 @@ struct CommandTreeSeg : public ccCommandLineInterface::Command
 		if (cmd.clouds().empty())
 			return cmd.error("No cloud loaded");
 		treeseg::Params p;
-		QString csv, dxf;
+		QString csv, dxf, pdf;
 		int firstId = 1;
 		while (!cmd.arguments().empty())
 		{
@@ -305,6 +358,11 @@ struct CommandTreeSeg : public ccCommandLineInterface::Command
 				if (!takeStr(dxf))
 					return cmd.error("Missing -DXF file name");
 			}
+			else if (ccCommandLineInterface::IsCommand(arg, "PDF"))
+			{
+				if (!takeStr(pdf))
+					return cmd.error("Missing -PDF file name");
+			}
 			else
 				break;
 		}
@@ -321,7 +379,6 @@ struct CommandTreeSeg : public ccCommandLineInterface::Command
 			if (r.cancelled || r.treeId.size() != pc->size())
 				return cmd.error("Segmentation failed");
 			applyScalarFields(pc, r, true, firstId - 1);
-			if (!csv.isEmpty() || !dxf.isEmpty())
 			{
 				std::vector<int32_t> ids;
 				std::vector<uint8_t> cls;
@@ -329,13 +386,21 @@ struct CommandTreeSeg : public ccCommandLineInterface::Command
 				readLabels(pc, ids, cls, hasCls);
 				treeseg::AnalysisParams ap;
 				treeseg::DxfOptions dopt;
+				if (dxf.isEmpty())
+				{
+					ap.computeSkeleton = false;
+					ap.crownLayerStep = 0;
+				}
 				if (!exportTrees(nullptr, pc, ids, cls, hasCls, ap, perCloudPath(csv, desc.basename, cmd.clouds().size(), "csv"),
-				                 perCloudPath(dxf, desc.basename, cmd.clouds().size(), "dxf"), dopt, nullptr))
+				                 perCloudPath(dxf, desc.basename, cmd.clouds().size(), "dxf"), dopt, nullptr,
+				                 perCloudPath(pdf, desc.basename, cmd.clouds().size(), "pdf")))
 					return cmd.error("Export failed");
 				if (!csv.isEmpty())
 					cmd.print("[TreeSeg] CSV: " + perCloudPath(csv, desc.basename, cmd.clouds().size(), "csv"));
 				if (!dxf.isEmpty())
 					cmd.print("[TreeSeg] DXF: " + perCloudPath(dxf, desc.basename, cmd.clouds().size(), "dxf"));
+				if (!pdf.isEmpty())
+					cmd.print("[TreeSeg] PDF: " + perCloudPath(pdf, desc.basename, cmd.clouds().size(), "pdf"));
 			}
 			desc.basename += "_TREESEG";
 		}
@@ -480,19 +545,25 @@ void qTreeSeg::doSegmentation()
 				delete group;
 		}
 
-		// table + drawing (from the final labels)
-		QString csv = dlg.csvPath();
-		QString dxf = dlg.dxf()->exportEnabled() ? dlg.dxf()->path() : QString();
-		if (!csv.isEmpty() || !dxf.isEmpty())
+		// quality control + table + drawing + report (from the final labels)
 		{
+			QString csv = dlg.csvPath();
+			QString dxf = dlg.dxf()->exportEnabled() ? dlg.dxf()->path() : QString();
+			QString pdf = dlg.pdfPath();
 			std::vector<int32_t> ids;
 			std::vector<uint8_t> cls;
 			bool hasCls = false;
 			readLabels(pc, ids, cls, hasCls);
 			treeseg::AnalysisParams ap;
 			dlg.dxf()->applyTo(ap);
+			if (dxf.isEmpty())
+			{
+				ap.computeSkeleton = false; // not needed: faster
+				ap.crownLayerStep = 0;
+			}
 			exportTrees(m_app, pc, ids, cls, hasCls, ap, perCloudPath(csv, pc->getName(), clouds.size(), "csv"),
-			            perCloudPath(dxf, pc->getName(), clouds.size(), "dxf"), dlg.dxf()->options(), m_app->getMainWindow());
+			            perCloudPath(dxf, pc->getName(), clouds.size(), "dxf"), dlg.dxf()->options(), m_app->getMainWindow(),
+			            perCloudPath(pdf, pc->getName(), clouds.size(), "pdf"));
 		}
 
 		int withDbh = 0;
@@ -529,9 +600,10 @@ void qTreeSeg::doExport()
 	dlg.saveSettings();
 	QString dxf = dlg.dxf()->path();
 	QString csv = dlg.csvPath();
-	if (dxf.isEmpty() && csv.isEmpty())
+	QString pdf = dlg.pdfPath();
+	if (dxf.isEmpty() && csv.isEmpty() && pdf.isEmpty())
 	{
-		m_app->dispToConsole("[TreeSeg] Nie je zadaný súbor DXF ani CSV", ccMainAppInterface::WRN_CONSOLE_MESSAGE);
+		m_app->dispToConsole("[TreeSeg] Nie je zadaný súbor DXF, CSV ani PDF", ccMainAppInterface::WRN_CONSOLE_MESSAGE);
 		return;
 	}
 	for (ccPointCloud* pc : clouds)
@@ -549,9 +621,18 @@ void qTreeSeg::doExport()
 			                     ccMainAppInterface::WRN_CONSOLE_MESSAGE);
 		treeseg::AnalysisParams ap;
 		dlg.dxf()->applyTo(ap);
+		if (dxf.isEmpty())
+		{
+			ap.computeSkeleton = false;
+			ap.crownLayerStep = 0;
+		}
 		exportTrees(m_app, pc, ids, cls, hasCls, ap, perCloudPath(csv, pc->getName(), clouds.size(), "csv"),
-		            perCloudPath(dxf, pc->getName(), clouds.size(), "dxf"), dlg.dxf()->options(), m_app->getMainWindow());
+		            perCloudPath(dxf, pc->getName(), clouds.size(), "dxf"), dlg.dxf()->options(), m_app->getMainWindow(),
+		            perCloudPath(pdf, pc->getName(), clouds.size(), "pdf"));
+		pc->prepareDisplayForRefresh();
 	}
+	m_app->refreshAll();
+	m_app->updateUI();
 }
 
 // =====================================================================================

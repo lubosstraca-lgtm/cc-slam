@@ -417,6 +417,11 @@ bool writeDXF(const std::string& path, const Analysis& a, const DxfOptions& o, c
 		if (o.skeleton)
 			for (auto& line : G.skeleton)
 				E.poly3("KOSTRA", line, false);
+		if (o.qcMarkers && qcNeedsReview(I.qc))
+		{
+			E.circleOrRing("QC_KONTROLA", I.x, I.y, I.z, 1.0, o.circlesAsPolylines);
+			E.text("QC_KONTROLA", I.x + 1.1, I.y - 1.1, I.z, th * 0.7, std::to_string(I.id) + ": " + qcCodes(I.qc));
+		}
 		if (o.labels)
 		{
 			E.text("POPIS", I.x + 0.4, I.y + 0.4, I.z, th, std::to_string(I.id));
@@ -603,7 +608,7 @@ bool writeDXF(const std::string& path, const Analysis& a, const DxfOptions& o, c
 	const LayerDef layers[] = {{"0", 7},          {"KORUNY", 3},     {"KORUNY_REZY", 82}, {"KMENE", 1},
 	                           {"KMENE_DBH", 1},  {"KMENE_OS", 14},  {"KMENE_REZY", 15},  {"KOSTRA", 34},
 	                           {"POPIS", 7},      {"STROMY", 2},     {"VRSTEVNICE", 9},   {"VRSTEVNICE_HLAVNE", 32},
-	                           {"TEREN_BODY", 7}, {"TEREN_KOTY", 8}, {"PODRAST", 96}};
+	                           {"TEREN_BODY", 7}, {"TEREN_KOTY", 8}, {"PODRAST", 96}, {"QC_KONTROLA", 1}};
 	G(0, "SECTION");
 	G(2, "TABLES");
 	G(0, "TABLE");

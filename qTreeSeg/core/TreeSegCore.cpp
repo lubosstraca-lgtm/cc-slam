@@ -327,7 +327,9 @@ void fillNearest(std::vector<float>& g, int nx, int ny)
 	}
 }
 
-DTM computeDTM(const VoxelGrid& vg, const Params& p)
+// ext (optional): xmin, ymin, xmax, ymax of the grid (e.g. extent of the whole cloud when the
+// DTM is built from ground points only)
+DTM computeDTM(const VoxelGrid& vg, const Params& p, const float* ext = nullptr)
 {
 	DTM d;
 	d.cell = p.dtmCell;
@@ -338,6 +340,13 @@ DTM computeDTM(const VoxelGrid& vg, const Params& p)
 		miny = std::min(miny, c[1]);
 		maxx = std::max(maxx, c[0]);
 		maxy = std::max(maxy, c[1]);
+	}
+	if (ext)
+	{
+		minx = std::min(minx, ext[0]);
+		miny = std::min(miny, ext[1]);
+		maxx = std::max(maxx, ext[2]);
+		maxy = std::max(maxy, ext[3]);
 	}
 	d.x0 = minx;
 	d.y0 = miny;
@@ -1631,11 +1640,19 @@ Analysis analyzeTrees(const double* xyz, size_t n, const int32_t* treeId, const 
 		VoxelGrid vg = voxelize(pts, sub.size() > 100 ? &sub : nullptr, 0.1, false, Vec3{0, 0, 0});
 		std::vector<uint32_t>().swap(sub);
 		// footprint of the whole cloud (for contours), ground cells from vg
-		DTM dtm = computeDTM(vg, dp);
+		float ext[4] = {1e30f, 1e30f, -1e30f, -1e30f};
+		for (size_t i = 0; i < n; ++i)
+		{
+			ext[0] = std::min(ext[0], pts[i][0]);
+			ext[1] = std::min(ext[1], pts[i][1]);
+			ext[2] = std::max(ext[2], pts[i][0]);
+			ext[3] = std::max(ext[3], pts[i][1]);
+		}
+		DTM dtm = computeDTM(vg, dp, ext);
 		{
 			// extend footprint to all points
 			std::vector<uint8_t> fp(dtm.mask.size(), 0);
-			for (size_t i = 0; i < n; i += 7)
+			for (size_t i = 0; i < n; ++i)
 			{
 				int x = int((pts[i][0] - dtm.x0) / dtm.cell), y = int((pts[i][1] - dtm.y0) / dtm.cell);
 				if (x >= 0 && y >= 0 && x < dtm.nx && y < dtm.ny)
@@ -1644,6 +1661,37 @@ Analysis analyzeTrees(const double* xyz, size_t n, const int32_t* treeId, const 
 			for (size_t i = 0; i < fp.size(); ++i)
 				if (fp[i] && dtm.mask[i] == 0)
 					dtm.mask[i] = 1;
+		}
+		// cells outside the scanned area (empty and connected to the grid border); holes inside stay "inside"
+		std::vector<uint8_t> outside(dtm.mask.size(), 0);
+		{
+			std::vector<int> q;
+			auto push = [&](int i, int j) {
+				size_t k = size_t(j) * dtm.nx + i;
+				if (dtm.mask[k] == 0 && !outside[k])
+				{
+					outside[k] = 1;
+					q.push_back(int(k));
+				}
+			};
+			for (int i = 0; i < dtm.nx; ++i)
+			{
+				push(i, 0);
+				push(i, dtm.ny - 1);
+			}
+			for (int j = 0; j < dtm.ny; ++j)
+			{
+				push(0, j);
+				push(dtm.nx - 1, j);
+			}
+			for (size_t h = 0; h < q.size(); ++h)
+			{
+				int i = q[h] % dtm.nx, j = q[h] / dtm.nx;
+				if (i > 0) push(i - 1, j);
+				if (j > 0) push(i, j - 1);
+				if (i + 1 < dtm.nx) push(i + 1, j);
+				if (j + 1 < dtm.ny) push(i, j + 1);
+			}
 		}
 		out.dtm.x0 = dtm.x0 + gmin[0];
 		out.dtm.y0 = dtm.y0 + gmin[1];
@@ -2151,6 +2199,162 @@ Analysis analyzeTrees(const double* xyz, size_t n, const int32_t* treeId, const 
 						}
 					}
 				}
+				// ---------------- quality control
+				{
+					if (!hasStemClass)
+						I.qc |= QC_NO_STEM;
+					double crownD = 2 * std::sqrt(I.crownArea / 3.14159265358979);
+					if (I.height > 2 && crownD > 1.0 * I.height + 2.0)
+						I.qc |= QC_WIDE_CROWN;
+					if (I.dbh > 0 && I.height > 5)
+					{
+						double sl = I.height / I.dbh;
+						if (sl > 160 || sl < 20)
+							I.qc |= QC_DBH_HEIGHT;
+					}
+					if (m < 300)
+						I.qc |= QC_FRAGMENT;
+					// lean from the traced sections (or the stem axis)
+					if (G.sections.size() >= 2 && G.sections.back().z - G.sections.front().z > 1.0)
+					{
+						const auto& a = G.sections.front();
+						const auto& b = G.sections.back();
+						I.lean = std::hypot(b.x - a.x, b.y - a.y) / (b.z - a.z);
+					}
+					else if (hasStemClass)
+						I.lean = std::hypot(st.bx, st.by);
+					if (I.lean > 0.6)
+						I.qc |= QC_LEAN;
+					// edge of the data
+					{
+						const int rc = int(std::ceil(1.0 / dtm.cell));
+						bool edge = false;
+						for (auto& q : H)
+						{
+							int ci = int((q[0] - dtm.x0) / dtm.cell), cj = int((q[1] - dtm.y0) / dtm.cell);
+							for (int dj = -rc; dj <= rc && !edge; ++dj)
+								for (int di = -rc; di <= rc && !edge; ++di)
+								{
+									int ii = ci + di, jj = cj + dj;
+									if (ii < 0 || jj < 0 || ii >= dtm.nx || jj >= dtm.ny || outside[size_t(jj) * dtm.nx + ii])
+										edge = true;
+								}
+							if (edge)
+								break;
+						}
+						if (edge)
+							I.qc |= QC_EDGE;
+					}
+					// crown tops: local maxima of the tree's own canopy height model
+					if (hmax > 4 && m >= 300)
+					{
+						const double c = 0.25;
+						float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+						for (auto& q : all)
+						{
+							x0 = std::min(x0, q[0]);
+							y0 = std::min(y0, q[1]);
+							x1 = std::max(x1, q[0]);
+							y1 = std::max(y1, q[1]);
+						}
+						int nx = int((x1 - x0) / c) + 1, ny = int((y1 - y0) / c) + 1;
+						if (size_t(nx) * ny < 4000000)
+						{
+							std::vector<float> chm(size_t(nx) * ny, -1.f);
+							for (size_t i = 0; i < m; ++i)
+							{
+								int ci = int((all[i][0] - x0) / c), cj = int((all[i][1] - y0) / c);
+								float& v = chm[size_t(cj) * nx + ci];
+								v = std::max(v, T.H[i]);
+							}
+							// 3x3 mean of valid cells
+							std::vector<float> sm(chm.size(), -1.f);
+							for (int j = 0; j < ny; ++j)
+								for (int i = 0; i < nx; ++i)
+								{
+									double a = 0;
+									int k = 0;
+									for (int dj = -1; dj <= 1; ++dj)
+										for (int di = -1; di <= 1; ++di)
+										{
+											int ii = i + di, jj = j + dj;
+											if (ii >= 0 && jj >= 0 && ii < nx && jj < ny && chm[size_t(jj) * nx + ii] >= 0)
+											{
+												a += chm[size_t(jj) * nx + ii];
+												++k;
+											}
+										}
+									if (k >= 3)
+										sm[size_t(j) * nx + i] = float(a / k);
+								}
+							const int w = std::max(4, int(std::ceil(std::max(1.0, 0.08 * hmax) / c)));
+							struct Top
+							{
+								int i, j;
+								float h;
+							};
+							std::vector<Top> tops;
+							for (int j = 0; j < ny; ++j)
+								for (int i = 0; i < nx; ++i)
+								{
+									float v = sm[size_t(j) * nx + i];
+									if (v < 0.5f * hmax)
+										continue;
+									bool isMax = true;
+									for (int dj = -w; dj <= w && isMax; ++dj)
+										for (int di = -w; di <= w; ++di)
+										{
+											int ii = i + di, jj = j + dj;
+											if (ii < 0 || jj < 0 || ii >= nx || jj >= ny || (di == 0 && dj == 0))
+												continue;
+											if (sm[size_t(jj) * nx + ii] > v)
+											{
+												isMax = false;
+												break;
+											}
+										}
+									if (isMax)
+										tops.push_back({i, j, v});
+								}
+							std::sort(tops.begin(), tops.end(), [](const Top& a, const Top& b) { return a.h > b.h; });
+							// keep tops that are separated from all higher kept tops by a valley
+							std::vector<Top> kept;
+							for (auto& t : tops)
+							{
+								bool sep = true;
+								for (auto& k : kept)
+								{
+									double d = std::hypot(double(t.i - k.i), double(t.j - k.j)) * c;
+									if (d < 2.0)
+									{
+										sep = false;
+										break;
+									}
+									// lowest canopy along the line (gaps count as deep valleys)
+									int steps = int(d / c) + 1;
+									float lo = 1e9f;
+									for (int q = 0; q <= steps; ++q)
+									{
+										double f = double(q) / steps;
+										int ii = int(std::lround(k.i + f * (t.i - k.i))), jj = int(std::lround(k.j + f * (t.j - k.j)));
+										lo = std::min(lo, sm[size_t(jj) * nx + ii]);
+									}
+									float need = float(std::max(1.5, 0.15 * t.h));
+									if (lo > t.h - need)
+									{
+										sep = false;
+										break;
+									}
+								}
+								if (sep)
+									kept.push_back(t);
+							}
+							I.crownTops = std::max<int>(1, int(kept.size()));
+							if (I.crownTops >= 2)
+								I.qc |= QC_MULTI_TOP;
+						}
+					}
+				}
 				size_t d = ++doneCount;
 				(void)d;
 			}
@@ -2387,11 +2591,86 @@ std::vector<int32_t> splitTree(const double* xyz, size_t n, const uint8_t* isTre
 	return out;
 }
 
+std::vector<float> heightAboveGround(const double* xyz, size_t n, const uint8_t* cls, const AnalysisParams& ap)
+{
+	std::vector<float> hag(n, 0.f);
+	if (n == 0)
+		return hag;
+	double gmin[3] = {xyz[0], xyz[1], xyz[2]};
+	for (size_t i = 0; i < n; ++i)
+		for (int d = 0; d < 3; ++d)
+			gmin[d] = std::min(gmin[d], xyz[3 * i + d]);
+	std::vector<Vec3> pts(n);
+	for (size_t i = 0; i < n; ++i)
+		pts[i] = {float(xyz[3 * i] - gmin[0]), float(xyz[3 * i + 1] - gmin[1]), float(xyz[3 * i + 2] - gmin[2])};
+	Params dp;
+	dp.dtmCell = ap.dtmCell;
+	dp.dtmWindow = ap.dtmWindow;
+	dp.dtmMaxStep = ap.dtmMaxStep;
+	std::vector<uint32_t> sub;
+	if (cls)
+		for (size_t i = 0; i < n; ++i)
+			if (cls[i] == CLS_GROUND)
+				sub.push_back(uint32_t(i));
+	VoxelGrid vg = voxelize(pts, sub.size() > 100 ? &sub : nullptr, 0.1, false, Vec3{0, 0, 0});
+	float ext[4] = {1e30f, 1e30f, -1e30f, -1e30f};
+	for (size_t i = 0; i < n; ++i)
+	{
+		ext[0] = std::min(ext[0], pts[i][0]);
+		ext[1] = std::min(ext[1], pts[i][1]);
+		ext[2] = std::max(ext[2], pts[i][0]);
+		ext[3] = std::max(ext[3], pts[i][1]);
+	}
+	DTM dtm = computeDTM(vg, dp, ext);
+	parallelFor(n, threadCount(ap.numThreads), [&](size_t b, size_t e) {
+		for (size_t i = b; i < e; ++i)
+			hag[i] = pts[i][2] - dtm.height(pts[i][0], pts[i][1]);
+	});
+	return hag;
+}
+
+std::string qcCodes(uint32_t f)
+{
+	static const std::pair<uint32_t, const char*> names[] = {{QC_WIDE_CROWN, "SIROKA_KORUNA"}, {QC_MULTI_TOP, "VIAC_VRCHOLOV"},
+	                                                         {QC_NO_STEM, "BEZ_KMENA"},        {QC_DBH_HEIGHT, "DBH_VYSKA"},
+	                                                         {QC_LEAN, "NAKLON"},              {QC_EDGE, "OKRAJ"},
+	                                                         {QC_FRAGMENT, "FRAGMENT"}};
+	std::string r;
+	for (auto& n : names)
+		if (f & n.first)
+		{
+			if (!r.empty())
+				r += ",";
+			r += n.second;
+		}
+	return r;
+}
+
+int qcSeverity(uint32_t f)
+{
+	int s = 0;
+	if (f & QC_MULTI_TOP)
+		s += 40;
+	if (f & QC_WIDE_CROWN)
+		s += 30;
+	if (f & QC_FRAGMENT)
+		s += 20;
+	if (f & QC_DBH_HEIGHT)
+		s += 15;
+	if (f & QC_NO_STEM)
+		s += 10;
+	if (f & QC_LEAN)
+		s += 10;
+	if (f & QC_EDGE)
+		s += 3;
+	return s;
+}
+
 std::string treesToCSV(const std::vector<TreeInfo>& trees, char sep)
 {
 	std::ostringstream o;
 	o << "TreeID" << sep << "X" << sep << "Y" << sep << "Z" << sep << "Height_m" << sep << "DBH_cm" << sep << "DBH_RMSE_cm" << sep
-	  << "CrownArea_m2" << sep << "Points" << sep << "StemDetected\n";
+	  << "CrownArea_m2" << sep << "Points" << sep << "StemDetected" << sep << "QC\n";
 	for (auto& t : trees)
 	{
 		o << t.id << sep << std::fixed << std::setprecision(3) << t.x << sep << t.y << sep << t.z << sep << std::setprecision(2) << t.height
@@ -2400,7 +2679,7 @@ std::string treesToCSV(const std::vector<TreeInfo>& trees, char sep)
 			o << std::setprecision(1) << t.dbh * 100 << sep << t.dbhRmse * 100;
 		else
 			o << sep;
-		o << sep << std::setprecision(2) << t.crownArea << sep << t.pointCount << sep << (t.stemDetected ? 1 : 0) << "\n";
+		o << sep << std::setprecision(2) << t.crownArea << sep << t.pointCount << sep << (t.stemDetected ? 1 : 0) << sep << qcCodes(t.qc) << "\n";
 	}
 	return o.str();
 }

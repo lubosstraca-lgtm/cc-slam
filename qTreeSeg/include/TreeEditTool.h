@@ -10,6 +10,7 @@
 
 // std
 #include <map>
+#include <set>
 #include <unordered_map>
 #include <vector>
 
@@ -17,7 +18,10 @@ class ccMainAppInterface;
 class ccPointCloud;
 class ccPolyline;
 class ccHObject;
+class QCheckBox;
 class QComboBox;
+class QDoubleSpinBox;
+class TreeLabelsDrawable;
 class QLabel;
 class QPushButton;
 class QSpinBox;
@@ -67,6 +71,7 @@ private:
 	{
 		std::vector<unsigned> idx;
 		double minX = 1e300, minY = 1e300, minZ = 1e300, maxX = -1e300, maxY = -1e300, maxZ = -1e300;
+		double topX = 0, topY = 0; // position of the highest point
 	};
 	struct Change
 	{
@@ -109,6 +114,13 @@ private:
 	void updateInfo(const QString& msg = QString());
 	void refresh();
 	ccColor::Rgba treeColor(int id) const;
+	std::set<int> visibleTrees() const;
+	void updateLabels();
+
+	// quality control
+	bool computeQC();
+	void nextSuspicious();
+	static QString qcText(uint32_t flags);
 
 	ccMainAppInterface* m_app;
 	ccPointCloud* m_cloud = nullptr;
@@ -129,8 +141,22 @@ private:
 	ccPolyline* m_poly = nullptr;
 	bool m_polyRunning = false;
 
+	// quality control
+	std::map<int, uint32_t> m_qc;
+	bool m_qcValid = false;
+	int m_lastQcTree = 0;
+	std::vector<float> m_hag; // height above ground per point (polygon height filter)
+
+	TreeLabelsDrawable* m_labels = nullptr;
+
 	// UI
 	QLabel* m_info;
+	QLabel* m_qcInfo;
+	QPushButton* m_btnNextQc;
+	QCheckBox* m_showNumbers;
+	QCheckBox* m_hLimit;
+	QDoubleSpinBox* m_hFrom;
+	QDoubleSpinBox* m_hTo;
 	QLabel* m_status;
 	QComboBox* m_view;
 	QToolButton* m_btnPick;

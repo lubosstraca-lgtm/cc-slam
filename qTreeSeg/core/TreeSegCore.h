@@ -82,7 +82,29 @@ struct TreeInfo
 	std::vector<std::array<double, 2>> crown; // convex hull of the crown projection (closed ring, CCW)
 	double crownWidestH = 0;                  // [m] above ground, height of the widest part of the crown
 	double dbhX = 0, dbhY = 0, dbhZ = 0;      // centre of the DBH circle (if dbh > 0)
+
+	// quality control (see QcFlag)
+	uint32_t qc = 0;
+	int crownTops = 1;
+	double lean = 0;                          // stem lean (horizontal / vertical)
 };
+
+enum QcFlag : uint32_t
+{
+	QC_NO_STEM = 1,       // no stem detected (stem-less cluster)
+	QC_WIDE_CROWN = 2,    // crown too wide for the height (merged trees?)
+	QC_MULTI_TOP = 4,     // several separated crown tops (merged trees?)
+	QC_DBH_HEIGHT = 8,    // implausible slenderness height / DBH
+	QC_EDGE = 16,         // touches the border of the cloud (incomplete tree)
+	QC_FRAGMENT = 32,     // very small tree / fragment
+	QC_LEAN = 64          // strongly leaning stem
+};
+// ASCII codes, e.g. "BEZ_KMENA,OKRAJ"
+std::string qcCodes(uint32_t flags);
+// priority for review (merge suspicion first)
+int qcSeverity(uint32_t flags);
+// flags that need a review (QC_EDGE alone is only informative)
+inline bool qcNeedsReview(uint32_t flags) { return (flags & ~uint32_t(QC_EDGE)) != 0; }
 
 // regular raster, cell (i,j) centre = (x0 + (i+0.5)*cell, y0 + (j+0.5)*cell)
 struct Raster
@@ -163,6 +185,9 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 // treeId: per point (0 = none); cls: per point PointClass or nullptr (ground then estimated)
 Analysis analyzeTrees(const double* xyz, size_t n, const int32_t* treeId, const uint8_t* cls, const AnalysisParams& p,
                       ProgressFn progress = nullptr);
+
+// height above the terrain model for every point (cls may be nullptr)
+std::vector<float> heightAboveGround(const double* xyz, size_t n, const uint8_t* cls, const AnalysisParams& p);
 
 // Splits the points flagged in isTree (one merged tree) into parts. Pass the tree points plus
 // the ground points around it (for the terrain model). parts <= 0: automatic.

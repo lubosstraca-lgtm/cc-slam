@@ -50,6 +50,7 @@ private:
 	QCheckBox* m_layers;
 	QDoubleSpinBox* m_layerStep;
 	QCheckBox* m_skeleton;
+	QCheckBox* m_qc;
 	QDoubleSpinBox* m_minBranch;
 	QSpinBox* m_branchOrder;
 	QCheckBox* m_contours;
@@ -76,6 +77,7 @@ public:
 	bool splitTrees() const;
 	bool exportUnderstory() const;
 	QString csvPath() const;
+	QString pdfPath() const;
 	int firstNumber() const;
 	DxfOptionsWidget* dxf() const { return m_dxf; }
 
@@ -105,6 +107,8 @@ private:
 	QCheckBox* m_splitUnder;
 	QCheckBox* m_saveCsv;
 	QLineEdit* m_csvPath;
+	QCheckBox* m_savePdf;
+	QLineEdit* m_pdfPath;
 	QSpinBox* m_firstNumber;
 	DxfOptionsWidget* m_dxf;
 };
@@ -118,10 +122,13 @@ public:
 	explicit TreeExportDialog(QWidget* parent = nullptr);
 	DxfOptionsWidget* dxf() const { return m_dxf; }
 	QString csvPath() const;
+	QString pdfPath() const;
 	void saveSettings() const;
 
 private:
 	DxfOptionsWidget* m_dxf;
 	QCheckBox* m_saveCsv;
 	QLineEdit* m_csvPath;
+	QCheckBox* m_savePdf;
+	QLineEdit* m_pdfPath;
 };

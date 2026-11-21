@@ -139,6 +139,8 @@ DxfOptionsWidget::DxfOptionsWidget(bool withEnableSwitch, QWidget* parent)
 	m_blocks = new QCheckBox("Blok STROM s atribútmi (STROMY)");
 	m_blocks->setToolTip("Atribúty: CISLO, VYSKA, DBH_CM, KORUNA_PRIEMER, KORUNA_PLOCHA, KMEN_NAJDENY");
 	m_textH = spin(0.05, 5.0, 0.05, 2, "m", "Výška textu popisov");
+	m_qc = new QCheckBox("Označiť stromy na kontrolu (QC_KONTROLA)");
+	m_qc->setToolTip("Červený kruh a kód problému pri stromoch, ktoré kontrola kvality označila");
 	m_circlesAsPoly = new QCheckBox("Kružnice ako polylínie (pre CloudCompare)");
 	m_circlesAsPoly->setToolTip("CloudCompare nenačíta z DXF kružnice (CIRCLE). Zapnuté: kružnice sa zapíšu ako uzavreté 3D polylínie, ktoré otvorí CC aj CAD.\nVypnuté: skutočné kružnice pre CAD (Bentley, AutoCAD).");
 	vTree->addWidget(m_crowns);
@@ -147,6 +149,7 @@ DxfOptionsWidget::DxfOptionsWidget(bool withEnableSwitch, QWidget* parent)
 	vTree->addWidget(m_dbh);
 	vTree->addWidget(m_labels);
 	vTree->addWidget(m_blocks);
+	vTree->addWidget(m_qc);
 	auto* th = new QHBoxLayout;
 	th->addWidget(new QLabel("Výška textu"));
 	th->addStretch();
@@ -225,6 +228,7 @@ void DxfOptionsWidget::resetDefaults()
 	m_dbh->setChecked(o.dbhCircles);
 	m_labels->setChecked(o.labels);
 	m_blocks->setChecked(o.blocks);
+	m_qc->setChecked(o.qcMarkers);
 	m_axis->setChecked(o.stemAxis);
 	m_sections->setChecked(o.stemSections);
 	m_sectionStep->setValue(ap.stemSectionStep);
@@ -257,6 +261,7 @@ treeseg::DxfOptions DxfOptionsWidget::options() const
 	o.dbhCircles = m_dbh->isChecked();
 	o.labels = m_labels->isChecked();
 	o.blocks = m_blocks->isChecked();
+	o.qcMarkers = m_qc->isChecked();
 	o.stemAxis = m_axis->isChecked();
 	o.stemSections = m_sections->isChecked();
 	o.crownLayers = m_layers->isChecked();
@@ -298,6 +303,7 @@ void DxfOptionsWidget::loadSettings()
 	b(m_dbh, "dbh");
 	b(m_labels, "labels");
 	b(m_blocks, "blocks");
+	b(m_qc, "qc");
 	b(m_axis, "axis");
 	b(m_sections, "sections");
 	d(m_sectionStep, "sectionStep");
@@ -332,6 +338,7 @@ void DxfOptionsWidget::saveSettings() const
 	s.setValue("dbh", m_dbh->isChecked());
 	s.setValue("labels", m_labels->isChecked());
 	s.setValue("blocks", m_blocks->isChecked());
+	s.setValue("qc", m_qc->isChecked());
 	s.setValue("axis", m_axis->isChecked());
 	s.setValue("sections", m_sections->isChecked());
 	s.setValue("sectionStep", m_sectionStep->value());
@@ -381,6 +388,9 @@ TreeSegDialog::TreeSegDialog(QWidget* parent)
 	m_splitUnder = new QCheckBox("Terén a podrast ako samostatné mračná");
 	m_saveCsv = new QCheckBox("Uložiť tabuľku stromov (CSV)");
 	m_csvPath = new QLineEdit;
+	m_savePdf = new QCheckBox("PDF report");
+	m_savePdf->setToolTip("Súhrn, histogramy, situácia stromov, zoznam stromov a kontrola kvality");
+	m_pdfPath = new QLineEdit;
 
 	auto* gGen = new QGroupBox("Všeobecné");
 	auto* fGen = new QFormLayout(gGen);
@@ -416,6 +426,7 @@ TreeSegDialog::TreeSegDialog(QWidget* parent)
 	vOut->addWidget(m_split);
 	vOut->addWidget(m_splitUnder);
 	vOut->addLayout(fileRow(this, m_csvPath, m_saveCsv, "Tabuľka stromov", "CSV (*.csv)", m_saveCsv));
+	vOut->addLayout(fileRow(this, m_pdfPath, m_savePdf, "PDF report", "PDF (*.pdf)", m_savePdf));
 
 	auto* segTab = new QWidget;
 	auto* cols = new QHBoxLayout;
@@ -482,6 +493,7 @@ void TreeSegDialog::resetDefaults()
 	m_split->setChecked(false);
 	m_splitUnder->setChecked(false);
 	m_saveCsv->setChecked(false);
+	m_savePdf->setChecked(false);
 }
 
 treeseg::Params TreeSegDialog::params() const
@@ -511,6 +523,7 @@ bool TreeSegDialog::addHeightField() const { return m_addHag->isChecked(); }
 bool TreeSegDialog::splitTrees() const { return m_split->isChecked(); }
 bool TreeSegDialog::exportUnderstory() const { return m_splitUnder->isChecked(); }
 QString TreeSegDialog::csvPath() const { return m_saveCsv->isChecked() ? m_csvPath->text() : QString(); }
+QString TreeSegDialog::pdfPath() const { return m_savePdf->isChecked() ? m_pdfPath->text().trimmed() : QString(); }
 int TreeSegDialog::firstNumber() const { return m_firstNumber->value(); }
 
 void TreeSegDialog::loadSettings()
@@ -539,6 +552,8 @@ void TreeSegDialog::loadSettings()
 	m_splitUnder->setChecked(s.value("splitUnder", m_splitUnder->isChecked()).toBool());
 	m_saveCsv->setChecked(s.value("saveCsv", m_saveCsv->isChecked()).toBool());
 	m_csvPath->setText(s.value("csvPath", m_csvPath->text()).toString());
+	m_savePdf->setChecked(s.value("savePdf", m_savePdf->isChecked()).toBool());
+	m_pdfPath->setText(s.value("pdfPath", m_pdfPath->text()).toString());
 	s.endGroup();
 }
 
@@ -567,6 +582,8 @@ void TreeSegDialog::saveSettings() const
 	s.setValue("splitUnder", m_splitUnder->isChecked());
 	s.setValue("saveCsv", m_saveCsv->isChecked());
 	s.setValue("csvPath", m_csvPath->text());
+	s.setValue("savePdf", m_savePdf->isChecked());
+	s.setValue("pdfPath", m_pdfPath->text());
 	s.endGroup();
 	m_dxf->saveSettings();
 }
@@ -581,6 +598,8 @@ TreeExportDialog::TreeExportDialog(QWidget* parent)
 	m_dxf = new DxfOptionsWidget(false);
 	m_saveCsv = new QCheckBox("Uložiť tabuľku stromov (CSV)");
 	m_csvPath = new QLineEdit;
+	m_savePdf = new QCheckBox("PDF report");
+	m_pdfPath = new QLineEdit;
 	auto* info = new QLabel("Použije scalar fieldy TreeID a TreeClass vybraného mračna (aj po ručných úpravách). Segmentácia sa nespúšťa.");
 	info->setWordWrap(true);
 	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
@@ -591,13 +610,18 @@ TreeExportDialog::TreeExportDialog(QWidget* parent)
 	main->addWidget(info);
 	main->addWidget(m_dxf);
 	main->addLayout(fileRow(this, m_csvPath, m_saveCsv, "Tabuľka stromov", "CSV (*.csv)", m_saveCsv));
+	main->addLayout(fileRow(this, m_pdfPath, m_savePdf, "PDF report", "PDF (*.pdf)", m_savePdf));
 	main->addWidget(buttons);
 	QSettings s;
 	s.beginGroup("qTreeSegExport");
 	m_saveCsv->setChecked(s.value("saveCsv", false).toBool());
 	m_csvPath->setText(s.value("csvPath", "").toString());
+	m_savePdf->setChecked(s.value("savePdf", false).toBool());
+	m_pdfPath->setText(s.value("pdfPath", "").toString());
 	s.endGroup();
 }
+
+QString TreeExportDialog::pdfPath() const { return m_savePdf->isChecked() ? m_pdfPath->text().trimmed() : QString(); }
 
 QString TreeExportDialog::csvPath() const { return m_saveCsv->isChecked() ? m_csvPath->text().trimmed() : QString(); }
 
@@ -608,5 +632,7 @@ void TreeExportDialog::saveSettings() const
 	s.beginGroup("qTreeSegExport");
 	s.setValue("saveCsv", m_saveCsv->isChecked());
 	s.setValue("csvPath", m_csvPath->text());
+	s.setValue("savePdf", m_savePdf->isChecked());
+	s.setValue("pdfPath", m_pdfPath->text());
 	s.endGroup();
 }
