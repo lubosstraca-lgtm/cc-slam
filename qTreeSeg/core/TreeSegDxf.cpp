@@ -265,6 +265,23 @@ public:
 		xyz(tr(x, y, z));
 		gd(40, r * scale());
 	}
+	// circle as a CIRCLE entity or as a closed 3D polyline (for CloudCompare)
+	void circleOrRing(const std::string& layer, double x, double y, double z, double r, bool asPoly)
+	{
+		if (!asPoly)
+		{
+			circle(layer, x, y, z, r);
+			return;
+		}
+		int seg = std::max(16, std::min(72, int(std::ceil(2 * 3.14159265358979 * r / 0.05))));
+		std::vector<P3> ring;
+		for (int k = 0; k < seg; ++k)
+		{
+			double a = 2 * 3.14159265358979 * k / seg;
+			ring.push_back({x + r * std::cos(a), y + r * std::sin(a), z});
+		}
+		poly3(layer, ring, true);
+	}
 	void text(const std::string& layer, double x, double y, double z, double h, const std::string& s)
 	{
 		g(0, "TEXT");
@@ -371,7 +388,7 @@ bool writeDXF(const std::string& path, const Analysis& a, const DxfOptions& o, c
 		if (o.crowns)
 		{
 			if (o.crownAsCircle)
-				E.circle("KORUNY", I.x, I.y, crownZ, crownR);
+				E.circleOrRing("KORUNY", I.x, I.y, crownZ, crownR, o.circlesAsPolylines);
 			else if (I.crown.size() >= 3)
 			{
 				std::vector<P3> ring;
@@ -383,12 +400,12 @@ bool writeDXF(const std::string& path, const Analysis& a, const DxfOptions& o, c
 		if (o.stemPoints)
 			E.point("KMENE", I.x, I.y, I.z);
 		if (o.dbhCircles && I.dbh > 0)
-			E.circle("KMENE_DBH", I.dbhX, I.dbhY, I.dbhZ, I.dbh / 2);
+			E.circleOrRing("KMENE_DBH", I.dbhX, I.dbhY, I.dbhZ, I.dbh / 2, o.circlesAsPolylines);
 		if (o.stemAxis && G.axis.size() >= 2)
 			E.poly3("KMENE_OS", G.axis, false);
 		if (o.stemSections)
 			for (auto& s : G.sections)
-				E.circle("KMENE_REZY", s.x, s.y, s.z, s.r);
+				E.circleOrRing("KMENE_REZY", s.x, s.y, s.z, s.r, o.circlesAsPolylines);
 		if (o.crownLayers)
 			for (auto& L : G.layers)
 			{
@@ -645,17 +662,14 @@ bool writeDXF(const std::string& path, const Analysis& a, const DxfOptions& o, c
 	GD(20, 0);
 	GD(30, 0);
 	GD(40, 0.15);
-	for (int k = 0; k < 2; ++k)
-	{
-		G(0, "LINE");
-		G(8, "0");
-		GD(10, k ? 0 : -0.25);
-		GD(20, k ? -0.25 : 0);
-		GD(30, 0);
-		GD(11, k ? 0 : 0.25);
-		GD(21, k ? 0.25 : 0);
-		GD(31, 0);
-	}
+	// only a circle (no lines / points): CloudCompare ignores circles but imports the other
+	// block geometry at the drawing origin, which would break the extent of the scene
+	G(0, "CIRCLE");
+	G(8, "0");
+	GD(10, 0);
+	GD(20, 0);
+	GD(30, 0);
+	GD(40, 0.3);
 	const char* tags[] = {"CISLO", "VYSKA", "DBH_CM", "KORUNA_PRIEMER", "KORUNA_PLOCHA", "KMEN_NAJDENY"};
 	const char* prompts[] = {"Cislo stromu", "Vyska [m]", "DBH [cm]", "Priemer koruny [m]", "Plocha koruny [m2]", "Kmen najdeny (1/0)"};
 	for (int k = 0; k < 6; ++k)

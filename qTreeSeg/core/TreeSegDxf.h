@@ -34,6 +34,7 @@ struct DxfOptions
 	bool understory = true;       // closed outlines, layer PODRAST
 	double understoryMinArea = 2.0; // [m2]
 	double textHeight = 0.3;      // [m]
+	bool circlesAsPolylines = true; // CloudCompare does not import DXF circles: write them as closed polylines
 };
 
 // converts coordinates of the segmented points to the output (global) system, in place

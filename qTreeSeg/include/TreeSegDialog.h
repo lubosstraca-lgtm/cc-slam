@@ -59,6 +59,7 @@ private:
 	QDoubleSpinBox* m_spotStep;
 	QCheckBox* m_understory;
 	QDoubleSpinBox* m_textH;
+	QCheckBox* m_circlesAsPoly;
 	QWidget* m_body;
 };
 

@@ -55,10 +55,12 @@ Každú položku je možné vypnúť.
 | `KORUNY_REZY` | vodorovné obrysy koruny v nastaviteľnom intervale |
 | `KOSTRA` | konáre a vedľajšie kmene (3D čiary; min. dĺžka a úroveň vetvenia sa dajú nastaviť) |
 | `POPIS` | číslo stromu, výška, DBH |
-| `STROMY` | blok `STROM` s atribútmi `CISLO, VYSKA, DBH_CM, KORUNA_PRIEMER, KORUNA_PLOCHA, KMEN_NAJDENY` |
+| `STROMY` | blok `STROM` s atribútmi `CISLO, VYSKA, DBH_CM, KORUNA_PRIEMER, KORUNA_PLOCHA, KMEN_NAJDENY` (CloudCompare bloky nenačíta) |
 | `VRSTEVNICE`, `VRSTEVNICE_HLAVNE` | vrstevnice z DTM |
 | `TEREN_BODY`, `TEREN_KOTY` | body terénu s kótami v pravidelnej sieti (len tam, kde bol terén nasnímaný) |
 | `PODRAST` | obrysy plôch podrastu |
+
+> **CloudCompare a DXF:** CloudCompare z DXF nenačíta kružnice (CIRCLE) ani bloky (INSERT). Pri zapnutej voľbe *Kružnice ako polylínie* (predvolene) sa kružnice zapíšu ako uzavreté 3D polylínie, ktoré otvorí CloudCompare aj CAD. Pre čistý CAD výkres so skutočnými kružnicami ju vypni.
 
 ### Príkazový riadok
 

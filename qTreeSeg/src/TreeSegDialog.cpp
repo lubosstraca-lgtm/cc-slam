@@ -139,6 +139,8 @@ DxfOptionsWidget::DxfOptionsWidget(bool withEnableSwitch, QWidget* parent)
 	m_blocks = new QCheckBox("Blok STROM s atribútmi (STROMY)");
 	m_blocks->setToolTip("Atribúty: CISLO, VYSKA, DBH_CM, KORUNA_PRIEMER, KORUNA_PLOCHA, KMEN_NAJDENY");
 	m_textH = spin(0.05, 5.0, 0.05, 2, "m", "Výška textu popisov");
+	m_circlesAsPoly = new QCheckBox("Kružnice ako polylínie (pre CloudCompare)");
+	m_circlesAsPoly->setToolTip("CloudCompare nenačíta z DXF kružnice (CIRCLE). Zapnuté: kružnice sa zapíšu ako uzavreté 3D polylínie, ktoré otvorí CC aj CAD.\nVypnuté: skutočné kružnice pre CAD (Bentley, AutoCAD).");
 	vTree->addWidget(m_crowns);
 	vTree->addWidget(crownOpts);
 	vTree->addWidget(m_stemPoints);
@@ -150,6 +152,7 @@ DxfOptionsWidget::DxfOptionsWidget(bool withEnableSwitch, QWidget* parent)
 	th->addStretch();
 	th->addWidget(m_textH);
 	vTree->addLayout(th);
+	vTree->addWidget(m_circlesAsPoly);
 	vTree->addStretch();
 
 	// --- trees (3D)
@@ -237,6 +240,7 @@ void DxfOptionsWidget::resetDefaults()
 	m_spotStep->setValue(o.spotSpacing);
 	m_understory->setChecked(o.understory);
 	m_textH->setValue(o.textHeight);
+	m_circlesAsPoly->setChecked(o.circlesAsPolylines);
 	updateEnabled();
 }
 
@@ -264,6 +268,7 @@ treeseg::DxfOptions DxfOptionsWidget::options() const
 	o.spotSpacing = m_spotStep->value();
 	o.understory = m_understory->isChecked();
 	o.textHeight = m_textH->value();
+	o.circlesAsPolylines = m_circlesAsPoly->isChecked();
 	return o;
 }
 
@@ -308,6 +313,7 @@ void DxfOptionsWidget::loadSettings()
 	d(m_spotStep, "spotStep");
 	b(m_understory, "understory");
 	d(m_textH, "textH");
+	b(m_circlesAsPoly, "circlesAsPoly");
 	s.endGroup();
 	updateEnabled();
 }
@@ -341,6 +347,7 @@ void DxfOptionsWidget::saveSettings() const
 	s.setValue("spotStep", m_spotStep->value());
 	s.setValue("understory", m_understory->isChecked());
 	s.setValue("textH", m_textH->value());
+	s.setValue("circlesAsPoly", m_circlesAsPoly->isChecked());
 	s.endGroup();
 }
 
