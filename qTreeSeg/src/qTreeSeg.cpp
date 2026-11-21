@@ -180,6 +180,63 @@ void applyScalarFields(ccPointCloud* pc, const treeseg::Result& result, bool add
 	}
 }
 
+// ASPRS LAS classification (scalar field 'Classification', exported to LAS/LAZ as the class of the
+// point). Classes the cloud already has from 6 up (buildings, water, ...) are kept.
+void writeLasClassification(ccMainAppInterface* app, ccPointCloud* pc, const std::vector<int32_t>& ids, const std::vector<uint8_t>& cls, bool hasCls,
+                            const std::vector<float>* hagIn = nullptr)
+{
+	const size_t n = pc->size();
+	if (ids.size() != n)
+		return;
+	std::vector<float> hagLocal;
+	const std::vector<float>* hag = hagIn;
+	if (!hag || hag->size() != n)
+	{
+		if (CCCoreLib::ScalarField* sh = getSF(pc, "HeightAboveGround"))
+		{
+			hagLocal.resize(n);
+			for (size_t i = 0; i < n; ++i)
+			{
+				ScalarType v = sh->getValue(unsigned(i));
+				hagLocal[i] = std::isfinite(v) ? float(v) : 1.f;
+			}
+		}
+		else
+		{
+			treeseg::AnalysisParams ap;
+			hagLocal = treeseg::heightAboveGround(cloudFloats(pc), n, hasCls ? cls.data() : nullptr, ap);
+		}
+		hag = &hagLocal;
+	}
+	std::vector<ScalarType> old;
+	if (CCCoreLib::ScalarField* so = getSF(pc, "Classification"))
+	{
+		old.resize(n);
+		for (size_t i = 0; i < n; ++i)
+			old[i] = so->getValue(unsigned(i));
+	}
+	size_t count[6] = {0, 0, 0, 0, 0, 0}, kept = 0;
+	setSF(pc, "Classification", n, [&](size_t i) {
+		if (!old.empty() && std::isfinite(old[i]) && old[i] >= 6)
+		{
+			++kept;
+			return old[i];
+		}
+		uint8_t c = treeseg::lasClass(hasCls ? cls[i] : uint8_t(ids[i] > 0 ? treeseg::CLS_CROWN : 0), ids[i], (*hag)[i]);
+		count[c]++;
+		return ScalarType(c);
+	});
+	if (app)
+		app->dispToConsole(QString("[TreeSeg] LAS klasifikácia (Classification): terén 2: %1, nízka veg. 3: %2, stredná veg. 4: %3, vysoká veg. 5: %4, "
+		                           "nezaradené 1: %5%6")
+		                       .arg(count[2])
+		                       .arg(count[3])
+		                       .arg(count[4])
+		                       .arg(count[5])
+		                       .arg(count[1])
+		                       .arg(kept ? QString(", ponechané iné triedy: %1").arg(kept) : QString()));
+}
+
 // labels from the scalar fields of a cloud
 bool readLabels(ccPointCloud* pc, std::vector<int32_t>& ids, std::vector<uint8_t>& cls, bool& hasCls)
 {
@@ -208,12 +265,12 @@ bool readLabels(ccPointCloud* pc, std::vector<int32_t>& ids, std::vector<uint8_t
 // analysis (incl. quality control -> scalar field TreeQC) + CSV + DXF + PDF for one cloud
 bool exportTrees(ccMainAppInterface* app, ccPointCloud* pc, const std::vector<int32_t>& ids, const std::vector<uint8_t>& cls, bool hasCls,
                  const treeseg::AnalysisParams& ap, const QString& csv, const QString& dxf, const treeseg::DxfOptions& dopt, QWidget* parent,
-                 const QString& pdf = QString())
+                 const QString& pdf = QString(), const treeseg::ExternalGround* ground = nullptr)
 {
 	treeseg::Analysis an;
 	QString error;
 	auto job = [&](const treeseg::ProgressFn& pf) {
-		an = treeseg::analyzeTrees(cloudFloats(pc), pc->size(), ids.data(), hasCls ? cls.data() : nullptr, ap, pf);
+		an = treeseg::analyzeTrees(cloudFloats(pc), pc->size(), ids.data(), hasCls ? cls.data() : nullptr, ap, pf, ground);
 	};
 	bool ok;
 	if (parent)
@@ -405,6 +462,7 @@ struct CommandTreeSeg : public ccCommandLineInterface::Command
 			if (r.cancelled || r.treeId.size() != pc->size())
 				return cmd.error("Segmentation failed");
 			applyScalarFields(pc, r, true, firstId - 1);
+			writeLasClassification(nullptr, pc, r.treeId, r.cls, true, &r.hag);
 			{
 				std::vector<int32_t> ids;
 				std::vector<uint8_t> cls;
@@ -480,6 +538,83 @@ static ccHObject* tileBorders(ccPointCloud* pc, const treeseg::Result& result)
 	return group;
 }
 
+// save a cloud without dialogs (format from the extension; LAS/LAZ export the 'Classification' field)
+bool saveCloudFile(ccMainAppInterface* app, ccPointCloud* pc, const QString& outFile)
+{
+	FileIOFilter::SaveParameters sp;
+	sp.alwaysDisplaySaveDialog = false;
+	sp.parentWidget = app ? app->getMainWindow() : nullptr;
+	const QString ext = QFileInfo(outFile).suffix().toLower();
+	FileIOFilter::Shared filter = FileIOFilter::FindBestFilterForExtension(ext);
+	CC_FILE_ERROR se = filter ? FileIOFilter::SaveToFile(pc, outFile, sp, filter) : CC_FERR_UNKNOWN_FILE;
+	if (app)
+	{
+		if (se == CC_FERR_NO_ERROR)
+			app->dispToConsole("[TreeSeg] Mračno uložené: " + outFile);
+		else
+			app->dispToConsole("[TreeSeg] Mračno sa nepodarilo uložiť: " + outFile + (filter ? QString() : QString(" (formát nie je dostupný)")),
+			                   ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+	}
+	return se == CC_FERR_NO_ERROR;
+}
+
+// other clouds in the DB with scalar fields: candidates for classified ground (airborne lidar)
+std::vector<ccPointCloud*> groundCandidatesFor(ccMainAppInterface* app, const std::vector<ccPointCloud*>& exclude)
+{
+	std::vector<ccPointCloud*> c;
+	if (ccHObject* root = app->dbRootObject())
+	{
+		ccHObject::Container all;
+		root->filterChildren(all, true, CC_TYPES::POINT_CLOUD, true);
+		for (ccHObject* o : all)
+		{
+			ccPointCloud* pc = ccHObjectCaster::ToPointCloud(o);
+			if (pc && std::find(exclude.begin(), exclude.end(), pc) == exclude.end() && pc->getNumberOfScalarFields() > 0)
+				c.push_back(pc);
+		}
+	}
+	return c;
+}
+
+// ground points of a classified cloud (e.g. airborne lidar) around 'pc', in the local coordinates of 'pc'
+bool collectGround(ccMainAppInterface* m_app, ccPointCloud* pc, ccPointCloud* gc, const QString& field, int groundClass, bool align,
+                   std::vector<double>& groundXyz, treeseg::ExternalGround& eg)
+{
+	groundXyz.clear();
+	eg = treeseg::ExternalGround();
+	if (!gc)
+		return true;
+	int sfIdx = gc->getScalarFieldIndexByName(field.toStdString());
+	if (sfIdx < 0)
+	{
+		m_app->dispToConsole(QString("[TreeSeg] Mračno '%1' nemá scalar field '%2'").arg(gc->getName(), field), ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+		return false;
+	}
+	CCCoreLib::ScalarField* gsf = gc->getScalarField(sfIdx);
+	ccBBox bb = pc->getOwnBB();
+	const double m = 5.0;
+	for (unsigned i = 0; i < gc->size(); ++i)
+	{
+		ScalarType v = gsf->getValue(i);
+		if (!std::isfinite(v) || std::lround(v) != groundClass)
+			continue;
+		CCVector3d L = pc->toLocal3d(gc->toGlobal3d(*gc->getPoint(i)));
+		if (L.x < bb.minCorner().x - m || L.x > bb.maxCorner().x + m || L.y < bb.minCorner().y - m || L.y > bb.maxCorner().y + m)
+			continue;
+		groundXyz.push_back(L.x);
+		groundXyz.push_back(L.y);
+		groundXyz.push_back(L.z);
+	}
+	eg.xyz = groundXyz.data();
+	eg.n = groundXyz.size() / 3;
+	eg.alignHeight = align;
+	m_app->dispToConsole(QString("[TreeSeg] Terén z mračna '%1': %2 bodov triedy %3 v oblasti").arg(gc->getName()).arg(eg.n).arg(groundClass));
+	if (eg.n == 0)
+		m_app->dispToConsole("[TreeSeg] V oblasti mračna nie sú žiadne body terénu – použije sa terén zo SLAM mračna (skontroluj súradnice / triedu)",
+		                     ccMainAppInterface::WRN_CONSOLE_MESSAGE);
+	return true;
+}
+
 bool segmentOneCloud(ccMainAppInterface* m_app, ccPointCloud* pc, const TreeSegDialog& dlg, treeseg::Result& result)
 {
 	const size_t n = pc->size();
@@ -487,38 +622,8 @@ bool segmentOneCloud(ccMainAppInterface* m_app, ccPointCloud* pc, const TreeSegD
 	// external ground (classified airborne lidar) in the local coordinates of this cloud
 	std::vector<double> groundXyz;
 	treeseg::ExternalGround eg;
-	if (ccPointCloud* gc = dlg.groundCloud())
-	{
-		int sfIdx = gc->getScalarFieldIndexByName(dlg.groundField().toStdString());
-		if (sfIdx < 0)
-		{
-			m_app->dispToConsole(QString("[TreeSeg] Mračno '%1' nemá scalar field '%2'").arg(gc->getName(), dlg.groundField()),
-			                     ccMainAppInterface::ERR_CONSOLE_MESSAGE);
-			return false;
-		}
-		CCCoreLib::ScalarField* gsf = gc->getScalarField(sfIdx);
-		ccBBox bb = pc->getOwnBB();
-		const double m = 5.0;
-		for (unsigned i = 0; i < gc->size(); ++i)
-		{
-			ScalarType v = gsf->getValue(i);
-			if (!std::isfinite(v) || std::lround(v) != dlg.groundClass())
-				continue;
-			CCVector3d L = pc->toLocal3d(gc->toGlobal3d(*gc->getPoint(i)));
-			if (L.x < bb.minCorner().x - m || L.x > bb.maxCorner().x + m || L.y < bb.minCorner().y - m || L.y > bb.maxCorner().y + m)
-				continue;
-			groundXyz.push_back(L.x);
-			groundXyz.push_back(L.y);
-			groundXyz.push_back(L.z);
-		}
-		eg.xyz = groundXyz.data();
-		eg.n = groundXyz.size() / 3;
-		eg.alignHeight = dlg.alignGroundHeight();
-		m_app->dispToConsole(QString("[TreeSeg] Terén z mračna '%1': %2 bodov triedy %3 v oblasti").arg(gc->getName()).arg(eg.n).arg(dlg.groundClass()));
-		if (eg.n == 0)
-			m_app->dispToConsole("[TreeSeg] V oblasti SLAM mračna nie sú žiadne body terénu – použije sa terén zo SLAM mračna (skontroluj súradnice / triedu)",
-			                     ccMainAppInterface::WRN_CONSOLE_MESSAGE);
-	}
+	if (!collectGround(m_app, pc, dlg.groundCloud(), dlg.groundField(), dlg.groundClass(), dlg.alignGroundHeight(), groundXyz, eg))
+		return false;
 	QElapsedTimer timer;
 	timer.start();
 	QString error;
@@ -571,19 +676,7 @@ void qTreeSeg::doSegmentation()
 		return;
 	}
 	diagLog(QString("Segmentation started, %1 cloud(s) selected").arg(clouds.size()));
-	// other clouds in the DB: candidates for classified ground (airborne lidar)
-	std::vector<ccPointCloud*> groundCandidates;
-	if (ccHObject* root = m_app->dbRootObject())
-	{
-		ccHObject::Container all;
-		root->filterChildren(all, true, CC_TYPES::POINT_CLOUD, true);
-		for (ccHObject* o : all)
-		{
-			ccPointCloud* c = ccHObjectCaster::ToPointCloud(o);
-			if (c && std::find(clouds.begin(), clouds.end(), c) == clouds.end() && c->getNumberOfScalarFields() > 0)
-				groundCandidates.push_back(c);
-		}
-	}
+	std::vector<ccPointCloud*> groundCandidates = groundCandidatesFor(m_app, clouds);
 	TreeSegDialog dlg(m_app->getMainWindow(), groundCandidates);
 	if (!dlg.exec())
 		return;
@@ -601,6 +694,8 @@ void qTreeSeg::doSegmentation()
 		if (!segmentOneCloud(m_app, pc, dlg, result))
 			return;
 		applyScalarFields(pc, result, dlg.addHeightField(), idOffset);
+		if (dlg.lasClassification())
+			writeLasClassification(m_app, pc, result.treeId, result.cls, true, &result.hag);
 		if (ccHObject* borders = tileBorders(pc, result))
 		{
 			borders->setName(pc->getName() + " - hranice dlaždíc");
@@ -688,9 +783,16 @@ void qTreeSeg::doSegmentation()
 				ap.computeSkeleton = false; // not needed: faster
 				ap.crownLayerStep = 0;
 			}
+			std::vector<double> gbuf;
+			treeseg::ExternalGround geg;
+			if (dlg.groundCloud() && !collectGround(m_app, pc, dlg.groundCloud(), dlg.groundField(), dlg.groundClass(), dlg.alignGroundHeight(), gbuf, geg))
+				geg = treeseg::ExternalGround();
 			exportTrees(m_app, pc, ids, cls, hasCls, ap, perCloudPath(csv, pc->getName(), clouds.size(), "csv"),
 			            perCloudPath(dxf, pc->getName(), clouds.size(), "dxf"), dlg.dxf()->options(), m_app->getMainWindow(),
-			            perCloudPath(pdf, pc->getName(), clouds.size(), "pdf"));
+			            perCloudPath(pdf, pc->getName(), clouds.size(), "pdf"), geg.n ? &geg : nullptr);
+			const QString cloudPath = dlg.classifiedCloudPath();
+			if (!cloudPath.isEmpty())
+				saveCloudFile(m_app, pc, perCloudPath(cloudPath, pc->getName(), clouds.size(), QFileInfo(cloudPath).suffix().toLower()));
 		}
 
 		int withDbh = 0;
@@ -721,14 +823,14 @@ void qTreeSeg::doExport()
 		m_app->dispToConsole("[TreeSeg] Vyber mračno bodov so scalar fieldom TreeID", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
 		return;
 	}
-	TreeExportDialog dlg(m_app->getMainWindow());
+	TreeExportDialog dlg(m_app->getMainWindow(), groundCandidatesFor(m_app, clouds));
 	if (!dlg.exec())
 		return;
 	dlg.saveSettings();
 	QString dxf = dlg.dxf()->path();
 	QString csv = dlg.csvPath();
 	QString pdf = dlg.pdfPath();
-	if (dxf.isEmpty() && csv.isEmpty() && pdf.isEmpty())
+	if (dxf.isEmpty() && csv.isEmpty() && pdf.isEmpty() && !dlg.lasClassification())
 	{
 		m_app->dispToConsole("[TreeSeg] Nie je zadaný súbor DXF, CSV ani PDF", ccMainAppInterface::WRN_CONSOLE_MESSAGE);
 		return;
@@ -753,9 +855,18 @@ void qTreeSeg::doExport()
 			ap.computeSkeleton = false;
 			ap.crownLayerStep = 0;
 		}
-		exportTrees(m_app, pc, ids, cls, hasCls, ap, perCloudPath(csv, pc->getName(), clouds.size(), "csv"),
-		            perCloudPath(dxf, pc->getName(), clouds.size(), "dxf"), dlg.dxf()->options(), m_app->getMainWindow(),
-		            perCloudPath(pdf, pc->getName(), clouds.size(), "pdf"));
+		if (dlg.lasClassification())
+			writeLasClassification(m_app, pc, ids, cls, hasCls);
+		if (!dxf.isEmpty() || !csv.isEmpty() || !pdf.isEmpty())
+		{
+			std::vector<double> gbuf;
+			treeseg::ExternalGround geg;
+			if (dlg.groundCloud() && !collectGround(m_app, pc, dlg.groundCloud(), dlg.groundField(), dlg.groundClass(), dlg.alignGroundHeight(), gbuf, geg))
+				geg = treeseg::ExternalGround();
+			exportTrees(m_app, pc, ids, cls, hasCls, ap, perCloudPath(csv, pc->getName(), clouds.size(), "csv"),
+			            perCloudPath(dxf, pc->getName(), clouds.size(), "dxf"), dlg.dxf()->options(), m_app->getMainWindow(),
+			            perCloudPath(pdf, pc->getName(), clouds.size(), "pdf"), geg.n ? &geg : nullptr);
+		}
 		pc->prepareDisplayForRefresh();
 	}
 	m_app->refreshAll();
@@ -891,6 +1002,8 @@ void qTreeSeg::doBatch()
 				continue;
 			}
 			applyScalarFields(pc, result, dlg.addHeightField(), dlg.firstNumber() - 1);
+			if (dlg.lasClassification())
+				writeLasClassification(m_app, pc, result.treeId, result.cls, true, &result.hag);
 			std::vector<treeseg::TreeInfo>().swap(result.trees);
 			result = treeseg::Result(); // free memory before the analysis
 
@@ -905,27 +1018,16 @@ void qTreeSeg::doBatch()
 				ap.computeSkeleton = false;
 				ap.crownLayerStep = 0;
 			}
-			fileOk &= exportTrees(m_app, pc, ids, cls, hasCls, ap, bdlg.csv() ? outDir.filePath(name + ".csv") : QString(),
-			                      bdlg.dxf() ? outDir.filePath(name + ".dxf") : QString(), dlg.dxf()->options(), mw,
-			                      bdlg.pdf() ? outDir.filePath(name + ".pdf") : QString());
+			std::vector<double> gbuf;
+			treeseg::ExternalGround geg;
+			if (dlg.groundCloud() && !collectGround(m_app, pc, dlg.groundCloud(), dlg.groundField(), dlg.groundClass(), dlg.alignGroundHeight(), gbuf, geg))
+				geg = treeseg::ExternalGround();
+			if (bdlg.csv() || bdlg.dxf() || bdlg.pdf())
+				fileOk &= exportTrees(m_app, pc, ids, cls, hasCls, ap, bdlg.csv() ? outDir.filePath(name + ".csv") : QString(),
+				                      bdlg.dxf() ? outDir.filePath(name + ".dxf") : QString(), dlg.dxf()->options(), mw,
+				                      bdlg.pdf() ? outDir.filePath(name + ".pdf") : QString(), geg.n ? &geg : nullptr);
 			if (bdlg.saveCloud())
-			{
-				const QString ext = bdlg.cloudFormat();
-				const QString outFile = outDir.filePath(name + "_treeseg." + ext);
-				FileIOFilter::SaveParameters sp;
-				sp.alwaysDisplaySaveDialog = false;
-				sp.parentWidget = mw;
-				FileIOFilter::Shared filter = FileIOFilter::FindBestFilterForExtension(ext);
-				CC_FILE_ERROR se = filter ? FileIOFilter::SaveToFile(pc, outFile, sp, filter) : CC_FERR_UNKNOWN_FILE;
-				if (se == CC_FERR_NO_ERROR)
-					m_app->dispToConsole("[TreeSeg] Mračno uložené: " + outFile);
-				else
-				{
-					fileOk = false;
-					m_app->dispToConsole("[TreeSeg] Mračno sa nepodarilo uložiť: " + outFile + (filter ? QString() : QString(" (formát nie je dostupný)")),
-					                     ccMainAppInterface::ERR_CONSOLE_MESSAGE);
-				}
-			}
+				fileOk &= saveCloudFile(m_app, pc, outDir.filePath(name + "_treeseg." + bdlg.cloudFormat()));
 		}
 		delete loaded;
 		okCount += fileOk;

@@ -151,7 +151,21 @@ struct AnalysisParams
 	int    skeletonMaxOrder = 2;  // 0 = main stem only, 1 = + branches, 2 = + their branches
 	bool   skeletonSmooth = false; // false: plain polylines through the skeleton nodes
 	bool   computeSkeleton = true;
+	// shrub / dense understory areas
+	double shrubMinHeight = 0.3;  // [m] understory points lower than this (grass, herbs) are ignored
+	double shrubMergeDist = 1.0;  // [m] patches closer than this form one area
+	double shrubMinArea = 2.0;    // [m2] smaller areas are ignored
 	int    numThreads = 0;
+};
+
+// area of shrubs / dense understory: convex hull draped on the terrain
+struct ShrubArea
+{
+	std::vector<std::array<double, 3>> hull; // closed ring (first point not repeated), input coordinates
+	double area = 0;                         // hull area [m2]
+	double coverArea = 0;                    // area actually covered by understory [m2]
+	double maxHeight = 0;                    // [m] above ground
+	double cx = 0, cy = 0, cz = 0;           // centroid on the terrain
 };
 
 struct StemSection
@@ -179,6 +193,7 @@ struct Analysis
 	std::vector<TreeGeometry> trees;
 	Raster dtm;
 	Raster understory;
+	std::vector<ShrubArea> shrubs;
 	std::string log;
 	bool cancelled = false;
 };
@@ -207,10 +222,31 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
                     const ExternalGround* ground = nullptr);
 
 // treeId: per point (0 = none); cls: per point PointClass or nullptr (ground then estimated)
+// ground: optional terrain from another source (classified airborne lidar), used for the terrain model
 Analysis analyzeTrees(const double* xyz, size_t n, const int32_t* treeId, const uint8_t* cls, const AnalysisParams& p,
-                      ProgressFn progress = nullptr);
+                      ProgressFn progress = nullptr, const ExternalGround* ground = nullptr);
 Analysis analyzeTrees(const float* xyz, size_t n, const int32_t* treeId, const uint8_t* cls, const AnalysisParams& p,
-                      ProgressFn progress = nullptr);
+                      ProgressFn progress = nullptr, const ExternalGround* ground = nullptr);
+
+// ASPRS LAS class of a point: 1 unclassified, 2 ground, 3 low vegetation (understory < 0.5 m),
+// 4 medium vegetation (understory), 5 high vegetation (trees)
+inline uint8_t lasClass(uint8_t treeClass, int32_t treeId, float hag)
+{
+	if (treeId > 0)
+		return 5;
+	switch (treeClass)
+	{
+	case 1:
+		return 2;
+	case 2:
+		return hag < 0.5f ? 3 : 4;
+	case 3:
+	case 4:
+		return 5;
+	default:
+		return 1;
+	}
+}
 
 // height above the terrain model for every point (cls may be nullptr)
 std::vector<float> heightAboveGround(const double* xyz, size_t n, const uint8_t* cls, const AnalysisParams& p);

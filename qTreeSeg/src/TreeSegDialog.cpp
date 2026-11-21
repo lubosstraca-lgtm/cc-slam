@@ -210,10 +210,28 @@ DxfOptionsWidget::DxfOptionsWidget(bool withEnableSwitch, QWidget* parent)
 	m_majorEvery = ispin(1, 50, "Každá n-tá vrstevnica je hlavná (VRSTEVNICE_HLAVNE)");
 	m_spots = new QCheckBox("Body terénu s kótami po");
 	m_spotStep = spin(0.5, 200.0, 1.0, 1, "m", "Rozostup bodov terénu (TEREN_BODY, TEREN_KOTY)");
-	m_understory = new QCheckBox("Obrysy podrastu (PODRAST)");
+	m_understory = new QCheckBox("Kroviny a husto zarastené plochy (PODRAST)");
+	m_understory->setToolTip("Plochy podrastu (vegetácia pod výškou podrastu, ktorá nepatrí stromu) zakreslené na teréne");
+	m_underMode = new QComboBox;
+	m_underMode->addItems({"konvexný obal plochy", "detailný obrys"});
+	m_underMode->setToolTip("Konvexný obal: jedna uzavretá čiara okolo každej plochy krovín, priemet na terén (DTM, prípadne z leteckého lidaru)");
+	m_underLabels = new QCheckBox("Popis: max. výška a plocha (PODRAST_POPIS)");
+	m_shrubMinH = spin(0.0, 5.0, 0.1, 2, "m", "Nižšia vegetácia (tráva, byliny) sa ignoruje");
+	m_shrubMerge = spin(0.0, 20.0, 0.5, 1, "m", "Plochy krovín bližšie ako táto vzdialenosť sa spoja do jednej");
+	m_shrubMinArea = spin(0.0, 1000.0, 1.0, 1, "m²", "Menšie plochy sa nekreslia");
+	auto* undOpts = new QWidget;
+	auto* fu = new QFormLayout(undOpts);
+	fu->setContentsMargins(20, 0, 0, 0);
+	fu->addRow("Tvar", m_underMode);
+	fu->addRow("Min. výška", m_shrubMinH);
+	fu->addRow("Spojiť do", m_shrubMerge);
+	fu->addRow("Min. plocha", m_shrubMinArea);
+	fu->addRow(m_underLabels);
+	connect(m_understory, &QCheckBox::toggled, undOpts, &QWidget::setEnabled);
 	vT->addWidget(withValue(m_contours, m_contourStep, m_majorEvery, "hlavná každá"));
 	vT->addWidget(withValue(m_spots, m_spotStep));
 	vT->addWidget(m_understory);
+	vT->addWidget(undOpts);
 	vT->addStretch();
 
 	auto* right = new QVBoxLayout;
@@ -267,6 +285,11 @@ void DxfOptionsWidget::resetDefaults()
 	m_spots->setChecked(o.spotHeights);
 	m_spotStep->setValue(o.spotSpacing);
 	m_understory->setChecked(o.understory);
+	m_underMode->setCurrentIndex(o.understoryMode == 1 ? 0 : 1);
+	m_underLabels->setChecked(o.understoryLabels);
+	m_shrubMinH->setValue(ap.shrubMinHeight);
+	m_shrubMerge->setValue(ap.shrubMergeDist);
+	m_shrubMinArea->setValue(ap.shrubMinArea);
 	m_textH->setValue(o.textHeight);
 	m_circlesAsPoly->setChecked(o.circlesAsPolylines);
 	updateEnabled();
@@ -299,6 +322,9 @@ treeseg::DxfOptions DxfOptionsWidget::options() const
 	o.spotHeights = m_spots->isChecked();
 	o.spotSpacing = m_spotStep->value();
 	o.understory = m_understory->isChecked();
+	o.understoryMode = m_underMode->currentIndex() == 0 ? 1 : 0;
+	o.understoryLabels = m_underLabels->isChecked();
+	o.understoryMinArea = m_shrubMinArea->value();
 	o.textHeight = m_textH->value();
 	o.circlesAsPolylines = m_circlesAsPoly->isChecked();
 	return o;
@@ -312,6 +338,9 @@ void DxfOptionsWidget::applyTo(treeseg::AnalysisParams& ap) const
 	ap.minBranchLength = m_minBranch->value();
 	ap.skeletonMaxOrder = m_branchOrder->value();
 	ap.skeletonSmooth = m_skelSmooth->isChecked();
+	ap.shrubMinHeight = m_shrubMinH->value();
+	ap.shrubMergeDist = m_shrubMerge->value();
+	ap.shrubMinArea = m_shrubMinArea->value();
 }
 
 void DxfOptionsWidget::loadSettings(const QString& group)
@@ -350,6 +379,11 @@ void DxfOptionsWidget::loadSettings(const QString& group)
 	b(m_spots, "spots");
 	d(m_spotStep, "spotStep");
 	b(m_understory, "understory");
+	m_underMode->setCurrentIndex(s.value("underMode", m_underMode->currentIndex()).toInt());
+	b(m_underLabels, "underLabels");
+	d(m_shrubMinH, "shrubMinH");
+	d(m_shrubMerge, "shrubMerge");
+	d(m_shrubMinArea, "shrubMinArea");
 	d(m_textH, "textH");
 	b(m_circlesAsPoly, "circlesAsPoly");
 	s.endGroup();
@@ -389,6 +423,11 @@ void DxfOptionsWidget::saveSettings(const QString& group) const
 	s.setValue("spots", m_spots->isChecked());
 	s.setValue("spotStep", m_spotStep->value());
 	s.setValue("understory", m_understory->isChecked());
+	s.setValue("underMode", m_underMode->currentIndex());
+	s.setValue("underLabels", m_underLabels->isChecked());
+	s.setValue("shrubMinH", m_shrubMinH->value());
+	s.setValue("shrubMerge", m_shrubMerge->value());
+	s.setValue("shrubMinArea", m_shrubMinArea->value());
 	s.setValue("textH", m_textH->value());
 	s.setValue("circlesAsPoly", m_circlesAsPoly->isChecked());
 	s.endGroup();
@@ -428,6 +467,10 @@ TreeSegDialog::TreeSegDialog(QWidget* parent, const std::vector<ccPointCloud*>& 
 	m_savePdf = new QCheckBox("PDF report");
 	m_savePdf->setToolTip("Súhrn, histogramy, situácia stromov, zoznam stromov a kontrola kvality");
 	m_pdfPath = new QLineEdit;
+	m_lasClass = new QCheckBox("Zapísať LAS klasifikáciu (pole Classification: 2 terén, 3 nízka / 4 stredná vegetácia = podrast, 5 stromy)");
+	m_lasClass->setToolTip("Výsledok sa zapíše aj do štandardnej LAS klasifikácie. Iné triedy, ktoré mračno už má (6 a vyššie, napr. budovy), ostanú zachované.");
+	m_saveCloud = new QCheckBox("Uložiť klasifikované mračno");
+	m_cloudPath = new QLineEdit;
 
 	auto* gGen = new QGroupBox("Všeobecné");
 	auto* fGen = new QFormLayout(gGen);
@@ -524,6 +567,8 @@ TreeSegDialog::TreeSegDialog(QWidget* parent, const std::vector<ccPointCloud*>& 
 	vOut->addWidget(m_splitUnder);
 	vOut->addLayout(fileRow(this, m_csvPath, m_saveCsv, "Tabuľka stromov", "CSV (*.csv)", m_saveCsv));
 	vOut->addLayout(fileRow(this, m_pdfPath, m_savePdf, "PDF report", "PDF (*.pdf)", m_savePdf));
+	vOut->addWidget(m_lasClass);
+	vOut->addLayout(fileRow(this, m_cloudPath, m_saveCloud, "Klasifikované mračno", "LAZ (*.laz);;LAS (*.las);;BIN (*.bin)", m_saveCloud));
 
 	auto* segTab = new QWidget;
 	auto* cols = new QHBoxLayout;
@@ -634,6 +679,8 @@ void TreeSegDialog::resetDefaults()
 	m_splitUnder->setChecked(false);
 	m_saveCsv->setChecked(false);
 	m_savePdf->setChecked(false);
+	m_lasClass->setChecked(true);
+	m_saveCloud->setChecked(false);
 }
 
 namespace
@@ -757,6 +804,8 @@ QString TreeSegDialog::pdfPath() const { return m_savePdf->isChecked() ? m_pdfPa
 int TreeSegDialog::firstNumber() const { return m_firstNumber->value(); }
 size_t TreeSegDialog::tilePoints() const { return size_t(m_tileMillions->value() * 1e6); }
 double TreeSegDialog::tileOverlap() const { return m_tileOverlap->value(); }
+bool TreeSegDialog::lasClassification() const { return m_lasClass->isChecked(); }
+QString TreeSegDialog::classifiedCloudPath() const { return m_saveCloud->isChecked() ? m_cloudPath->text().trimmed() : QString(); }
 
 void TreeSegDialog::loadSettings(const QString& group)
 {
@@ -806,6 +855,9 @@ void TreeSegDialog::loadSettings(const QString& group)
 	m_csvPath->setText(s.value("csvPath", m_csvPath->text()).toString());
 	m_savePdf->setChecked(s.value("savePdf", m_savePdf->isChecked()).toBool());
 	m_pdfPath->setText(s.value("pdfPath", m_pdfPath->text()).toString());
+	m_lasClass->setChecked(s.value("lasClass", m_lasClass->isChecked()).toBool());
+	m_saveCloud->setChecked(s.value("saveCloud", m_saveCloud->isChecked()).toBool());
+	m_cloudPath->setText(s.value("cloudPath", m_cloudPath->text()).toString());
 	s.endGroup();
 }
 
@@ -843,6 +895,9 @@ void TreeSegDialog::saveSettings(const QString& group) const
 	s.setValue("csvPath", m_csvPath->text());
 	s.setValue("savePdf", m_savePdf->isChecked());
 	s.setValue("pdfPath", m_pdfPath->text());
+	s.setValue("lasClass", m_lasClass->isChecked());
+	s.setValue("saveCloud", m_saveCloud->isChecked());
+	s.setValue("cloudPath", m_cloudPath->text());
 	s.endGroup();
 	if (group == "qTreeSeg2")
 	{
@@ -855,8 +910,9 @@ void TreeSegDialog::saveSettings(const QString& group) const
 // =====================================================================================
 // export dialog
 
-TreeExportDialog::TreeExportDialog(QWidget* parent)
+TreeExportDialog::TreeExportDialog(QWidget* parent, const std::vector<ccPointCloud*>& groundCandidates)
     : QDialog(parent)
+    , m_groundCandidates(groundCandidates)
 {
 	setWindowTitle("TreeSeg – export DXF / CSV z TreeID");
 	m_dxf = new DxfOptionsWidget(false);
@@ -866,6 +922,34 @@ TreeExportDialog::TreeExportDialog(QWidget* parent)
 	m_pdfPath = new QLineEdit;
 	auto* info = new QLabel("Použije scalar fieldy TreeID a TreeClass vybraného mračna (aj po ručných úpravách). Segmentácia sa nespúšťa.");
 	info->setWordWrap(true);
+	// terrain for the drawing
+	m_groundCloud = new QComboBox;
+	m_groundCloud->addItem("body terénu tohto mračna (TreeClass = 1)");
+	for (ccPointCloud* c : m_groundCandidates)
+		m_groundCloud->addItem("klasifikované mračno: " + c->getName());
+	m_groundCloud->setToolTip("Terén pre priemet do výkresu (kroviny, koruny na teréne, vrstevnice, päty kmeňov).\n"
+	                          "Klasifikované mračno (napr. letecký lidar) treba mať načítané v CloudCompare.");
+	m_groundField = new QLineEdit("Classification");
+	m_groundClass = new QSpinBox;
+	m_groundClass->setRange(0, 255);
+	m_groundClass->setValue(2);
+	m_groundAlign = new QCheckBox("Vyrovnať výškový posun");
+	auto* terRow = new QHBoxLayout;
+	terRow->addWidget(new QLabel("Terén:"));
+	terRow->addWidget(m_groundCloud, 1);
+	terRow->addWidget(new QLabel("pole"));
+	terRow->addWidget(m_groundField);
+	terRow->addWidget(new QLabel("trieda"));
+	terRow->addWidget(m_groundClass);
+	terRow->addWidget(m_groundAlign);
+	auto updTer = [this]() {
+		bool ext = m_groundCloud->currentIndex() > 0;
+		m_groundField->setEnabled(ext);
+		m_groundClass->setEnabled(ext);
+		m_groundAlign->setEnabled(ext);
+	};
+	connect(m_groundCloud, QOverload<int>::of(&QComboBox::currentIndexChanged), this, updTer);
+	m_lasClass = new QCheckBox("Aktualizovať LAS klasifikáciu (pole Classification) podľa TreeID / TreeClass");
 	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
 	buttons->button(QDialogButtonBox::Cancel)->setText("Zrušiť");
 	connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
@@ -875,9 +959,21 @@ TreeExportDialog::TreeExportDialog(QWidget* parent)
 	main->addWidget(m_dxf);
 	main->addLayout(fileRow(this, m_csvPath, m_saveCsv, "Tabuľka stromov", "CSV (*.csv)", m_saveCsv));
 	main->addLayout(fileRow(this, m_pdfPath, m_savePdf, "PDF report", "PDF (*.pdf)", m_savePdf));
+	main->addLayout(terRow);
+	main->addWidget(m_lasClass);
 	main->addWidget(buttons);
 	QSettings s;
 	s.beginGroup("qTreeSegExport");
+	{
+		int gi = m_groundCloud->findText(s.value("groundCloud").toString());
+		if (gi >= 0)
+			m_groundCloud->setCurrentIndex(gi);
+		m_groundField->setText(s.value("groundField", "Classification").toString());
+		m_groundClass->setValue(s.value("groundClass", 2).toInt());
+		m_groundAlign->setChecked(s.value("groundAlign", true).toBool());
+		m_lasClass->setChecked(s.value("lasClass", true).toBool());
+	}
+	updTer();
 	m_saveCsv->setChecked(s.value("saveCsv", false).toBool());
 	m_csvPath->setText(s.value("csvPath", "").toString());
 	m_savePdf->setChecked(s.value("savePdf", false).toBool());
@@ -898,8 +994,23 @@ void TreeExportDialog::saveSettings() const
 	s.setValue("csvPath", m_csvPath->text());
 	s.setValue("savePdf", m_savePdf->isChecked());
 	s.setValue("pdfPath", m_pdfPath->text());
+	s.setValue("groundCloud", m_groundCloud->currentText());
+	s.setValue("groundField", m_groundField->text());
+	s.setValue("groundClass", m_groundClass->value());
+	s.setValue("groundAlign", m_groundAlign->isChecked());
+	s.setValue("lasClass", m_lasClass->isChecked());
 	s.endGroup();
 }
+
+bool TreeExportDialog::lasClassification() const { return m_lasClass->isChecked(); }
+ccPointCloud* TreeExportDialog::groundCloud() const
+{
+	int k = m_groundCloud->currentIndex() - 1;
+	return (k >= 0 && k < int(m_groundCandidates.size())) ? m_groundCandidates[k] : nullptr;
+}
+QString TreeExportDialog::groundField() const { return m_groundField->text().trimmed(); }
+int TreeExportDialog::groundClass() const { return m_groundClass->value(); }
+bool TreeExportDialog::alignGroundHeight() const { return m_groundAlign->isChecked(); }
 
 // =====================================================================================
 // batch dialog

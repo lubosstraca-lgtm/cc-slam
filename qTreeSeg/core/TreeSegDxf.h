@@ -35,7 +35,9 @@ struct DxfOptions
 	bool spotHeights = true;      // layers TEREN_BODY / TEREN_KOTY
 	double spotSpacing = 5.0;     // [m]
 	// understory
-	bool understory = true;       // closed outlines, layer PODRAST
+	bool understory = true;       // layer PODRAST
+	int understoryMode = 1;       // 0 detailed outlines, 1 convex hulls of shrub areas (draped on the terrain)
+	bool understoryLabels = true; // max. height of every shrub area, layer PODRAST_POPIS
 	double understoryMinArea = 2.0; // [m2]
 	double textHeight = 0.3;      // [m]
 	bool circlesAsPolylines = true; // CloudCompare does not import DXF circles: write them as closed polylines

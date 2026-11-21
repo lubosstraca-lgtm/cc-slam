@@ -585,7 +585,22 @@ bool writeDXF(const std::string& path, const Analysis& a, const DxfOptions& o, c
 
 	// ---------------- understory
 	const Raster& U = a.understory;
-	if (o.understory && U.valid() && D.valid())
+	if (o.understory && o.understoryMode == 1)
+	{
+		// shrub / dense understory areas: convex hulls on the terrain
+		for (const ShrubArea& sa : a.shrubs)
+		{
+			if (sa.area < o.understoryMinArea || sa.hull.size() < 3)
+				continue;
+			std::vector<P3> p3;
+			for (auto& q : sa.hull)
+				p3.push_back({q[0], q[1], q[2]});
+			E.poly3("PODRAST", p3, true);
+			if (o.understoryLabels)
+				E.text("PODRAST_POPIS", sa.cx, sa.cy, sa.cz, o.textHeight * 0.8, "h=" + fmt(sa.maxHeight, 1) + " m, " + fmt(sa.area, 0) + " m2");
+		}
+	}
+	else if (o.understory && U.valid() && D.valid())
 	{
 		const int nx = U.nx + 2, ny = U.ny + 2;
 		std::vector<uint8_t> m(size_t(nx) * ny, 0);
@@ -694,7 +709,7 @@ bool writeDXF(const std::string& path, const Analysis& a, const DxfOptions& o, c
 	const LayerDef layers[] = {{"0", 7},          {"KORUNY", 3},     {"KORUNY_REZY", 82}, {"KMENE", 1},
 	                           {"KMENE_DBH", 1},  {"KMENE_OS", 14},  {"KMENE_REZY", 15},  {"KOSTRA", 34},
 	                           {"POPIS", 7},      {"STROMY", 2},     {"VRSTEVNICE", 9},   {"VRSTEVNICE_HLAVNE", 32},
-	                           {"TEREN_BODY", 7}, {"TEREN_KOTY", 8}, {"PODRAST", 96}, {"QC_KONTROLA", 1}, {"OCHRANNE_PASMO", 30}};
+	                           {"TEREN_BODY", 7}, {"TEREN_KOTY", 8}, {"PODRAST", 96}, {"PODRAST_POPIS", 96}, {"QC_KONTROLA", 1}, {"OCHRANNE_PASMO", 30}};
 	G(0, "SECTION");
 	G(2, "TABLES");
 	G(0, "TABLE");

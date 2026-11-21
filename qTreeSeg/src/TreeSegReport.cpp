@@ -345,6 +345,19 @@ bool writePdfReport(const QString& path, const treeseg::Analysis& a, const trees
 
 	row("Ihličnany / listnáče / neurčené", QString("%1 / %2 / %3   (odhad podľa tvaru koruny)").arg(nCon).arg(nBro).arg(trees.size() - nCon - nBro));
 	row("Objem kmeňov (odhad)", nV ? QString("%1 m³  (%2 m³/ha, z %3 stromov s DBH)").arg(num(V, 2), ha > 0 ? num(V / ha, 1) : QString("–")).arg(nV) : QString("–"));
+	{
+		double sa = 0, sc = 0, sh = 0;
+		for (const auto& sh_ : a.shrubs)
+		{
+			sa += sh_.area;
+			sc += sh_.coverArea;
+			sh = std::max(sh, sh_.maxHeight);
+		}
+		row("Kroviny / podrast", a.shrubs.empty() ? QString("–")
+		                                          : QString("%1 pl., obal %2 m², pokryté %3 m²%4, do %5 m")
+		                                                .arg(a.shrubs.size())
+		                                                .arg(num(sa, 0), num(sc, 0), area > 0 ? QString(" (%1 %)").arg(num(100.0 * sc / area, 1)) : QString(), num(sh, 1)));
+	}
 
 	section("Výška stromov [m]");
 	row("Priemer / medián", sh.n ? QString("%1 / %2").arg(num(sh.mean, 1), num(sh.median, 1)) : QString("–"));

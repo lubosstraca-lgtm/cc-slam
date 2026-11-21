@@ -724,6 +724,119 @@ Circle stemCircle(const Stem& st, const std::vector<Vec3>& S, const std::vector<
 
 // =====================================================================================
 
+// terrain from external classified ground (same grid as the SLAM DTM); vox: voxels of the cloud
+// (or of its ground points) used to estimate the vertical offset
+static void applyExternalGround(DTM& dtm, const VoxelGrid& vox, const ExternalGround* ground, const double* gmin, std::ostringstream& log)
+{
+	if (!ground || !ground->xyz || ground->n == 0)
+		return;
+	const size_t nv = vox.centroid.size();
+
+	// terrain from external classified ground (same grid as the SLAM DTM)
+	DTM ext = dtm;
+	const size_t cells = size_t(ext.nx) * ext.ny;
+	std::vector<double> sum(cells, 0.0);
+	std::vector<uint32_t> cnt(cells, 0);
+	for (size_t i = 0; i < ground->n; ++i)
+	{
+		double x = ground->xyz[3 * i] - gmin[0], y = ground->xyz[3 * i + 1] - gmin[1], z = ground->xyz[3 * i + 2] - gmin[2];
+		int ci = int(std::floor((x - ext.x0) / ext.cell)), cj = int(std::floor((y - ext.y0) / ext.cell));
+		if (ci < 0 || cj < 0 || ci >= ext.nx || cj >= ext.ny)
+			continue;
+		sum[size_t(cj) * ext.nx + ci] += z;
+		cnt[size_t(cj) * ext.nx + ci]++;
+	}
+	size_t used = 0;
+	const float NaN = std::numeric_limits<float>::quiet_NaN();
+	std::vector<float> g(cells, NaN);
+	for (size_t k = 0; k < cells; ++k)
+		if (cnt[k])
+		{
+			g[k] = float(sum[k] / cnt[k]);
+			++used;
+		}
+	if (used < 10)
+	{
+		log << "External ground: only " << used << " cells covered - terrain computed from the SLAM cloud instead\n";
+	}
+	else
+	{
+		// vertical offset SLAM - external, from cells where both see the ground
+		// SLAM ground surface per cell: mean of voxels in the lowest 0.3 m above its own DTM
+		std::vector<double> ssum(cells, 0.0);
+		std::vector<uint32_t> scnt(cells, 0);
+		for (size_t v = 0; v < nv; ++v)
+		{
+			const Vec3& c = vox.centroid[v];
+			int ci = int(std::floor((c[0] - ext.x0) / ext.cell)), cj = int(std::floor((c[1] - ext.y0) / ext.cell));
+			if (ci < 0 || cj < 0 || ci >= ext.nx || cj >= ext.ny)
+				continue;
+			size_t k = size_t(cj) * ext.nx + ci;
+			float h = c[2] - dtm.height(c[0], c[1]);
+			if (h > -0.3f && h < 0.3f)
+			{
+				ssum[k] += c[2];
+				scnt[k]++;
+			}
+		}
+		// d: ground surface difference (reported), dl: difference to the lowest-point DTM
+		// (applied, so that heights above ground mean the same as with the SLAM terrain)
+		std::vector<float> d, dl;
+		for (size_t k = 0; k < cells; ++k)
+			if (cnt[k] && scnt[k] >= 3 && dtm.mask[k] == 2)
+			{
+				d.push_back(float(ssum[k] / scnt[k] - g[k]));
+				dl.push_back(dtm.z[k] - g[k]);
+			}
+		double offset = 0;
+		if (d.size() >= 10)
+		{
+			std::nth_element(d.begin(), d.begin() + d.size() / 2, d.end());
+			std::nth_element(dl.begin(), dl.begin() + dl.size() / 2, dl.end());
+			double surf = d[d.size() / 2];
+			offset = dl[dl.size() / 2];
+			log << "Height offset SLAM - external ground: " << std::setprecision(3) << surf << std::setprecision(2) << " m (" << d.size()
+			    << " cells)" << (ground->alignHeight ? ", corrected" : ", NOT corrected") << "\n";
+			if (std::abs(surf) > 0.3)
+				log << "WARNING: large height offset - check the height systems of both clouds\n";
+		}
+		else
+			log << "Height offset SLAM - external ground: not enough common cells to estimate\n";
+		if (!ground->alignHeight)
+			offset = 0;
+		std::vector<uint8_t> mask(cells, 0);
+		for (size_t k = 0; k < cells; ++k)
+			mask[k] = cnt[k] ? 2 : (dtm.mask[k] ? 1 : 0);
+		fillNearest(g, ext.nx, ext.ny);
+		// light smoothing of the filled surface
+		std::vector<float> t(g);
+		for (int j = 0; j < ext.ny; ++j)
+			for (int i = 0; i < ext.nx; ++i)
+			{
+				double a = 0;
+				int c = 0;
+				for (int dj = -1; dj <= 1; ++dj)
+					for (int di = -1; di <= 1; ++di)
+					{
+						int ii = i + di, jj = j + dj;
+						if (ii >= 0 && jj >= 0 && ii < ext.nx && jj < ext.ny)
+						{
+							a += g[size_t(jj) * ext.nx + ii];
+							++c;
+						}
+					}
+				size_t k = size_t(j) * ext.nx + i;
+				t[k] = cnt[k] >= 3 ? g[k] : float(a / c); // keep well-measured cells
+			}
+		for (auto& z : t)
+			z = float(z + offset);
+		ext.z = std::move(t);
+		ext.mask = std::move(mask);
+		dtm = std::move(ext);
+		log << "Terrain from external ground: " << ground->n << " points, " << used << " cells of " << cells << "\n";
+	}
+}
+
 static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progressFn, const ExternalGround* ground)
 {
 	const size_t n = in.n;
@@ -754,112 +867,7 @@ static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progre
 		// ---- 2. DTM + HAG
 		progress(8, "Terrain model");
 		DTM dtm = computeDTM(vox, p);
-		if (ground && ground->xyz && ground->n > 0)
-		{
-			// terrain from external classified ground (same grid as the SLAM DTM)
-			DTM ext = dtm;
-			const size_t cells = size_t(ext.nx) * ext.ny;
-			std::vector<double> sum(cells, 0.0);
-			std::vector<uint32_t> cnt(cells, 0);
-			for (size_t i = 0; i < ground->n; ++i)
-			{
-				double x = ground->xyz[3 * i] - gmin[0], y = ground->xyz[3 * i + 1] - gmin[1], z = ground->xyz[3 * i + 2] - gmin[2];
-				int ci = int(std::floor((x - ext.x0) / ext.cell)), cj = int(std::floor((y - ext.y0) / ext.cell));
-				if (ci < 0 || cj < 0 || ci >= ext.nx || cj >= ext.ny)
-					continue;
-				sum[size_t(cj) * ext.nx + ci] += z;
-				cnt[size_t(cj) * ext.nx + ci]++;
-			}
-			size_t used = 0;
-			const float NaN = std::numeric_limits<float>::quiet_NaN();
-			std::vector<float> g(cells, NaN);
-			for (size_t k = 0; k < cells; ++k)
-				if (cnt[k])
-				{
-					g[k] = float(sum[k] / cnt[k]);
-					++used;
-				}
-			if (used < 10)
-			{
-				log << "External ground: only " << used << " cells covered - terrain computed from the SLAM cloud instead\n";
-			}
-			else
-			{
-				// vertical offset SLAM - external, from cells where both see the ground
-				// SLAM ground surface per cell: mean of voxels in the lowest 0.3 m above its own DTM
-				std::vector<double> ssum(cells, 0.0);
-				std::vector<uint32_t> scnt(cells, 0);
-				for (size_t v = 0; v < nv; ++v)
-				{
-					const Vec3& c = vox.centroid[v];
-					int ci = int(std::floor((c[0] - ext.x0) / ext.cell)), cj = int(std::floor((c[1] - ext.y0) / ext.cell));
-					if (ci < 0 || cj < 0 || ci >= ext.nx || cj >= ext.ny)
-						continue;
-					size_t k = size_t(cj) * ext.nx + ci;
-					float h = c[2] - dtm.height(c[0], c[1]);
-					if (h > -0.3f && h < 0.3f)
-					{
-						ssum[k] += c[2];
-						scnt[k]++;
-					}
-				}
-				// d: ground surface difference (reported), dl: difference to the lowest-point DTM
-				// (applied, so that heights above ground mean the same as with the SLAM terrain)
-				std::vector<float> d, dl;
-				for (size_t k = 0; k < cells; ++k)
-					if (cnt[k] && scnt[k] >= 3 && dtm.mask[k] == 2)
-					{
-						d.push_back(float(ssum[k] / scnt[k] - g[k]));
-						dl.push_back(dtm.z[k] - g[k]);
-					}
-				double offset = 0;
-				if (d.size() >= 10)
-				{
-					std::nth_element(d.begin(), d.begin() + d.size() / 2, d.end());
-					std::nth_element(dl.begin(), dl.begin() + dl.size() / 2, dl.end());
-					double surf = d[d.size() / 2];
-					offset = dl[dl.size() / 2];
-					log << "Height offset SLAM - external ground: " << std::setprecision(3) << surf << std::setprecision(2) << " m (" << d.size()
-					    << " cells)" << (ground->alignHeight ? ", corrected" : ", NOT corrected") << "\n";
-					if (std::abs(surf) > 0.3)
-						log << "WARNING: large height offset - check the height systems of both clouds\n";
-				}
-				else
-					log << "Height offset SLAM - external ground: not enough common cells to estimate\n";
-				if (!ground->alignHeight)
-					offset = 0;
-				std::vector<uint8_t> mask(cells, 0);
-				for (size_t k = 0; k < cells; ++k)
-					mask[k] = cnt[k] ? 2 : (dtm.mask[k] ? 1 : 0);
-				fillNearest(g, ext.nx, ext.ny);
-				// light smoothing of the filled surface
-				std::vector<float> t(g);
-				for (int j = 0; j < ext.ny; ++j)
-					for (int i = 0; i < ext.nx; ++i)
-					{
-						double a = 0;
-						int c = 0;
-						for (int dj = -1; dj <= 1; ++dj)
-							for (int di = -1; di <= 1; ++di)
-							{
-								int ii = i + di, jj = j + dj;
-								if (ii >= 0 && jj >= 0 && ii < ext.nx && jj < ext.ny)
-								{
-									a += g[size_t(jj) * ext.nx + ii];
-									++c;
-								}
-							}
-						size_t k = size_t(j) * ext.nx + i;
-						t[k] = cnt[k] >= 3 ? g[k] : float(a / c); // keep well-measured cells
-					}
-				for (auto& z : t)
-					z = float(z + offset);
-				ext.z = std::move(t);
-				ext.mask = std::move(mask);
-				dtm = std::move(ext);
-				log << "Terrain from external ground: " << ground->n << " points, " << used << " cells of " << cells << "\n";
-			}
-		}
+		applyExternalGround(dtm, vox, ground, gmin, log);
 		std::vector<float> vh(nv);
 		parallelFor(nv, nThreads, [&](size_t b, size_t e) {
 			for (size_t i = b; i < e; ++i)
@@ -1767,7 +1775,8 @@ Circle sectionAt(const TreePts& T, double h, double band, double cx, double cy, 
 
 } // namespace
 
-static Analysis analyzeImpl(const PointsIn& in, const int32_t* treeId, const uint8_t* cls, const AnalysisParams& ap, ProgressFn progressFn)
+static Analysis analyzeImpl(const PointsIn& in, const int32_t* treeId, const uint8_t* cls, const AnalysisParams& ap, ProgressFn progressFn,
+                            const ExternalGround* ground)
 {
 	const size_t n = in.n;
 	Analysis out;
@@ -1807,6 +1816,7 @@ static Analysis analyzeImpl(const PointsIn& in, const int32_t* treeId, const uin
 			ext[3] = std::max(ext[3], pts[i][1]);
 		}
 		DTM dtm = computeDTM(vg, dp, ext);
+		applyExternalGround(dtm, vg, ground, gmin, log);
 		{
 			// extend footprint to all points
 			std::vector<uint8_t> fp(dtm.mask.size(), 0);
@@ -1877,16 +1887,221 @@ static Analysis analyzeImpl(const PointsIn& in, const int32_t* treeId, const uin
 			U.nx = int(dtm.nx * dtm.cell / U.cell) + 1;
 			U.ny = int(dtm.ny * dtm.cell / U.cell) + 1;
 			U.z.assign(size_t(U.nx) * U.ny, 0.f);
+			std::vector<float> hmax(U.z.size(), 0.f);
+			const float hMin = float(std::max(0.05, ap.shrubMinHeight));
 			for (size_t i = 0; i < n; ++i)
-				if (cls[i] == CLS_UNDERSTORY && treeId[i] <= 0 && hag[i] > 0.3f)
+				if (cls[i] == CLS_UNDERSTORY && treeId[i] <= 0 && hag[i] > hMin)
 				{
 					int x = int((pts[i][0] - dtm.x0) / U.cell), y = int((pts[i][1] - dtm.y0) / U.cell);
 					if (x >= 0 && y >= 0 && x < U.nx && y < U.ny)
+					{
 						U.z[size_t(y) * U.nx + x] += 1.f;
+						hmax[size_t(y) * U.nx + x] = std::max(hmax[size_t(y) * U.nx + x], hag[i]);
+					}
 				}
 			U.mask.assign(U.z.size(), 0);
 			for (size_t i = 0; i < U.z.size(); ++i)
 				U.mask[i] = U.z[i] >= 15.f ? 1 : 0; // ~15 points (2 cm sampling) per 0.25 m2
+
+			// --- shrub / dense understory areas: patches closer than the merge distance form one area,
+			// outlined by the convex hull draped on the terrain
+			progress(8, "Analysis: shrubs");
+			const int W = U.nx, H = U.ny;
+			const int rad = std::max(0, int(std::lround(0.5 * ap.shrubMergeDist / U.cell)));
+			std::vector<uint8_t> dil(U.mask);
+			if (rad > 0)
+			{
+				std::vector<uint8_t> tmp(dil.size(), 0);
+				for (int y = 0; y < H; ++y)
+					for (int x = 0; x < W; ++x)
+					{
+						uint8_t v = 0;
+						for (int d = -rad; d <= rad && !v; ++d)
+							if (x + d >= 0 && x + d < W)
+								v = U.mask[size_t(y) * W + x + d];
+						tmp[size_t(y) * W + x] = v;
+					}
+				for (int y = 0; y < H; ++y)
+					for (int x = 0; x < W; ++x)
+					{
+						uint8_t v = 0;
+						for (int d = -rad; d <= rad && !v; ++d)
+							if (y + d >= 0 && y + d < H)
+								v = tmp[size_t(y + d) * W + x];
+						dil[size_t(y) * W + x] = v;
+					}
+			}
+			struct Patch
+			{
+				std::vector<std::array<double, 2>> corners;
+				size_t covered;
+				double hm;
+			};
+			std::vector<Patch> patches;
+			std::vector<int> comp(dil.size(), -1);
+			for (size_t s0 = 0; s0 < dil.size(); ++s0)
+			{
+				if (!dil[s0] || comp[s0] >= 0)
+					continue;
+				std::vector<size_t> q{s0};
+				comp[s0] = int(s0);
+				std::vector<std::array<double, 2>> corners;
+				size_t covered = 0;
+				double hm = 0;
+				for (size_t h = 0; h < q.size(); ++h)
+				{
+					const size_t c = q[h];
+					const int cx = int(c % W), cy = int(c / W);
+					if (U.mask[c])
+					{
+						++covered;
+						hm = std::max(hm, double(hmax[c]));
+						const double x0c = dtm.x0 + cx * U.cell, y0c = dtm.y0 + cy * U.cell;
+						corners.push_back({x0c, y0c});
+						corners.push_back({x0c + U.cell, y0c});
+						corners.push_back({x0c + U.cell, y0c + U.cell});
+						corners.push_back({x0c, y0c + U.cell});
+					}
+					for (int dy = -1; dy <= 1; ++dy)
+						for (int dx = -1; dx <= 1; ++dx)
+						{
+							int xx = cx + dx, yy = cy + dy;
+							if (xx < 0 || yy < 0 || xx >= W || yy >= H)
+								continue;
+							size_t k = size_t(yy) * W + xx;
+							if (dil[k] && comp[k] < 0)
+							{
+								comp[k] = int(s0);
+								q.push_back(k);
+							}
+						}
+				}
+				if (corners.size() >= 3)
+					patches.push_back({std::move(corners), covered, hm});
+			}
+			// convex hull (monotone chain)
+			using V2 = std::array<double, 2>;
+			auto cross = [](const V2& o, const V2& a, const V2& b) { return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]); };
+			auto convexHull = [&](std::vector<V2> pts) {
+				std::sort(pts.begin(), pts.end());
+				pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
+				if (pts.size() < 3)
+					return pts;
+				std::vector<V2> hull(2 * pts.size());
+				size_t k = 0;
+				for (size_t i = 0; i < pts.size(); ++i)
+				{
+					while (k >= 2 && cross(hull[k - 2], hull[k - 1], pts[i]) <= 0)
+						--k;
+					hull[k++] = pts[i];
+				}
+				for (size_t i = pts.size() - 1, t = k + 1; i-- > 0;)
+				{
+					while (k >= t && cross(hull[k - 2], hull[k - 1], pts[i]) <= 0)
+						--k;
+					hull[k++] = pts[i];
+				}
+				hull.resize(k - 1);
+				return hull;
+			};
+			// convex polygons overlap (separating axis test)
+			auto overlap = [](const std::vector<V2>& A, const std::vector<V2>& B) {
+				for (int pass = 0; pass < 2; ++pass)
+				{
+					const auto& P = pass ? B : A;
+					for (size_t i = 0; i < P.size(); ++i)
+					{
+						const V2& p0 = P[i];
+						const V2& p1 = P[(i + 1) % P.size()];
+						const double nx = p1[1] - p0[1], ny = p0[0] - p1[0];
+						double a0 = 1e300, a1 = -1e300, b0 = 1e300, b1 = -1e300;
+						for (auto& q : A)
+						{
+							double d = q[0] * nx + q[1] * ny;
+							a0 = std::min(a0, d);
+							a1 = std::max(a1, d);
+						}
+						for (auto& q : B)
+						{
+							double d = q[0] * nx + q[1] * ny;
+							b0 = std::min(b0, d);
+							b1 = std::max(b1, d);
+						}
+						if (a1 < b0 || b1 < a0)
+							return false;
+					}
+				}
+				return true;
+			};
+			std::vector<std::vector<V2>> hulls;
+			for (auto& pt : patches)
+				hulls.push_back(convexHull(pt.corners));
+			// overlapping hulls form one area (no hull inside another)
+			for (bool merged = true; merged;)
+			{
+				merged = false;
+				for (size_t i = 0; i < patches.size() && !merged; ++i)
+					for (size_t j = i + 1; j < patches.size() && !merged; ++j)
+						if (overlap(hulls[i], hulls[j]))
+						{
+							patches[i].corners.insert(patches[i].corners.end(), patches[j].corners.begin(), patches[j].corners.end());
+							patches[i].covered += patches[j].covered;
+							patches[i].hm = std::max(patches[i].hm, patches[j].hm);
+							std::vector<V2> both(hulls[i]);
+							both.insert(both.end(), hulls[j].begin(), hulls[j].end());
+							hulls[i] = convexHull(std::move(both));
+							patches.erase(patches.begin() + j);
+							hulls.erase(hulls.begin() + j);
+							merged = true;
+						}
+			}
+			for (size_t pi = 0; pi < patches.size(); ++pi)
+			{
+				const std::vector<V2>& hull = hulls[pi];
+				if (hull.size() < 3)
+					continue;
+				const size_t covered = patches[pi].covered;
+				const double hm = patches[pi].hm;
+				double area = 0, ax = 0, ay = 0;
+				for (size_t i = 0; i < hull.size(); ++i)
+				{
+					const auto& a = hull[i];
+					const auto& b = hull[(i + 1) % hull.size()];
+					const double cr = a[0] * b[1] - b[0] * a[1];
+					area += cr;
+					ax += (a[0] + b[0]) * cr;
+					ay += (a[1] + b[1]) * cr;
+				}
+				area *= 0.5;
+				if (std::abs(area) < std::max(0.01, ap.shrubMinArea))
+					continue;
+				ShrubArea sa;
+				sa.area = std::abs(area);
+				sa.coverArea = covered * U.cell * U.cell;
+				sa.maxHeight = hm;
+				const double cxl = ax / (6 * area), cyl = ay / (6 * area);
+				sa.cx = cxl + gmin[0];
+				sa.cy = cyl + gmin[1];
+				sa.cz = dtm.height(float(cxl), float(cyl)) + gmin[2];
+				// densified edges (every ~1 m) so that the outline follows the terrain
+				for (size_t i = 0; i < hull.size(); ++i)
+				{
+					const auto& a = hull[i];
+					const auto& b = hull[(i + 1) % hull.size()];
+					const int steps = std::max(1, int(std::ceil(std::hypot(b[0] - a[0], b[1] - a[1]) / 1.0)));
+					for (int st = 0; st < steps; ++st)
+					{
+						const double t = double(st) / steps;
+						const double x = a[0] + t * (b[0] - a[0]), y = a[1] + t * (b[1] - a[1]);
+						sa.hull.push_back({x + gmin[0], y + gmin[1], dtm.height(float(x), float(y)) + gmin[2]});
+					}
+				}
+				out.shrubs.push_back(std::move(sa));
+			}
+			double tot = 0;
+			for (auto& sa : out.shrubs)
+				tot += sa.area;
+			log << "Shrub / understory areas: " << out.shrubs.size() << ", " << std::fixed << std::setprecision(1) << tot << std::setprecision(2) << " m2\n";
 		}
 
 		// --- group points by tree
@@ -2862,19 +3077,21 @@ Result segment(const float* xyz, size_t n, const Params& p, ProgressFn progress,
 	in.n = n;
 	return segmentImpl(in, p, progress, ground);
 }
-Analysis analyzeTrees(const double* xyz, size_t n, const int32_t* treeId, const uint8_t* cls, const AnalysisParams& p, ProgressFn progress)
+Analysis analyzeTrees(const double* xyz, size_t n, const int32_t* treeId, const uint8_t* cls, const AnalysisParams& p, ProgressFn progress,
+                      const ExternalGround* ground)
 {
 	PointsIn in;
 	in.dbl = xyz;
 	in.n = n;
-	return analyzeImpl(in, treeId, cls, p, progress);
+	return analyzeImpl(in, treeId, cls, p, progress, ground);
 }
-Analysis analyzeTrees(const float* xyz, size_t n, const int32_t* treeId, const uint8_t* cls, const AnalysisParams& p, ProgressFn progress)
+Analysis analyzeTrees(const float* xyz, size_t n, const int32_t* treeId, const uint8_t* cls, const AnalysisParams& p, ProgressFn progress,
+                      const ExternalGround* ground)
 {
 	PointsIn in;
 	in.flt = xyz;
 	in.n = n;
-	return analyzeImpl(in, treeId, cls, p, progress);
+	return analyzeImpl(in, treeId, cls, p, progress, ground);
 }
 std::vector<float> heightAboveGround(const double* xyz, size_t n, const uint8_t* cls, const AnalysisParams& p)
 {

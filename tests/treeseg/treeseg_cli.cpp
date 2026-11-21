@@ -116,7 +116,12 @@ int main(int argc, char** argv)
 	{
 		t0 = std::chrono::steady_clock::now();
 		treeseg::AnalysisParams ap;
-		auto an = treeseg::analyzeTrees(xyz.data(), n, r.treeId.data(), r.cls.data(), ap);
+		if (getenv("SHRUB_MINH"))
+			ap.shrubMinHeight = atof(getenv("SHRUB_MINH"));
+		if (getenv("SHRUB_MERGE"))
+			ap.shrubMergeDist = atof(getenv("SHRUB_MERGE"));
+		eg.xyz = groundXyz.data();
+		auto an = treeseg::analyzeTrees(xyz.data(), n, r.treeId.data(), r.cls.data(), ap, nullptr, eg.n ? &eg : nullptr);
 		std::cerr << an.log << "Analysis time: " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " s\n";
 		std::vector<treeseg::TreeInfo> ti;
 		for (auto& g : an.trees)

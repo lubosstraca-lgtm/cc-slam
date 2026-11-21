@@ -66,6 +66,11 @@ private:
 	QCheckBox* m_spots;
 	QDoubleSpinBox* m_spotStep;
 	QCheckBox* m_understory;
+	QComboBox* m_underMode;
+	QCheckBox* m_underLabels;
+	QDoubleSpinBox* m_shrubMinH;
+	QDoubleSpinBox* m_shrubMerge;
+	QDoubleSpinBox* m_shrubMinArea;
 	QDoubleSpinBox* m_textH;
 	QCheckBox* m_circlesAsPoly;
 	QWidget* m_body;
@@ -95,6 +100,8 @@ public:
 	int firstNumber() const;
 	size_t tilePoints() const; // 0 = no tiling
 	double tileOverlap() const;
+	bool lasClassification() const;
+	QString classifiedCloudPath() const; // empty = do not save
 	DxfOptionsWidget* dxf() const { return m_dxf; }
 
 	void loadSettings(const QString& group = "qTreeSeg2");
@@ -133,6 +140,9 @@ private:
 	QSpinBox* m_firstNumber;
 	QDoubleSpinBox* m_tileMillions;
 	QDoubleSpinBox* m_tileOverlap;
+	QCheckBox* m_lasClass;
+	QCheckBox* m_saveCloud;
+	QLineEdit* m_cloudPath;
 	DxfOptionsWidget* m_dxf;
 
 	std::vector<ccPointCloud*> m_groundCandidates;
@@ -151,14 +161,26 @@ class TreeExportDialog : public QDialog
 	Q_OBJECT
 
 public:
-	explicit TreeExportDialog(QWidget* parent = nullptr);
+	explicit TreeExportDialog(QWidget* parent = nullptr, const std::vector<ccPointCloud*>& groundCandidates = {});
 	DxfOptionsWidget* dxf() const { return m_dxf; }
 	QString csvPath() const;
 	QString pdfPath() const;
+	bool lasClassification() const;
+	//! terrain for the drawing from a classified cloud (nullptr = ground points of the cloud itself)
+	ccPointCloud* groundCloud() const;
+	QString groundField() const;
+	int groundClass() const;
+	bool alignGroundHeight() const;
 	void saveSettings() const;
 
 private:
 	DxfOptionsWidget* m_dxf;
+	std::vector<ccPointCloud*> m_groundCandidates;
+	QComboBox* m_groundCloud;
+	QLineEdit* m_groundField;
+	QSpinBox* m_groundClass;
+	QCheckBox* m_groundAlign;
+	QCheckBox* m_lasClass;
 	QCheckBox* m_saveCsv;
 	QLineEdit* m_csvPath;
 	QCheckBox* m_savePdf;

@@ -33,12 +33,24 @@ Plugin pridá tieto scalar fieldy:
 - **zo SLAM mračna** (robustný filter najnižších bodov),
 - **z klasifikovaného mračna**, napríklad z leteckého lidaru, kde je terén už vyfiltrovaný. Mračno treba načítať do CloudCompare (môže mať iný global shift), vybrať ho v dialógu a zadať scalar field s klasifikáciou (predvolene `Classification`) a triedu terénu (predvolene 2). Z bodov terénu v okolí SLAM mračna sa vytvorí DTM a body SLAM mračna blízko neho dostanú triedu terén. Systematický výškový rozdiel medzi oboma mračnami sa odhadne z miest, kde obe vidia terén. Hodnota sa vypíše do konzoly a voliteľne sa odstráni; posun nad 0,3 m vypíše varovanie.
 
+**LAS klasifikácia:** voliteľne (predvolene zapnuté) sa výsledok zapíše aj do štandardného poľa `Classification`, ktoré CloudCompare pri uložení do LAS/LAZ zapíše ako triedu bodu:
+
+| Trieda | Význam |
+|---|---|
+| 1 | nezaradené |
+| 2 | terén |
+| 3 | nízka vegetácia: podrast nižší ako 0,5 m |
+| 4 | stredná vegetácia: podrast (kroviny, zmladenie) |
+| 5 | vysoká vegetácia: stromy (kmene, koruny, konáre) |
+
+Triedy 6 a vyššie, ktoré mračno už má (napr. budovy), ostanú zachované. Klasifikované mračno sa dá rovno uložiť voľbou **Uložiť klasifikované mračno** (LAZ, LAS alebo BIN). Polia `TreeID`, `TreeClass` a `HeightAboveGround` sa do LAS uložia ako extra atribúty.
+
 Po segmentácii vždy prebehne **kontrola kvality** a pridá sa scalar field `TreeQC` s kódmi problémov stromu (pozri nižšie).
 
 Voliteľne vie exportovať každý strom ako samostatné mračno, terén a podrast ako samostatné mračná, CSV tabuľku stromov, DXF výkres a PDF report.
 
 ### 2. Export DXF / CSV z TreeID
-Vytvorí výkres, tabuľku a PDF report z už segmentovaného mračna bez nového výpočtu, napríklad po ručných úpravách. Použije `TreeID` a ak existuje, aj `TreeClass`.
+Vytvorí výkres, tabuľku a PDF report z už segmentovaného mračna bez nového výpočtu, napríklad po ručných úpravách. Použije `TreeID` a ak existuje, aj `TreeClass`. Terén pre výkres môže byť z bodov terénu samotného mračna alebo z klasifikovaného mračna (letecký lidar). Voliteľne aktualizuje LAS klasifikáciu podľa upravených `TreeID` / `TreeClass`.
 
 ### 3. Dávkové spracovanie
 Spracuje viac súborov za sebou (LAS, LAZ, PLY, BIN, E57, TXT…) bez ručného otvárania v CloudCompare. Vyber súbory, výstupný priečinok a výstupy: segmentované mračno (BIN alebo LAZ s poliami `TreeID`, `TreeClass`, `TreeQC`), CSV, DXF a PDF. Výstupy majú názov podľa vstupného súboru. Použijú sa posledné nastavenia segmentácie a DXF; tlačidlom **Nastavenia segmentácie…** sa dajú zmeniť (aj výberom predvoľby). Chyba v jednom súbore spracovanie nezastaví, súhrn sa vypíše do konzoly.
@@ -70,6 +82,9 @@ Interaktívny nástroj priamo v 3D okne (panel vpravo hore). Úpravy sa zapisuj�
 
 `TreeQC` je bitová maska (1 BK, 2 SK, 4 VV, 8 DV, 16 OK, 32 FR, 64 NK). Kódy sú aj v CSV (stĺpec `QC`), v DXF (vrstva `QC_KONTROLA`) a v PDF.
 
+### Kroviny a husto zarastené plochy
+Podrast je vegetácia nižšia ako *Výška podrastu*, ktorá nepatrí žiadnemu stromu (kroviny, zmladenie, husté zárasty). Z bodov podrastu vyšších ako *Min. výška* (predvolene 0,3 m, tráva sa ignoruje) sa vytvorí mapa plôch v mriežke 0,5 m. Plochy bližšie ako *Spojiť do* (predvolene 1 m) sa spoja a menšie ako *Min. plocha* sa vynechajú. Každá plocha sa zakreslí ako **konvexný obal** a jeho lomy sú každý meter položené na terén. Ak je zvolený terén z leteckého lidaru, priemet ide na tento terén. Obaly, ktoré sa prekrývajú, sa spoja do jednej plochy. V PDF reporte je súhrn plôch krovín.
+
 ### Ďalšie atribúty stromu
 - **Typ**: odhad ihličnatý (IHL) / listnatý (LIST) z tvaru koruny. Ihličnany majú najširšie miesto nízko a kužeľovitý profil, listnáče širokú korunu vo vyššej časti. Je to len odhad z geometrie.
 - **Nasadenie koruny**: výška nad terénom, kde začínajú súvislé konáre. Hodnota nikdy nie je nižšia ako *Understory height*, lebo nižšie body sú podrast.
@@ -98,7 +113,8 @@ Každú položku je možné vypnúť.
 | `STROMY` | blok `STROM` s atribútmi `CISLO, VYSKA, DBH_CM, KORUNA_PRIEMER, KORUNA_PLOCHA, KMEN_NAJDENY, TYP, NASADENIE_KORUNY, OBJEM_M3` (CloudCompare bloky nenačíta) |
 | `VRSTEVNICE`, `VRSTEVNICE_HLAVNE` | vrstevnice z DTM |
 | `TEREN_BODY`, `TEREN_KOTY` | body terénu s kótami v pravidelnej sieti (len tam, kde bol terén nasnímaný) |
-| `PODRAST` | obrysy plôch podrastu |
+| `PODRAST` | kroviny a husto zarastené plochy: konvexný obal každej plochy (alebo detailný obrys) s priemetom na terén |
+| `PODRAST_POPIS` | max. výška a plocha každej plochy krovín |
 | `QC_KONTROLA` | červený kruh a kód problému pri stromoch na kontrolu |
 | `OCHRANNE_PASMO` | ochranné pásmo stromu (koruna + 1,5 m) |
 
