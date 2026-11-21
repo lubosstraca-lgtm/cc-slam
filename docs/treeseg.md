@@ -25,6 +25,10 @@ Plugin pridá tieto scalar fieldy:
 | `TreeClass` | 1 terén, 2 podrast, 3 kmeň, 4 koruna/konáre, 0 nezaradené |
 | `HeightAboveGround` | výška nad DTM (voliteľné) |
 
+**Terén** sa dá vytvoriť dvoma spôsobmi:
+- **zo SLAM mračna** (robustný filter najnižších bodov),
+- **z klasifikovaného mračna**, napríklad z leteckého lidaru, kde je terén už vyfiltrovaný. Mračno treba načítať do CloudCompare (môže mať iný global shift), vybrať ho v dialógu a zadať scalar field s klasifikáciou (predvolene `Classification`) a triedu terénu (predvolene 2). Z bodov terénu v okolí SLAM mračna sa vytvorí DTM a body SLAM mračna blízko neho dostanú triedu terén. Systematický výškový rozdiel medzi oboma mračnami sa odhadne z miest, kde obe vidia terén. Hodnota sa vypíše do konzoly a voliteľne sa odstráni; posun nad 0,3 m vypíše varovanie.
+
 Po segmentácii vždy prebehne **kontrola kvality** a pridá sa scalar field `TreeQC` s kódmi problémov stromu (pozri nižšie).
 
 Voliteľne vie exportovať každý strom ako samostatné mračno, terén a podrast ako samostatné mračná, CSV tabuľku stromov, DXF výkres a PDF report.

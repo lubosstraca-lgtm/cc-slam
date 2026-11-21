@@ -20,6 +20,12 @@
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QVBoxLayout>
+#include <QScrollArea>
+#include <QScreen>
+#include <QGuiApplication>
+#include <QFrame>
+
+#include <ccPointCloud.h>
 
 namespace
 {
@@ -361,8 +367,9 @@ void DxfOptionsWidget::saveSettings() const
 // =====================================================================================
 // segmentation dialog
 
-TreeSegDialog::TreeSegDialog(QWidget* parent)
+TreeSegDialog::TreeSegDialog(QWidget* parent, const std::vector<ccPointCloud*>& groundCandidates)
     : QDialog(parent)
+    , m_groundCandidates(groundCandidates)
 {
 	setWindowTitle("TreeSeg – segmentácia stromov");
 
@@ -398,6 +405,62 @@ TreeSegDialog::TreeSegDialog(QWidget* parent)
 	fGen->addRow("Tolerancia terénu", m_groundTol);
 	fGen->addRow("Číslovať od", m_firstNumber);
 
+	// --- terrain source
+	auto* gTer = new QGroupBox("Terén");
+	auto* vTer = new QVBoxLayout(gTer);
+	m_terrainSlam = new QRadioButton("Vypočítať zo SLAM mračna");
+	m_terrainExt = new QRadioButton("Z klasifikovaného mračna (napr. letecký lidar)");
+	m_terrainExt->setToolTip("Terén sa vytvorí z bodov danej triedy iného mračna načítaného v CloudCompare (napr. LAZ z leteckého laserového skenovania s triedou 2 = terén).\n"
+	                         "Body SLAM mračna blízko tohto terénu dostanú triedu terén.");
+	m_groundCloud = new QComboBox;
+	for (ccPointCloud* c : m_groundCandidates)
+		m_groundCloud->addItem(c->getName());
+	m_groundField = new QComboBox;
+	m_groundField->setEditable(true);
+	m_groundClass = ispin(0, 255, "Kód triedy terénu (ASPRS: 2)");
+	m_groundAlign = new QCheckBox("Vyrovnať výškový posun automaticky");
+	m_groundAlign->setToolTip("Odhadne systematický výškový rozdiel medzi SLAM mračnom a lidarom (vypíše sa do konzoly) a odstráni ho.");
+	auto* extW = new QWidget;
+	auto* fExt = new QFormLayout(extW);
+	fExt->setContentsMargins(20, 0, 0, 0);
+	fExt->addRow("Mračno", m_groundCloud);
+	fExt->addRow("Scalar field", m_groundField);
+	fExt->addRow("Trieda terénu", m_groundClass);
+	fExt->addRow(m_groundAlign);
+	vTer->addWidget(m_terrainSlam);
+	vTer->addWidget(m_terrainExt);
+	vTer->addWidget(extW);
+	auto* bgT = new QButtonGroup(this);
+	bgT->addButton(m_terrainSlam);
+	bgT->addButton(m_terrainExt);
+	auto fillFields = [this]() {
+		QString cur = m_groundField->currentText();
+		m_groundField->clear();
+		int k = m_groundCloud->currentIndex();
+		if (k >= 0 && k < int(m_groundCandidates.size()))
+		{
+			ccPointCloud* c = m_groundCandidates[k];
+			for (unsigned i = 0; i < c->getNumberOfScalarFields(); ++i)
+				m_groundField->addItem(QString::fromStdString(c->getScalarFieldName(int(i))));
+		}
+		int idx = m_groundField->findText(cur.isEmpty() ? QString("Classification") : cur);
+		if (idx < 0)
+			idx = m_groundField->findText("Classification");
+		if (idx >= 0)
+			m_groundField->setCurrentIndex(idx);
+		else
+			m_groundField->setEditText(cur.isEmpty() ? QString("Classification") : cur);
+	};
+	connect(m_groundCloud, QOverload<int>::of(&QComboBox::currentIndexChanged), this, fillFields);
+	fillFields();
+	connect(m_terrainExt, &QRadioButton::toggled, extW, &QWidget::setEnabled);
+	m_groundExtWidget = extW;
+	if (m_groundCandidates.empty())
+	{
+		m_terrainExt->setEnabled(false);
+		m_terrainExt->setToolTip("Najprv načítaj klasifikované mračno (napr. LAZ z leteckého lidaru) do CloudCompare.");
+	}
+
 	auto* gStem = new QGroupBox("Detekcia kmeňov");
 	auto* fStem = new QFormLayout(gStem);
 	fStem->addRow("Pásmo od", m_stemMinH);
@@ -432,6 +495,7 @@ TreeSegDialog::TreeSegDialog(QWidget* parent)
 	auto* cols = new QHBoxLayout;
 	auto* left = new QVBoxLayout;
 	left->addWidget(gGen);
+	left->addWidget(gTer);
 	left->addWidget(gStem);
 	left->addStretch();
 	auto* right = new QVBoxLayout;
@@ -446,9 +510,17 @@ TreeSegDialog::TreeSegDialog(QWidget* parent)
 
 	m_dxf = new DxfOptionsWidget(true);
 
+	// scrollable tabs for small screens
+	auto scroll = [](QWidget* w) {
+		auto* sa = new QScrollArea;
+		sa->setWidget(w);
+		sa->setWidgetResizable(true);
+		sa->setFrameShape(QFrame::NoFrame);
+		return sa;
+	};
 	auto* tabs = new QTabWidget;
-	tabs->addTab(segTab, "Segmentácia");
-	tabs->addTab(m_dxf, "DXF export");
+	tabs->addTab(scroll(segTab), "Segmentácia");
+	tabs->addTab(scroll(m_dxf), "DXF export");
 
 	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::RestoreDefaults);
 	buttons->button(QDialogButtonBox::RestoreDefaults)->setText("Predvolené");
@@ -468,6 +540,14 @@ TreeSegDialog::TreeSegDialog(QWidget* parent)
 
 	resetDefaults();
 	loadSettings();
+	m_groundExtWidget->setEnabled(m_terrainExt->isChecked());
+	// fit the screen
+	QSize hint = segTab->sizeHint().expandedTo(m_dxf->sizeHint()) + QSize(40, 110);
+	if (QScreen* scr = QGuiApplication::primaryScreen())
+	{
+		QRect av = scr->availableGeometry();
+		resize(std::min(hint.width() + 30, av.width() - 40), std::min(hint.height() + 30, av.height() - 60));
+	}
 }
 
 void TreeSegDialog::resetDefaults()
@@ -489,6 +569,9 @@ void TreeSegDialog::resetDefaults()
 	m_minTreeH->setValue(p.minTreeHeight);
 	m_stemless->setChecked(p.detectStemlessTrees);
 	m_firstNumber->setValue(1);
+	m_terrainSlam->setChecked(true);
+	m_groundClass->setValue(2);
+	m_groundAlign->setChecked(true);
 	m_addHag->setChecked(true);
 	m_split->setChecked(false);
 	m_splitUnder->setChecked(false);
@@ -520,6 +603,17 @@ treeseg::Params TreeSegDialog::params() const
 }
 
 bool TreeSegDialog::addHeightField() const { return m_addHag->isChecked(); }
+
+ccPointCloud* TreeSegDialog::groundCloud() const
+{
+	if (!m_terrainExt->isChecked())
+		return nullptr;
+	int k = m_groundCloud->currentIndex();
+	return (k >= 0 && k < int(m_groundCandidates.size())) ? m_groundCandidates[k] : nullptr;
+}
+QString TreeSegDialog::groundField() const { return m_groundField->currentText().trimmed(); }
+int TreeSegDialog::groundClass() const { return m_groundClass->value(); }
+bool TreeSegDialog::alignGroundHeight() const { return m_groundAlign->isChecked(); }
 bool TreeSegDialog::splitTrees() const { return m_split->isChecked(); }
 bool TreeSegDialog::exportUnderstory() const { return m_splitUnder->isChecked(); }
 QString TreeSegDialog::csvPath() const { return m_saveCsv->isChecked() ? m_csvPath->text() : QString(); }
@@ -547,6 +641,24 @@ void TreeSegDialog::loadSettings()
 	ld(m_minTreeH, "minTreeH");
 	m_stemless->setChecked(s.value("stemless", m_stemless->isChecked()).toBool());
 	m_firstNumber->setValue(s.value("firstNumber", m_firstNumber->value()).toInt());
+	if (s.value("terrainExt", false).toBool() && m_terrainExt->isEnabled())
+		m_terrainExt->setChecked(true);
+	else
+		m_terrainSlam->setChecked(true);
+	{
+		QString gc = s.value("groundCloud").toString();
+		int gi = m_groundCloud->findText(gc);
+		if (gi >= 0)
+			m_groundCloud->setCurrentIndex(gi);
+		QString gf = s.value("groundField", "Classification").toString();
+		int fi = m_groundField->findText(gf);
+		if (fi >= 0)
+			m_groundField->setCurrentIndex(fi);
+		else
+			m_groundField->setEditText(gf);
+	}
+	m_groundClass->setValue(s.value("groundClass", m_groundClass->value()).toInt());
+	m_groundAlign->setChecked(s.value("groundAlign", m_groundAlign->isChecked()).toBool());
 	m_addHag->setChecked(s.value("addHag", m_addHag->isChecked()).toBool());
 	m_split->setChecked(s.value("split", m_split->isChecked()).toBool());
 	m_splitUnder->setChecked(s.value("splitUnder", m_splitUnder->isChecked()).toBool());
@@ -577,6 +689,11 @@ void TreeSegDialog::saveSettings() const
 	s.setValue("minTreeH", m_minTreeH->value());
 	s.setValue("stemless", m_stemless->isChecked());
 	s.setValue("firstNumber", m_firstNumber->value());
+	s.setValue("terrainExt", m_terrainExt->isChecked());
+	s.setValue("groundCloud", m_groundCloud->currentText());
+	s.setValue("groundField", m_groundField->currentText());
+	s.setValue("groundClass", m_groundClass->value());
+	s.setValue("groundAlign", m_groundAlign->isChecked());
 	s.setValue("addHag", m_addHag->isChecked());
 	s.setValue("split", m_split->isChecked());
 	s.setValue("splitUnder", m_splitUnder->isChecked());

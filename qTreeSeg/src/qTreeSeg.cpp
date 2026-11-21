@@ -9,6 +9,7 @@
 // CloudCompare
 #include <ReferenceCloud.h>
 #include <ccCommandLineInterface.h>
+#include <ccBBox.h>
 #include <ccHObjectCaster.h>
 #include <ccPointCloud.h>
 #include <ccScalarField.h>
@@ -439,7 +440,20 @@ void qTreeSeg::doSegmentation()
 		return;
 	}
 	diagLog(QString("Segmentation started, %1 cloud(s) selected").arg(clouds.size()));
-	TreeSegDialog dlg(m_app->getMainWindow());
+	// other clouds in the DB: candidates for classified ground (airborne lidar)
+	std::vector<ccPointCloud*> groundCandidates;
+	if (ccHObject* root = m_app->dbRootObject())
+	{
+		ccHObject::Container all;
+		root->filterChildren(all, true, CC_TYPES::POINT_CLOUD, true);
+		for (ccHObject* o : all)
+		{
+			ccPointCloud* c = ccHObjectCaster::ToPointCloud(o);
+			if (c && std::find(clouds.begin(), clouds.end(), c) == clouds.end() && c->getNumberOfScalarFields() > 0)
+				groundCandidates.push_back(c);
+		}
+	}
+	TreeSegDialog dlg(m_app->getMainWindow(), groundCandidates);
 	if (!dlg.exec())
 		return;
 	dlg.saveSettings();
@@ -462,16 +476,51 @@ void qTreeSeg::doSegmentation()
 			m_app->dispToConsole("[TreeSeg] Nedostatok pamäte", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
 			return;
 		}
+		// external ground (classified airborne lidar) in the local coordinates of this cloud
+		std::vector<double> groundXyz;
+		treeseg::ExternalGround eg;
+		if (ccPointCloud* gc = dlg.groundCloud())
+		{
+			int sfIdx = gc->getScalarFieldIndexByName(dlg.groundField().toStdString());
+			if (sfIdx < 0)
+			{
+				m_app->dispToConsole(QString("[TreeSeg] Mračno '%1' nemá scalar field '%2'").arg(gc->getName(), dlg.groundField()),
+				                     ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+				return;
+			}
+			CCCoreLib::ScalarField* gsf = gc->getScalarField(sfIdx);
+			ccBBox bb = pc->getOwnBB();
+			const double m = 5.0;
+			for (unsigned i = 0; i < gc->size(); ++i)
+			{
+				ScalarType v = gsf->getValue(i);
+				if (!std::isfinite(v) || std::lround(v) != dlg.groundClass())
+					continue;
+				CCVector3d L = pc->toLocal3d(gc->toGlobal3d(*gc->getPoint(i)));
+				if (L.x < bb.minCorner().x - m || L.x > bb.maxCorner().x + m || L.y < bb.minCorner().y - m || L.y > bb.maxCorner().y + m)
+					continue;
+				groundXyz.push_back(L.x);
+				groundXyz.push_back(L.y);
+				groundXyz.push_back(L.z);
+			}
+			eg.xyz = groundXyz.data();
+			eg.n = groundXyz.size() / 3;
+			eg.alignHeight = dlg.alignGroundHeight();
+			m_app->dispToConsole(QString("[TreeSeg] Terén z mračna '%1': %2 bodov triedy %3 v oblasti").arg(gc->getName()).arg(eg.n).arg(dlg.groundClass()));
+			if (eg.n == 0)
+				m_app->dispToConsole("[TreeSeg] V oblasti SLAM mračna nie sú žiadne body terénu – použije sa terén zo SLAM mračna (skontroluj súradnice / triedu)",
+				                     ccMainAppInterface::WRN_CONSOLE_MESSAGE);
+		}
 		treeseg::Result result;
 		QElapsedTimer timer;
 		timer.start();
 		QString error;
 		bool ok = runWithProgress(m_app->getMainWindow(), QString("Segmentácia '%1' (%2 bodov)").arg(pc->getName()).arg(n),
-		                          [&](const treeseg::ProgressFn& pf) { result = treeseg::segment(xyz.data(), n, params, pf); }, error);
+		                          [&](const treeseg::ProgressFn& pf) { result = treeseg::segment(xyz.data(), n, params, pf, eg.n ? &eg : nullptr); }, error);
 		std::vector<double>().swap(xyz);
 		diagLog("Worker finished: " + QString::fromStdString(result.log).replace('\n', " | ") + error);
 		for (const QString& line : QString::fromStdString(result.log).split('\n', Qt::SkipEmptyParts))
-			m_app->dispToConsole("[TreeSeg] " + line);
+			m_app->dispToConsole("[TreeSeg] " + line, line.startsWith("WARNING") ? ccMainAppInterface::WRN_CONSOLE_MESSAGE : ccMainAppInterface::STD_CONSOLE_MESSAGE);
 		if (!ok || result.cancelled || result.treeId.size() != n)
 		{
 			m_app->dispToConsole("[TreeSeg] Segmentácia prerušená " + error, ccMainAppInterface::WRN_CONSOLE_MESSAGE);

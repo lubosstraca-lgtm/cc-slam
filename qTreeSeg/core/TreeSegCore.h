@@ -180,7 +180,16 @@ struct Analysis
 using ProgressFn = std::function<bool(int, const std::string&)>;
 
 // xyz: n points, interleaved x,y,z (double, any coordinate system, Z up)
-Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress = nullptr);
+// Ground points from another source (e.g. classified airborne lidar), same coordinate system as
+// xyz. The terrain model is built from them instead of the SLAM cloud.
+struct ExternalGround
+{
+	const double* xyz = nullptr; // interleaved x,y,z
+	size_t n = 0;
+	bool alignHeight = true;     // estimate and remove the vertical offset to the SLAM cloud
+};
+
+Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress = nullptr, const ExternalGround* ground = nullptr);
 
 // treeId: per point (0 = none); cls: per point PointClass or nullptr (ground then estimated)
 Analysis analyzeTrees(const double* xyz, size_t n, const int32_t* treeId, const uint8_t* cls, const AnalysisParams& p,

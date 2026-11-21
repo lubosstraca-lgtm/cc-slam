@@ -666,7 +666,7 @@ Circle stemCircle(const Stem& st, const std::vector<Vec3>& S, const std::vector<
 
 // =====================================================================================
 
-Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progressFn)
+Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progressFn, const ExternalGround* ground)
 {
 	Result res;
 	Progress progress(progressFn);
@@ -699,6 +699,112 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 		// ---- 2. DTM + HAG
 		progress(8, "Terrain model");
 		DTM dtm = computeDTM(vox, p);
+		if (ground && ground->xyz && ground->n > 0)
+		{
+			// terrain from external classified ground (same grid as the SLAM DTM)
+			DTM ext = dtm;
+			const size_t cells = size_t(ext.nx) * ext.ny;
+			std::vector<double> sum(cells, 0.0);
+			std::vector<uint32_t> cnt(cells, 0);
+			for (size_t i = 0; i < ground->n; ++i)
+			{
+				double x = ground->xyz[3 * i] - gmin[0], y = ground->xyz[3 * i + 1] - gmin[1], z = ground->xyz[3 * i + 2] - gmin[2];
+				int ci = int(std::floor((x - ext.x0) / ext.cell)), cj = int(std::floor((y - ext.y0) / ext.cell));
+				if (ci < 0 || cj < 0 || ci >= ext.nx || cj >= ext.ny)
+					continue;
+				sum[size_t(cj) * ext.nx + ci] += z;
+				cnt[size_t(cj) * ext.nx + ci]++;
+			}
+			size_t used = 0;
+			const float NaN = std::numeric_limits<float>::quiet_NaN();
+			std::vector<float> g(cells, NaN);
+			for (size_t k = 0; k < cells; ++k)
+				if (cnt[k])
+				{
+					g[k] = float(sum[k] / cnt[k]);
+					++used;
+				}
+			if (used < 10)
+			{
+				log << "External ground: only " << used << " cells covered - terrain computed from the SLAM cloud instead\n";
+			}
+			else
+			{
+				// vertical offset SLAM - external, from cells where both see the ground
+				// SLAM ground surface per cell: mean of voxels in the lowest 0.3 m above its own DTM
+				std::vector<double> ssum(cells, 0.0);
+				std::vector<uint32_t> scnt(cells, 0);
+				for (size_t v = 0; v < nv; ++v)
+				{
+					const Vec3& c = vox.centroid[v];
+					int ci = int(std::floor((c[0] - ext.x0) / ext.cell)), cj = int(std::floor((c[1] - ext.y0) / ext.cell));
+					if (ci < 0 || cj < 0 || ci >= ext.nx || cj >= ext.ny)
+						continue;
+					size_t k = size_t(cj) * ext.nx + ci;
+					float h = c[2] - dtm.height(c[0], c[1]);
+					if (h > -0.3f && h < 0.3f)
+					{
+						ssum[k] += c[2];
+						scnt[k]++;
+					}
+				}
+				// d: ground surface difference (reported), dl: difference to the lowest-point DTM
+				// (applied, so that heights above ground mean the same as with the SLAM terrain)
+				std::vector<float> d, dl;
+				for (size_t k = 0; k < cells; ++k)
+					if (cnt[k] && scnt[k] >= 3 && dtm.mask[k] == 2)
+					{
+						d.push_back(float(ssum[k] / scnt[k] - g[k]));
+						dl.push_back(dtm.z[k] - g[k]);
+					}
+				double offset = 0;
+				if (d.size() >= 10)
+				{
+					std::nth_element(d.begin(), d.begin() + d.size() / 2, d.end());
+					std::nth_element(dl.begin(), dl.begin() + dl.size() / 2, dl.end());
+					double surf = d[d.size() / 2];
+					offset = dl[dl.size() / 2];
+					log << "Height offset SLAM - external ground: " << std::setprecision(3) << surf << std::setprecision(2) << " m (" << d.size()
+					    << " cells)" << (ground->alignHeight ? ", corrected" : ", NOT corrected") << "\n";
+					if (std::abs(surf) > 0.3)
+						log << "WARNING: large height offset - check the height systems of both clouds\n";
+				}
+				else
+					log << "Height offset SLAM - external ground: not enough common cells to estimate\n";
+				if (!ground->alignHeight)
+					offset = 0;
+				std::vector<uint8_t> mask(cells, 0);
+				for (size_t k = 0; k < cells; ++k)
+					mask[k] = cnt[k] ? 2 : (dtm.mask[k] ? 1 : 0);
+				fillNearest(g, ext.nx, ext.ny);
+				// light smoothing of the filled surface
+				std::vector<float> t(g);
+				for (int j = 0; j < ext.ny; ++j)
+					for (int i = 0; i < ext.nx; ++i)
+					{
+						double a = 0;
+						int c = 0;
+						for (int dj = -1; dj <= 1; ++dj)
+							for (int di = -1; di <= 1; ++di)
+							{
+								int ii = i + di, jj = j + dj;
+								if (ii >= 0 && jj >= 0 && ii < ext.nx && jj < ext.ny)
+								{
+									a += g[size_t(jj) * ext.nx + ii];
+									++c;
+								}
+							}
+						size_t k = size_t(j) * ext.nx + i;
+						t[k] = cnt[k] >= 3 ? g[k] : float(a / c); // keep well-measured cells
+					}
+				for (auto& z : t)
+					z = float(z + offset);
+				ext.z = std::move(t);
+				ext.mask = std::move(mask);
+				dtm = std::move(ext);
+				log << "Terrain from external ground: " << ground->n << " points, " << used << " cells of " << cells << "\n";
+			}
+		}
 		std::vector<float> vh(nv);
 		parallelFor(nv, nThreads, [&](size_t b, size_t e) {
 			for (size_t i = b; i < e; ++i)

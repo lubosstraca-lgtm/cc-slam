@@ -6,6 +6,9 @@
 #include <QDialog>
 #include <QWidget>
 
+#include <vector>
+
+class ccPointCloud;
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
@@ -70,9 +73,16 @@ class TreeSegDialog : public QDialog
 	Q_OBJECT
 
 public:
-	explicit TreeSegDialog(QWidget* parent = nullptr);
+	//! groundCandidates: other clouds in the DB that may hold classified ground (e.g. airborne lidar)
+	explicit TreeSegDialog(QWidget* parent = nullptr, const std::vector<ccPointCloud*>& groundCandidates = {});
 
 	treeseg::Params params() const;
+
+	//! external ground (nullptr = terrain from the SLAM cloud)
+	ccPointCloud* groundCloud() const;
+	QString groundField() const;
+	int groundClass() const;
+	bool alignGroundHeight() const;
 	bool addHeightField() const;
 	bool splitTrees() const;
 	bool exportUnderstory() const;
@@ -111,6 +121,15 @@ private:
 	QLineEdit* m_pdfPath;
 	QSpinBox* m_firstNumber;
 	DxfOptionsWidget* m_dxf;
+
+	std::vector<ccPointCloud*> m_groundCandidates;
+	QRadioButton* m_terrainSlam;
+	QRadioButton* m_terrainExt;
+	QComboBox* m_groundCloud;
+	QComboBox* m_groundField;
+	QSpinBox* m_groundClass;
+	QCheckBox* m_groundAlign;
+	QWidget* m_groundExtWidget = nullptr;
 };
 
 //! Export DXF / CSV from an already segmented cloud (TreeID)

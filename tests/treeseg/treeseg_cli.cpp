@@ -24,6 +24,7 @@ int main(int argc, char** argv)
 	f.read(reinterpret_cast<char*>(xyz.data()), n * 3 * sizeof(double));
 	treeseg::Params p;
 	std::string dxfPath;
+	std::vector<double> groundXyz;
 	for (int i = 3; i < argc; ++i)
 	{
 		std::string a = argv[i];
@@ -34,6 +35,15 @@ int main(int argc, char** argv)
 			dxfPath = a.substr(e + 1);
 			continue;
 		}
+		if (k == "ground")
+		{
+			std::ifstream g(a.substr(e + 1), std::ios::binary);
+			uint64_t gn = 0;
+			g.read(reinterpret_cast<char*>(&gn), 8);
+			groundXyz.resize(gn * 3);
+			g.read(reinterpret_cast<char*>(groundXyz.data()), gn * 24);
+			continue;
+		}
 		double v = std::stod(a.substr(e + 1));
 #define P(name) if (k == #name) p.name = decltype(p.name)(v);
 		P(voxelSize) P(dtmCell) P(dtmWindow) P(dtmMaxStep) P(groundTolerance) P(stemSampling) P(stemMinH) P(stemMaxH) P(normalRadius)
@@ -42,10 +52,16 @@ int main(int argc, char** argv)
 #undef P
 	}
 	auto t0 = std::chrono::steady_clock::now();
-	auto r = treeseg::segment(xyz.data(), n, p, [](int pct, const std::string& m) {
-		std::cerr << "\r[" << pct << "%] " << m << "            " << std::flush;
-		return true;
-	});
+	treeseg::ExternalGround eg;
+	eg.xyz = groundXyz.data();
+	eg.n = groundXyz.size() / 3;
+	auto r = treeseg::segment(
+	    xyz.data(), n, p,
+	    [](int pct, const std::string& m) {
+		    std::cerr << "\r[" << pct << "%] " << m << "            " << std::flush;
+		    return true;
+	    },
+	    eg.n ? &eg : nullptr);
 	double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 	std::cerr << "\n" << r.log << "Time: " << s << " s\n";
 	std::string pre = argv[2];
