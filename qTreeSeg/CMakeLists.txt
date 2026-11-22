@@ -6,6 +6,12 @@ if( PLUGIN_STANDARD_QTREESEG )
 
 	AddPlugin( NAME ${PROJECT_NAME} )
 
+	# CloudCompare 2.14.beta (Qt 6) holds scalar fields in shared pointers
+	file( READ "${CMAKE_SOURCE_DIR}/libs/qCC_db/include/ccScalarField.h" TREESEG_SF_HEADER )
+	if( TREESEG_SF_HEADER MATCHES "using Shared" )
+		target_compile_definitions( ${PROJECT_NAME} PRIVATE TREESEG_CC_SHARED_SF )
+	endif()
+
 	set( TREESEG_CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/core" )
 
 	target_sources( ${PROJECT_NAME}

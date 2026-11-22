@@ -4,11 +4,17 @@ Plugin do CloudCompare na segmentáciu jednotlivých stromov v hustých lesných
 
 ## Inštalácia
 
-1. Stiahni `QTREESEG_PLUGIN.dll` z [Releases → plugin-latest](../../releases/tag/plugin-latest).
-2. Skopíruj ho do priečinka `plugins` v adresári CloudCompare (vedľa ostatných `Q*_PLUGIN.dll`).
-3. Spusti CloudCompare a v menu **Plugins** nájdeš **TreeSeg → Tree segmentation**.
+1. Stiahni `QTREESEG_PLUGIN.dll` pre svoju verziu CloudCompare:
 
-> DLL je skompilovaný presne pre **CloudCompare 2.14.alpha z 11. 5. 2025 (Windows 64-bit)**. S inou verziou sa nenačíta. Pre inú verziu treba zmeniť `CC_COMMIT` v `.github/workflows/build-windows.yml`.
+   | CloudCompare | Qt | Release |
+   |---|---|---|
+   | 2.14.alpha z 11. 5. 2025 | 5.15 | [plugin-latest](../../releases/tag/plugin-latest) |
+   | 2.14.beta z 21. 11. 2026 | 6.8 | [plugin-beta](../../releases/tag/plugin-beta) |
+
+2. Skopíruj ho do priečinka `plugins` v adresári CloudCompare (vedľa ostatných `Q*_PLUGIN.dll`).
+3. Spusti CloudCompare a v menu **Plugins** nájdeš **TreeSeg**.
+
+> Plugin sa dá použiť len v tej verzii CloudCompare, pre ktorú je skompilovaný. S inou verziou sa nenačíta, lebo sa líši Qt aj knižnice CloudCompare. Verzia CloudCompare je v `.github/workflows/build-windows.yml` (`CC_COMMIT` pre alfu, `CC_BETA_COMMIT` pre betu).
 
 ## Použitie
 
@@ -160,4 +166,4 @@ CloudCompare -SILENT -O mracno.laz [-O mracno2.laz] -TREESEG [-VOXEL 0.05] [-MIN
 - `qTreeSeg/core/` – algoritmus (čisté C++17 bez závislostí okrem `nanoflann.hpp`)
 - `qTreeSeg/src`, `qTreeSeg/include` – plugin pre CloudCompare a dialóg parametrov
 - `cli/treeseg_cli.cpp` – testovacia konzolová aplikácia (`g++ -O2 -std=c++17 -pthread qTreeSeg/core/TreeSegCore.cpp cli/treeseg_cli.cpp`)
-- `.github/workflows/build-windows.yml` – po každom pushi zostaví DLL a zverejní ho v release `plugin-latest`
+- `.github/workflows/build-windows.yml` – po každom pushi zostaví DLL pre 2.14.alpha (release `plugin-latest`) aj pre 2.14.beta (release `plugin-beta`)

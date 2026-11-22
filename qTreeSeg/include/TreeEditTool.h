@@ -129,6 +129,7 @@ private:
 
 	// original display
 	bool m_hadColors = false;
+	bool m_wasEnabled = true; // the cloud may be hidden (separate tree clouds shown instead)
 	std::vector<ccColor::Rgba> m_colorBackup;
 
 	std::map<int, TreeStat> m_trees;

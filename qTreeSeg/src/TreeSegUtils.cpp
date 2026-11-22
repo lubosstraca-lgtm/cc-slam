@@ -32,7 +32,7 @@ void diagLog(const QString& line)
 CCCoreLib::ScalarField* getSF(ccPointCloud* pc, const char* name)
 {
 	int idx = pc->getScalarFieldIndexByName(name);
-	return idx >= 0 ? pc->getScalarField(idx) : nullptr;
+	return idx >= 0 ? rawPtr(pc->getScalarField(idx)) : nullptr;
 }
 
 // Runs job(progress) in a worker thread while the GUI shows a progress dialog.

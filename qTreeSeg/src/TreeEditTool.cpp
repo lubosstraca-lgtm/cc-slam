@@ -309,9 +309,9 @@ bool TreeEditTool::setCloud(ccPointCloud* pc)
 	if (idx < 0)
 		return false;
 	m_cloud = pc;
-	m_sfId = pc->getScalarField(idx);
+	m_sfId = rawPtr(pc->getScalarField(idx));
 	int c = pc->getScalarFieldIndexByName("TreeClass");
-	m_sfCls = c >= 0 ? pc->getScalarField(c) : nullptr;
+	m_sfCls = c >= 0 ? rawPtr(pc->getScalarField(c)) : nullptr;
 	m_undo.clear();
 	m_active = 0;
 	return true;
@@ -361,6 +361,9 @@ bool TreeEditTool::start()
 	}
 	pc->showColors(true);
 	pc->showSF(false);
+	// a hidden cloud can't be picked: show it while editing
+	m_wasEnabled = pc->isEnabled();
+	pc->setEnabled(true);
 	pc->resetVisibilityArray();
 
 	ccGLWindowSignalEmitter* em = m_associatedWin->signalEmitter();
@@ -380,7 +383,7 @@ bool TreeEditTool::start()
 		m_hag.assign(n, 0.f);
 		if (hi >= 0)
 		{
-			CCCoreLib::ScalarField* hs = pc->getScalarField(hi);
+			CCCoreLib::ScalarField* hs = rawPtr(pc->getScalarField(hi));
 			for (unsigned i = 0; i < n; ++i)
 				m_hag[i] = hs->getValue(i);
 		}
@@ -438,6 +441,7 @@ void TreeEditTool::stop(bool accepted)
 		std::vector<ccColor::Rgba>().swap(m_colorBackup);
 		pc->unallocateVisibilityArray();
 		pc->popDisplayState();
+		pc->setEnabled(m_wasEnabled);
 		if (m_sfId)
 			m_sfId->computeMinAndMax();
 		if (m_sfCls)

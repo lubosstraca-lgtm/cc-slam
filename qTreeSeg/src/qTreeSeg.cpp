@@ -97,6 +97,15 @@ int setSF(ccPointCloud* pc, const char* name, size_t n, const std::function<Scal
 	int old = pc->getScalarFieldIndexByName(name);
 	if (old >= 0)
 		pc->deleteScalarField(old);
+#ifdef TREESEG_CC_SHARED_SF
+	auto sf = std::make_shared<ccScalarField>(name); // CloudCompare 2.14.beta and newer
+	if (!sf->resizeSafe(n))
+		return -1;
+	for (size_t i = 0; i < n; ++i)
+		sf->setValue(i, val(i));
+	sf->computeMinAndMax();
+	return pc->addScalarField(sf);
+#else
 	auto* sf = new ccScalarField(name);
 	if (!sf->resizeSafe(n))
 	{
@@ -110,6 +119,7 @@ int setSF(ccPointCloud* pc, const char* name, size_t n, const std::function<Scal
 	if (idx < 0)
 		sf->release();
 	return idx;
+#endif
 }
 
 // the cloud's local coordinates as packed floats (used in place, no copy)
@@ -706,7 +716,7 @@ bool collectGround(ccMainAppInterface* m_app, const Joint& J, ccPointCloud* gc, 
 		m_app->dispToConsole(QString("[TreeSeg] Mračno '%1' nemá scalar field '%2'").arg(gc->getName(), field), ccMainAppInterface::ERR_CONSOLE_MESSAGE);
 		return false;
 	}
-	CCCoreLib::ScalarField* gsf = gc->getScalarField(sfIdx);
+	CCCoreLib::ScalarField* gsf = rawPtr(gc->getScalarField(sfIdx));
 	ccBBox bb;
 	for (size_t i = 0; i < J.n; ++i)
 		bb.add(CCVector3(J.xyz[3 * i], J.xyz[3 * i + 1], J.xyz[3 * i + 2]));
