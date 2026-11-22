@@ -102,6 +102,9 @@ public:
 	double tileOverlap() const;
 	bool lasClassification() const;
 	QString classifiedCloudPath() const; // empty = do not save
+	//! several clouds selected: offer to process them together (tiles of one area)
+	void setCloudCount(int count);
+	bool processTogether() const;
 	DxfOptionsWidget* dxf() const { return m_dxf; }
 
 	void loadSettings(const QString& group = "qTreeSeg2");
@@ -143,6 +146,7 @@ private:
 	QCheckBox* m_lasClass;
 	QCheckBox* m_saveCloud;
 	QLineEdit* m_cloudPath;
+	QCheckBox* m_together = nullptr;
 	DxfOptionsWidget* m_dxf;
 
 	std::vector<ccPointCloud*> m_groundCandidates;
@@ -171,10 +175,13 @@ public:
 	QString groundField() const;
 	int groundClass() const;
 	bool alignGroundHeight() const;
+	void setCloudCount(int count);
+	bool processTogether() const;
 	void saveSettings() const;
 
 private:
 	DxfOptionsWidget* m_dxf;
+	QCheckBox* m_together = nullptr;
 	std::vector<ccPointCloud*> m_groundCandidates;
 	QComboBox* m_groundCloud;
 	QLineEdit* m_groundField;
@@ -205,6 +212,7 @@ public:
 	bool csv() const;
 	bool dxf() const;
 	bool pdf() const;
+	bool together() const;
 	void saveSettings() const;
 
 signals:
@@ -212,6 +220,7 @@ signals:
 
 private:
 	QListWidget* m_list;
+	QCheckBox* m_together;
 	QLineEdit* m_out;
 	QCheckBox* m_saveCloud;
 	QComboBox* m_format;

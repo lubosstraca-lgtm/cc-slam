@@ -569,6 +569,11 @@ TreeSegDialog::TreeSegDialog(QWidget* parent, const std::vector<ccPointCloud*>& 
 	vOut->addLayout(fileRow(this, m_pdfPath, m_savePdf, "PDF report", "PDF (*.pdf)", m_savePdf));
 	vOut->addWidget(m_lasClass);
 	vOut->addLayout(fileRow(this, m_cloudPath, m_saveCloud, "Klasifikované mračno", "LAZ (*.laz);;LAS (*.las);;BIN (*.bin)", m_saveCloud));
+	m_together = new QCheckBox("Spracovať vybrané mračná spolu (dlaždice jedného územia)");
+	m_together->setToolTip("Mračná sú časti (dlaždice) jedného územia: spoja sa pred segmentáciou, takže stromy na hranici medzi nimi sa nerozdelia a čísla stromov sú jedinečné. Výsledky sa zapíšu späť do každého mračna, CSV / DXF / PDF bude spoločné.");
+	m_together->setChecked(true);
+	m_together->setVisible(false);
+	vOut->insertWidget(0, m_together);
 
 	auto* segTab = new QWidget;
 	auto* cols = new QHBoxLayout;
@@ -805,6 +810,12 @@ int TreeSegDialog::firstNumber() const { return m_firstNumber->value(); }
 size_t TreeSegDialog::tilePoints() const { return size_t(m_tileMillions->value() * 1e6); }
 double TreeSegDialog::tileOverlap() const { return m_tileOverlap->value(); }
 bool TreeSegDialog::lasClassification() const { return m_lasClass->isChecked(); }
+void TreeSegDialog::setCloudCount(int count)
+{
+	m_together->setVisible(count > 1);
+	m_together->setText(QString("Spracovať %1 vybrané mračná spolu (dlaždice jedného územia)").arg(count));
+}
+bool TreeSegDialog::processTogether() const { return m_together && !m_together->isHidden() && m_together->isChecked(); }
 QString TreeSegDialog::classifiedCloudPath() const { return m_saveCloud->isChecked() ? m_cloudPath->text().trimmed() : QString(); }
 
 void TreeSegDialog::loadSettings(const QString& group)
@@ -950,6 +961,10 @@ TreeExportDialog::TreeExportDialog(QWidget* parent, const std::vector<ccPointClo
 	};
 	connect(m_groundCloud, QOverload<int>::of(&QComboBox::currentIndexChanged), this, updTer);
 	m_lasClass = new QCheckBox("Aktualizovať LAS klasifikáciu (pole Classification) podľa TreeID / TreeClass");
+	m_together = new QCheckBox("Vybrané mračná spolu: jeden výkres, tabuľka a report");
+	m_together->setToolTip("Pre mračná segmentované spolu (dlaždice jedného územia). Stromy na hranici mračien sa vyhodnotia celé.");
+	m_together->setChecked(true);
+	m_together->setVisible(false);
 	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
 	buttons->button(QDialogButtonBox::Cancel)->setText("Zrušiť");
 	connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
@@ -961,6 +976,7 @@ TreeExportDialog::TreeExportDialog(QWidget* parent, const std::vector<ccPointClo
 	main->addLayout(fileRow(this, m_pdfPath, m_savePdf, "PDF report", "PDF (*.pdf)", m_savePdf));
 	main->addLayout(terRow);
 	main->addWidget(m_lasClass);
+	main->addWidget(m_together);
 	main->addWidget(buttons);
 	QSettings s;
 	s.beginGroup("qTreeSegExport");
@@ -1003,6 +1019,8 @@ void TreeExportDialog::saveSettings() const
 }
 
 bool TreeExportDialog::lasClassification() const { return m_lasClass->isChecked(); }
+void TreeExportDialog::setCloudCount(int count) { m_together->setVisible(count > 1); }
+bool TreeExportDialog::processTogether() const { return !m_together->isHidden() && m_together->isChecked(); }
 ccPointCloud* TreeExportDialog::groundCloud() const
 {
 	int k = m_groundCloud->currentIndex() - 1;
@@ -1079,6 +1097,8 @@ TreeBatchDialog::TreeBatchDialog(QWidget* parent)
 	vOut->addWidget(m_csv);
 	vOut->addWidget(m_dxf);
 	vOut->addWidget(m_pdf);
+	m_together = new QCheckBox("Súbory sú dlaždice jedného územia – spracovať spolu");
+	m_together->setToolTip("Súbory sú časti (dlaždice) jedného územia: spoja sa pred segmentáciou, takže stromy na hranici sa nerozdelia. Všetky súbory sa načítajú naraz (potrebuje viac pamäte). Každé mračno sa uloží samostatne, CSV / DXF / PDF budú spoločné (názov podľa prvého súboru + _spolu).");
 
 	m_presetInfo = new QLabel("Použijú sa naposledy použité nastavenia segmentácie a DXF exportu.");
 	m_presetInfo->setWordWrap(true);
@@ -1105,6 +1125,7 @@ TreeBatchDialog::TreeBatchDialog(QWidget* parent)
 	auto* main = new QVBoxLayout(this);
 	main->addWidget(new QLabel("Vstupné súbory:"));
 	main->addLayout(files);
+	main->addWidget(m_together);
 	main->addLayout(outRow);
 	main->addWidget(gOut);
 	main->addLayout(setRow);
@@ -1119,6 +1140,7 @@ TreeBatchDialog::TreeBatchDialog(QWidget* parent)
 	m_csv->setChecked(s.value("csv", true).toBool());
 	m_dxf->setChecked(s.value("dxf", false).toBool());
 	m_pdf->setChecked(s.value("pdf", true).toBool());
+	m_together->setChecked(s.value("together", false).toBool());
 	s.endGroup();
 }
 
@@ -1135,6 +1157,7 @@ QString TreeBatchDialog::cloudFormat() const { return m_format->currentData().to
 bool TreeBatchDialog::csv() const { return m_csv->isChecked(); }
 bool TreeBatchDialog::dxf() const { return m_dxf->isChecked(); }
 bool TreeBatchDialog::pdf() const { return m_pdf->isChecked(); }
+bool TreeBatchDialog::together() const { return m_together->isChecked(); }
 
 void TreeBatchDialog::saveSettings() const
 {
@@ -1146,5 +1169,6 @@ void TreeBatchDialog::saveSettings() const
 	s.setValue("csv", m_csv->isChecked());
 	s.setValue("dxf", m_dxf->isChecked());
 	s.setValue("pdf", m_pdf->isChecked());
+	s.setValue("together", m_together->isChecked());
 	s.endGroup();
 }

@@ -3132,16 +3132,39 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 			x1 = std::max<double>(x1, P[i][0]);
 			y1 = std::max<double>(y1, P[i][1]);
 		}
-		// tile size from the mean density so that an extended tile holds ~maxPointsPerTile points
-		const double area = std::max(1.0, (x1 - x0) * (y1 - y0));
-		const double density = n / area;
+		// density where the points are (1 m grid, point-weighted: stray far points do not matter)
+		double density = 0;
+		{
+			const int w1 = int(x1 - x0) + 1, h1 = int(y1 - y0) + 1;
+			std::vector<uint32_t> c1(size_t(w1) * h1, 0);
+			for (size_t i = 0; i < n; ++i)
+				c1[size_t(int(P[i][1] - y0)) * w1 + int(P[i][0] - x0)]++;
+			double s1 = 0, s2 = 0;
+			for (uint32_t c : c1)
+			{
+				s1 += c;
+				s2 += double(c) * c;
+			}
+			density = std::max(1.0, s2 / std::max(1.0, s1));
+		}
+		// very dense clouds: the overlap must leave room for the tile core
+		if (9 * overlap * overlap * density > double(maxPointsPerTile))
+		{
+			const double ov = std::max(4.0, std::sqrt(double(maxPointsPerTile) / density) / 3);
+			if (ov < overlap)
+			{
+				log << "Dense cloud (" << int(density) << " points/m2): tile overlap reduced from " << overlap << " to " << ov
+				    << " m - for a larger overlap raise the points per tile\n";
+				overlap = ov;
+			}
+		}
+		// rectangular tiles (open areas, spatial index) so that an extended tile holds ~maxPointsPerTile points
 		double ext = std::sqrt(double(maxPointsPerTile) / density);
-		double T = std::max(ext - 2 * overlap, std::max(10.0, overlap));
+		double T = std::max(ext - 2 * overlap, std::max(4.0, overlap));
 		const int nx = std::max(1, int(std::ceil((x1 - x0) / T))), ny = std::max(1, int(std::ceil((y1 - y0) / T)));
 		T = std::max((x1 - x0) / nx, (y1 - y0) / ny) + 1e-3; // even tiles
-		const double targetCore = density * T * T; // points in the core of a tile
-		if (overlap >= T)
-			log << "WARNING: overlap larger than the tile - increase the points per tile\n";
+		log << "Tiling: max. " << std::setprecision(1) << maxPointsPerTile / 1e6 << " M points per tile incl. overlap " << std::setprecision(2)
+		    << overlap << " m, density " << int(density) << " points/m2\n";
 
 		// rectangular tile of every point (only used to gather points), points sorted by it
 		auto rectOf = [&](const Vec3& q) {
@@ -3335,9 +3358,13 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 		std::vector<float> top(peakH);
 		for (int k = 0; k < nreg; ++k)
 			parent[k] = k;
+		std::vector<double> regP(nreg, 0);
 		for (size_t c = 0; c < ncell; ++c)
 			if (reg[c] >= 0)
+			{
 				regArea[reg[c]]++;
+				regP[reg[c]] += cellPts[c];
+			}
 		std::function<int(int)> findR = [&](int a) { return parent[a] == a ? a : parent[a] = findR(parent[a]); };
 		{
 			std::vector<std::pair<float, std::pair<int, int>>> sad;
@@ -3352,12 +3379,14 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 					continue;
 				const float lower = std::min(top[A], top[Bq]);
 				const float dip = lower - sd.first;
-				if (dip <= std::max(1.0f, 0.06f * lower) && regArea[A] + regArea[Bq] <= maxCells)
+				if (dip <= std::max(1.0f, 0.06f * lower) && regArea[A] + regArea[Bq] <= maxCells &&
+				    regP[A] + regP[Bq] <= 0.4 * double(maxPointsPerTile))
 				{
 					if (top[A] < top[Bq])
 						std::swap(A, Bq);
 					parent[Bq] = A;
 					regArea[A] += regArea[Bq];
+					regP[A] += regP[Bq];
 				}
 			}
 		}
@@ -3406,8 +3435,22 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 				return ra < rb;
 			return (ra % 2 == 0) ? pa[0] < pb[0] : pa[0] > pb[0];
 		});
+		// points in a box of cells extended by the overlap (integral image of the point counts)
+		std::vector<uint64_t> II(size_t(gw + 1) * (gh + 1), 0);
+		for (int r = 0; r < gh; ++r)
+			for (int c = 0; c < gw; ++c)
+				II[size_t(r + 1) * (gw + 1) + c + 1] = cellPts[size_t(r) * gw + c] + II[size_t(r) * (gw + 1) + c + 1] +
+				                                       II[size_t(r + 1) * (gw + 1) + c] - II[size_t(r) * (gw + 1) + c];
+		const int ovc = int(std::ceil(overlap / g));
+		auto extPoints = [&](const std::array<int, 4>& b) {
+			const int c0 = std::max(0, b[0] - ovc), r0 = std::max(0, b[1] - ovc);
+			const int c1 = std::min(gw, b[2] + 1 + ovc), r1 = std::min(gh, b[3] + 1 + ovc);
+			return double(II[size_t(r1) * (gw + 1) + c1] - II[size_t(r0) * (gw + 1) + c1] - II[size_t(r1) * (gw + 1) + c0] +
+			              II[size_t(r0) * (gw + 1) + c0]);
+		};
 		std::vector<int> regTile(nreg, -1);
 		std::vector<double> tilePts;
+		std::vector<std::array<int, 4>> tileBox;
 		for (int seed : roots)
 		{
 			if (regTile[seed] >= 0)
@@ -3418,7 +3461,7 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 			std::array<int, 4> tb{INT_MAX, INT_MAX, -1, -1};
 			std::priority_queue<std::pair<double, int>, std::vector<std::pair<double, int>>, std::greater<>> fr;
 			fr.push({0.0, seed});
-			while (!fr.empty() && tilePts[tId] < targetCore)
+			while (!fr.empty())
 			{
 				int k = fr.top().second;
 				fr.pop();
@@ -3427,8 +3470,7 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 				// keep the extended tile (bounding box + overlap) within the point budget
 				const auto& rb = regBox[k];
 				std::array<int, 4> nbx{std::min(tb[0], rb[0]), std::min(tb[1], rb[1]), std::max(tb[2], rb[2]), std::max(tb[3], rb[3])};
-				const double extPts = density * ((nbx[2] - nbx[0] + 1) * g + 2 * overlap) * ((nbx[3] - nbx[1] + 1) * g + 2 * overlap);
-				if (tilePts[tId] > 0 && extPts > double(maxPointsPerTile))
+				if (tilePts[tId] > 0 && extPoints(nbx) > double(maxPointsPerTile))
 					continue; // left for another tile
 				tb = nbx;
 				regTile[k] = tId;
@@ -3440,6 +3482,7 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 						fr.push({std::hypot(q[0] - sp[0], q[1] - sp[1]), nb2});
 					}
 			}
+			tileBox.push_back(tb);
 		}
 		// small leftover tiles join their smallest neighbouring tile
 		int nt = int(tilePts.size());
@@ -3454,7 +3497,7 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 				changed = false;
 				for (int t = 0; t < nt; ++t)
 				{
-					if (findT(t) != t || tilePts[t] >= 0.3 * targetCore)
+					if (findT(t) != t || extPoints(tileBox[t]) >= 0.5 * maxPointsPerTile)
 						continue;
 					int best = -1;
 					for (int k : roots)
@@ -3465,11 +3508,18 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 								if (t2 != t && (best < 0 || tilePts[t2] < tilePts[best]))
 									best = t2;
 							}
-					if (best >= 0 && tilePts[best] + tilePts[t] < 1.6 * targetCore)
+					if (best >= 0)
 					{
-						remap[t] = best;
-						tilePts[best] += tilePts[t];
-						changed = true;
+						const auto& a2 = tileBox[t];
+						const auto& b2 = tileBox[best];
+						std::array<int, 4> u{std::min(a2[0], b2[0]), std::min(a2[1], b2[1]), std::max(a2[2], b2[2]), std::max(a2[3], b2[3])};
+						if (extPoints(u) <= 1.2 * maxPointsPerTile)
+						{
+							remap[t] = best;
+							tilePts[best] += tilePts[t];
+							tileBox[best] = u;
+							changed = true;
+						}
 					}
 				}
 			}
@@ -3490,7 +3540,7 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 		// gaps: nearest tile up to half a tile away (the border then lies in the middle of the gap),
 		// larger open areas get tiles of their own
 		{
-			const int maxD = std::max(4, int(0.5 * T / g));
+			const int maxD = std::max(4, int(std::min(0.5 * T, 3.0) / g));
 			std::vector<int> dist(ncell, -1);
 			std::deque<uint32_t> q;
 			for (size_t c = 0; c < ncell; ++c)
@@ -3521,6 +3571,17 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 					}
 				}
 			}
+			// open areas: square tiles sized from the density of the open cells
+			double os1 = 0, os2 = 0;
+			for (size_t c = 0; c < ncell; ++c)
+				if (label[c] < 0 && cellPts[c])
+				{
+					os1 += cellPts[c];
+					os2 += double(cellPts[c]) * cellPts[c];
+				}
+			const double openDens = std::max(1.0, os2 / std::max(1.0, os1)) / (g * g);
+			const double To = std::max({4.0, T, std::sqrt(double(maxPointsPerTile) / openDens) - 2 * overlap});
+			const int nxo = int(std::ceil(gw * g / To)) + 1;
 			std::map<int, int> openTile;
 			std::map<int, char> openHasPts;
 			int nOpen = 0;
@@ -3530,7 +3591,7 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 					const size_t cell = size_t(r) * gw + c;
 					if (label[cell] >= 0)
 						continue;
-					const int rect = std::min(ny - 1, int((r + 0.5) * g / T)) * nx + std::min(nx - 1, int((c + 0.5) * g / T));
+					const int rect = int((r + 0.5) * g / To) * nxo + int((c + 0.5) * g / To);
 					auto it = openTile.find(rect);
 					if (it == openTile.end())
 						it = openTile.emplace(rect, nt++).first;
@@ -3545,7 +3606,7 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 				log << "Open areas without canopy: " << nOpen << " extra tiles\n";
 		}
 		log << "Canopy map: " << nreg << " maxima, " << roots.size() << " crowns grouped into " << ntCrown << " tiles (~" << std::setprecision(1)
-		    << targetCore / 1e6 << " M points each + overlap " << std::setprecision(2) << overlap
+		    << maxPointsPerTile / 1e6 << " M points incl. overlap " << std::setprecision(2) << overlap
 		    << " m), tile borders follow the lowest canopy\n";
 		// border lines between tiles (cell edges), for display
 		{
@@ -3702,7 +3763,7 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 								idx.push_back(order[k]);
 						}
 					}
-				std::vector<double> sub(idx.size() * 3);
+				std::vector<float> sub(idx.size() * 3);
 				for (size_t k = 0; k < idx.size(); ++k)
 					for (int d = 0; d < 3; ++d)
 						sub[3 * k + d] = P[idx[k]][d];
@@ -3729,7 +3790,7 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 					    return true;
 				    },
 				    eg.n ? &eg : nullptr);
-				std::vector<double>().swap(sub);
+				std::vector<float>().swap(sub);
 				if (r.cancelled)
 					throw Cancelled{};
 				// trees whose stem base lies in the core of this tile

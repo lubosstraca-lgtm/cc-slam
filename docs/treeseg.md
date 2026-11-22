@@ -21,6 +21,10 @@ Označ mračno, nastav parametre na záložke **Segmentácia** a voliteľne aj v
 
 **Dlaždice:** mračná väčšie ako nastavený počet bodov (predvolene 20 mil.) sa spracujú po dlaždiciach, čo šetrí pamäť. Dlaždice nie sú pravidelné štvorce. Z mapy výšok porastu (CHM, 0,5 m) sa nájdu koruny (watershed od vrcholov) a hranice medzi nimi vedú cez najnižšie miesta. Koruny sa potom zoskupia do dlaždíc nepravidelného tvaru podľa počtu bodov, takže hranica dlaždice vedie vždy medzerou alebo údolím medzi korunami a nerozdelí strom. Každá dlaždica sa spracuje aj s okolím (*Presah dlaždíc*, predvolene 12 m) a strom patrí dlaždici, v ktorej má pätu kmeňa. Hranice dlaždíc sa pridajú do CloudCompare ako červené polylínie na teréne („hranice dlaždíc“), aby sa dali skontrolovať.
 
+**Viac mračien jedného územia:** keď je mračno rozdelené na viac súborov (dlaždice z SLAM softvéru), načítaj všetky, označ ich a v dialógu nechaj zapnuté **Spracovať vybrané mračná spolu**. Mračná sa pred segmentáciou spoja, takže strom na hranici medzi súbormi sa nerozdelí a čísla stromov sú jedinečné vo všetkých súboroch. Výsledné polia sa zapíšu späť do každého mračna a CSV, DXF a PDF sú spoločné. Pri samostatnom spracovaní sa stromy na hranici súborov rozdelia na dva kusy alebo prídu o časť koruny. Rovnaká voľba je v exporte z TreeID a v dávkovom spracovaní (*Súbory sú dlaždice jedného územia*).
+
+**Veľmi husté mračná:** pri SLAM s desiatkami tisíc bodov na m² by sa presah dlaždíc zjedol celý limit bodov. Plugin preto presah automaticky zmenší a vypíše to do konzoly. Ak je pamäte dosť, oplatí sa zvýšiť *Dlaždice nad* (napr. na 50–80 mil. bodov): dlaždíc bude menej, spracovanie rýchlejšie a presah väčší.
+
 Plugin pridá tieto scalar fieldy:
 
 | Pole | Význam |
@@ -123,8 +127,9 @@ Každú položku je možné vypnúť.
 ### Príkazový riadok
 
 ```
-CloudCompare -SILENT -O mracno.laz -TREESEG [-VOXEL 0.05] [-MIN_TREE_HEIGHT 3] [-UNDERSTORY_HEIGHT 2.5] [-TILE_POINTS 20] [-TILE_OVERLAP 12] [-FIRST_ID 1] [-CSV stromy.csv] [-DXF stromy.dxf] [-PDF report.pdf] -SAVE_CLOUDS
+CloudCompare -SILENT -O mracno.laz [-O mracno2.laz] -TREESEG [-VOXEL 0.05] [-MIN_TREE_HEIGHT 3] [-UNDERSTORY_HEIGHT 2.5] [-TILE_POINTS 20] [-TILE_OVERLAP 12] [-FIRST_ID 1] [-JOINT] [-CSV stromy.csv] [-DXF stromy.dxf] [-PDF report.pdf] -SAVE_CLOUDS
 ```
+`-JOINT` spracuje všetky načítané mračná spolu (dlaždice jedného územia).
 
 ## Algoritmus
 
