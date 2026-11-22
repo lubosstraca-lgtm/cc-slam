@@ -436,7 +436,7 @@ bool exportTrees(ccMainAppInterface* app, const Joint& J, const std::vector<int3
 		bool w = writeCSV(csv, globalInfos(pc, an));
 		allOk &= w;
 		if (app)
-			app->dispToConsole(w ? QString("[TreeSeg] Tabuľka stromov: ") + csv : QString("[TreeSeg] Nedá sa zapísať ") + csv,
+			app->dispToConsole(w ? QString("[TreeSeg] Tabuľka stromov: " + csv) : QString("[TreeSeg] Nedá sa zapísať " + csv),
 			                   w ? ccMainAppInterface::STD_CONSOLE_MESSAGE : ccMainAppInterface::ERR_CONSOLE_MESSAGE);
 	}
 	if (!dxf.isEmpty())
@@ -445,7 +445,7 @@ bool exportTrees(ccMainAppInterface* app, const Joint& J, const std::vector<int3
 		bool w = treeseg::writeDXF(dxf.toLocal8Bit().toStdString(), an, dopt, globalTransform(pc), err);
 		allOk &= w;
 		if (app)
-			app->dispToConsole(w ? QString("[TreeSeg] DXF: ") + dxf : QString("[TreeSeg] DXF chyba: ") + QString::fromStdString(err),
+			app->dispToConsole(w ? QString("[TreeSeg] DXF: " + dxf) : QString("[TreeSeg] DXF chyba: " + QString::fromStdString(err)),
 			                   w ? ccMainAppInterface::STD_CONSOLE_MESSAGE : ccMainAppInterface::ERR_CONSOLE_MESSAGE);
 	}
 	if (!pdf.isEmpty())
@@ -454,7 +454,7 @@ bool exportTrees(ccMainAppInterface* app, const Joint& J, const std::vector<int3
 		bool w = writePdfReport(pdf, an, globalTransform(pc), J.name(), err);
 		allOk &= w;
 		if (app)
-			app->dispToConsole(w ? QString("[TreeSeg] PDF report: ") + pdf : QString("[TreeSeg] PDF chyba: ") + err,
+			app->dispToConsole(w ? QString("[TreeSeg] PDF report: " + pdf) : QString("[TreeSeg] PDF chyba: " + err),
 			                   w ? ccMainAppInterface::STD_CONSOLE_MESSAGE : ccMainAppInterface::ERR_CONSOLE_MESSAGE);
 	}
 	return allOk;
@@ -574,7 +574,7 @@ struct CommandTreeSeg : public ccCommandLineInterface::Command
 			Joint J(pcs);
 			if (!J.build())
 				return cmd.error("Not enough memory");
-			const QString base = set.size() > 1 ? set.front()->basename + "_JOINT" : set.front()->basename;
+			const QString base = set.size() > 1 ? QString(set.front()->basename + "_JOINT") : set.front()->basename;
 			treeseg::Result r = treeseg::segmentTiled(J.xyz, J.n, p, size_t(tileMillions * 1e6), tileOverlap);
 			for (const QString& line : QString::fromStdString(r.log).split('\n', Qt::SkipEmptyParts))
 				cmd.print("[TreeSeg] " + line);

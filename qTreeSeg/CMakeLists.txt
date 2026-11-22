@@ -4,6 +4,10 @@ option( PLUGIN_STANDARD_QTREESEG "Install qTreeSeg plugin" ON )
 if( PLUGIN_STANDARD_QTREESEG )
 	project( QTREESEG_PLUGIN )
 
+	# CloudCompare 2.14.beta builds with QStringBuilder; the plugin code uses plain QString
+	# concatenations (e.g. in ?: expressions that MSVC rejects with QStringBuilder)
+	remove_definitions( -DQT_USE_QSTRINGBUILDER )
+
 	AddPlugin( NAME ${PROJECT_NAME} )
 
 	# CloudCompare 2.14.beta (Qt 6) holds scalar fields in shared pointers
