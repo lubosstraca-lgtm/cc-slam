@@ -442,7 +442,21 @@ TreeSegDialog::TreeSegDialog(QWidget* parent, const std::vector<ccPointCloud*>& 
 {
 	setWindowTitle("TreeSeg – segmentácia stromov");
 
-	m_voxel = spin(0.02, 0.5, 0.01, 3, "m", "Pracovné rozlíšenie grafu. 5 cm pre husté SLAM/TLS, 8–10 cm pre veľmi veľké mračná.");
+	m_voxel = spin(0.02, 0.5, 0.01, 3, "m", "Pracovné rozlíšenie grafu. 5 cm pre husté SLAM/TLS, 8–10 cm pre veľmi veľké mračná, 15 cm pre dron.");
+	m_dataType = new QComboBox;
+	m_dataType->addItems({"Pozemný sken (SLAM, TLS)", "Letecký sken zhora (dron, ALS)"});
+	m_dataType->setToolTip("Pozemný sken: stromy rastú od nájdených kmeňov.\n"
+	                       "Letecký sken: stromy rastú od vrcholov korún (z mapy výšok porastu); kmene, ktoré sú zhora vidieť, sa k nim pripoja.\n"
+	                       "Pri zmene sa nastaví vhodná veľkosť voxelu, medzera grafu a vzdialenosť podrastu.");
+	m_useIntensity = new QCheckBox("Použiť intenzitu pri hľadaní kmeňov (pole Intensity)");
+	m_useIntensity->setToolTip("Letecký sken: kmene a hrubé konáre odrážajú výrazne viac ako konáriky a kríky. Kmene sa hľadajú len z jasných bodov "
+	                           "(prah sa určí automaticky z intenzity vegetácie), falošné kmene v krovinách odpadnú.");
+	connect(m_dataType, QOverload<int>::of(&QComboBox::activated), this, [this](int i) {
+		treeseg::Params d;
+		m_voxel->setValue(i == 1 ? 0.15 : d.voxelSize);
+		m_graphRadius->setValue(i == 1 ? 0.6 : d.graphRadius);
+		m_underDist->setValue(i == 1 ? 3.0 : d.understoryDist);
+	});
 	m_groundTol = spin(0.0, 1.0, 0.05, 2, "m", "Body nižšie nad DTM sú terén.");
 	m_stemMinH = spin(0.0, 5.0, 0.1, 2, "m", "Spodná hranica pásma hľadania kmeňov (výška nad terénom).");
 	m_stemMaxH = spin(1.0, 20.0, 0.5, 2, "m", "Horná hranica pásma hľadania kmeňov.");
@@ -474,6 +488,8 @@ TreeSegDialog::TreeSegDialog(QWidget* parent, const std::vector<ccPointCloud*>& 
 
 	auto* gGen = new QGroupBox("Všeobecné");
 	auto* fGen = new QFormLayout(gGen);
+	fGen->addRow("Typ dát", m_dataType);
+	fGen->addRow(m_useIntensity);
 	fGen->addRow("Veľkosť voxelu", m_voxel);
 	fGen->addRow("Tolerancia terénu", m_groundTol);
 	fGen->addRow("Číslovať od", m_firstNumber);
@@ -485,8 +501,8 @@ TreeSegDialog::TreeSegDialog(QWidget* parent, const std::vector<ccPointCloud*>& 
 	// --- terrain source
 	auto* gTer = new QGroupBox("Terén");
 	auto* vTer = new QVBoxLayout(gTer);
-	m_terrainSlam = new QRadioButton("Vypočítať zo SLAM mračna");
-	m_terrainExt = new QRadioButton("Z klasifikovaného mračna (napr. letecký lidar)");
+	m_terrainSlam = new QRadioButton("Vypočítať z mračna");
+	m_terrainExt = new QRadioButton("Z klasifikovaného mračna (letecký lidar, alebo trieda terénu priamo v tomto mračne)");
 	m_terrainExt->setToolTip("Terén sa vytvorí z bodov danej triedy iného mračna načítaného v CloudCompare (napr. LAZ z leteckého laserového skenovania s triedou 2 = terén).\n"
 	                         "Body SLAM mračna blízko tohto terénu dostanú triedu terén.");
 	m_groundCloud = new QComboBox;
@@ -658,6 +674,8 @@ TreeSegDialog::TreeSegDialog(QWidget* parent, const std::vector<ccPointCloud*>& 
 void TreeSegDialog::resetDefaults()
 {
 	treeseg::Params p;
+	m_dataType->setCurrentIndex(0);
+	m_useIntensity->setChecked(true);
 	m_voxel->setValue(p.voxelSize);
 	m_groundTol->setValue(p.groundTolerance);
 	m_stemMinH->setValue(p.stemMinH);
@@ -692,6 +710,8 @@ namespace
 {
 const char* kBuiltinDense = "Hustý les (predvolené)";
 const char* kBuiltinSolitary = "Solitéry / park";
+const char* kBuiltinAerial = "Dron / letecký sken zhora";
+bool isBuiltin(const QString& n) { return n == kBuiltinDense || n == kBuiltinSolitary || n == kBuiltinAerial; }
 QString presetGroup(const QString& name) { return "qTreeSegPresets/user/" + QString(name).replace('/', '_').replace('\\', '_'); }
 } // namespace
 
@@ -701,6 +721,7 @@ void TreeSegDialog::refreshPresets(const QString& select)
 	m_preset->clear();
 	m_preset->addItem(kBuiltinDense);
 	m_preset->addItem(kBuiltinSolitary);
+	m_preset->addItem(kBuiltinAerial);
 	QSettings s;
 	s.beginGroup("qTreeSegPresets/user");
 	for (const QString& g : s.childGroups())
@@ -713,10 +734,18 @@ void TreeSegDialog::refreshPresets(const QString& select)
 
 void TreeSegDialog::applyPreset(const QString& name)
 {
-	if (name == kBuiltinDense || name == kBuiltinSolitary)
+	if (isBuiltin(name))
 	{
 		resetDefaults();
 		m_dxf->resetDefaults();
+		if (name == kBuiltinAerial)
+		{
+			// seen from above: trees from their tops, coarser graph, sparse lower crowns
+			m_dataType->setCurrentIndex(1);
+			m_voxel->setValue(0.15);
+			m_graphRadius->setValue(0.6);
+			m_underDist->setValue(3.0);
+		}
 		if (name == kBuiltinSolitary)
 		{
 			// open-grown trees: low branches belong to the tree, little understory
@@ -739,12 +768,12 @@ void TreeSegDialog::savePreset()
 {
 	bool ok = false;
 	QString cur = m_preset->currentText();
-	if (cur == kBuiltinDense || cur == kBuiltinSolitary)
+	if (isBuiltin(cur))
 		cur.clear();
 	QString name = QInputDialog::getText(this, "Uložiť predvoľbu", "Názov predvoľby:", QLineEdit::Normal, cur, &ok).trimmed();
 	if (!ok || name.isEmpty())
 		return;
-	if (name == kBuiltinDense || name == kBuiltinSolitary)
+	if (isBuiltin(name))
 	{
 		QMessageBox::warning(this, "TreeSeg", "Vstavanú predvoľbu nemožno prepísať, zvoľ iný názov.");
 		return;
@@ -759,7 +788,7 @@ void TreeSegDialog::savePreset()
 void TreeSegDialog::deletePreset()
 {
 	QString name = m_preset->currentText();
-	if (name == kBuiltinDense || name == kBuiltinSolitary)
+	if (isBuiltin(name))
 		return;
 	if (QMessageBox::question(this, "TreeSeg", QString("Zmazať predvoľbu '%1'?").arg(name)) != QMessageBox::Yes)
 		return;
@@ -787,8 +816,11 @@ treeseg::Params TreeSegDialog::params() const
 	p.minTreeHeight = m_minTreeH->value();
 	p.detectStemlessTrees = m_stemless->isChecked();
 	p.graphRadius = std::max(p.graphRadius, 2.0 * p.voxelSize);
+	p.aerial = m_dataType->currentIndex() == 1;
 	return p;
 }
+
+bool TreeSegDialog::useIntensity() const { return m_useIntensity->isChecked(); }
 
 bool TreeSegDialog::addHeightField() const { return m_addHag->isChecked(); }
 
@@ -823,6 +855,8 @@ void TreeSegDialog::loadSettings(const QString& group)
 	QSettings s;
 	s.beginGroup(group);
 	auto ld = [&](QDoubleSpinBox* w, const char* k) { w->setValue(s.value(k, w->value()).toDouble()); };
+	m_dataType->setCurrentIndex(s.value("dataType", m_dataType->currentIndex()).toInt());
+	m_useIntensity->setChecked(s.value("useIntensity", m_useIntensity->isChecked()).toBool());
 	ld(m_voxel, "voxel");
 	ld(m_groundTol, "groundTol");
 	ld(m_stemMinH, "stemMinH");
@@ -876,6 +910,8 @@ void TreeSegDialog::saveSettings(const QString& group) const
 {
 	QSettings s;
 	s.beginGroup(group);
+	s.setValue("dataType", m_dataType->currentIndex());
+	s.setValue("useIntensity", m_useIntensity->isChecked());
 	s.setValue("voxel", m_voxel->value());
 	s.setValue("groundTol", m_groundTol->value());
 	s.setValue("stemMinH", m_stemMinH->value());

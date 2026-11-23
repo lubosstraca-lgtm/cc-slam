@@ -55,6 +55,13 @@ struct Params
 	// --- DBH ---
 	double dbhHeight = 1.3;           // [m]
 	double dbhBand = 0.15;            // [m] half thickness of the DBH slice
+
+	// --- aerial data (drone / airborne lidar seen from above) ---
+	// Trees grow from their tops found in the canopy height model (stems seen from above are
+	// too sparse to start from); stems that are detected anyway are joined to their crown.
+	bool   aerial = false;
+	double topMergeDip = 1.5;         // [m] two canopy maxima with a shallower dip between them are one crown
+	double topMergeRel = 0.10;        // ... or a dip below this fraction of the lower top
 };
 
 enum PointClass : uint8_t
@@ -211,15 +218,18 @@ struct ExternalGround
 	bool alignHeight = true;     // estimate and remove the vertical offset to the SLAM cloud
 };
 
-Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress = nullptr, const ExternalGround* ground = nullptr);
+// intensity: optional per-point return intensity (aerial data: trunks reflect more than twigs)
+Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress = nullptr, const ExternalGround* ground = nullptr,
+               const float* intensity = nullptr);
 // float input (e.g. the local coordinates of a CloudCompare cloud) is used in place, without a copy
-Result segment(const float* xyz, size_t n, const Params& p, ProgressFn progress = nullptr, const ExternalGround* ground = nullptr);
+Result segment(const float* xyz, size_t n, const Params& p, ProgressFn progress = nullptr, const ExternalGround* ground = nullptr,
+               const float* intensity = nullptr);
 
 // Large clouds: tiles with overlap, each segmented separately; a tree belongs to the tile that
 // contains its stem base. maxPointsPerTile <= 0 or a cloud below the limit: single run.
 // overlap should exceed the largest crown radius.
 Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPointsPerTile, double overlap, ProgressFn progress = nullptr,
-                    const ExternalGround* ground = nullptr);
+                    const ExternalGround* ground = nullptr, const float* intensity = nullptr);
 
 // treeId: per point (0 = none); cls: per point PointClass or nullptr (ground then estimated)
 // ground: optional terrain from another source (classified airborne lidar), used for the terrain model

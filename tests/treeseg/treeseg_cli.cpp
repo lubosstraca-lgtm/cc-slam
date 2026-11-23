@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -46,6 +47,7 @@ int main(int argc, char** argv)
 	treeseg::Params p;
 	std::string dxfPath;
 	std::vector<double> groundXyz;
+	std::vector<float> intens; // intensity= file with one uint8 per point
 	size_t tileMax = 0;
 	double overlap = 10.0;
 	for (int i = 3; i < argc; ++i)
@@ -68,6 +70,13 @@ int main(int argc, char** argv)
 			overlap = std::stod(a.substr(e + 1));
 			continue;
 		}
+		if (k == "intensity")
+		{
+			std::ifstream g(a.substr(e + 1), std::ios::binary);
+			std::vector<uint8_t> b((std::istreambuf_iterator<char>(g)), std::istreambuf_iterator<char>());
+			intens.assign(b.begin(), b.end());
+			continue;
+		}
 		if (k == "ground")
 		{
 			std::ifstream g(a.substr(e + 1), std::ios::binary);
@@ -82,6 +91,7 @@ int main(int argc, char** argv)
 		P(voxelSize) P(dtmCell) P(dtmWindow) P(dtmMaxStep) P(groundTolerance) P(stemSampling) P(stemMinH) P(stemMaxH) P(normalRadius)
 		P(minVerticality) P(minStemLength) P(maxStemBaseH) P(maxStemWidth) P(stemMergeDist) P(stemMergeGap) P(graphRadius) P(graphK)
 		P(gapPenalty) P(descentMin) P(descentRounds) P(stemDuplicateDist) P(understoryHeight) P(understoryDist) P(minTreeHeight) P(detectStemlessTrees) P(numThreads)
+		P(aerial) P(topMergeDip) P(topMergeRel)
 #undef P
 	}
 	auto t0 = std::chrono::steady_clock::now();
@@ -97,7 +107,7 @@ int main(int argc, char** argv)
 	treeseg::Result r;
 	if (tileMax > 0)
 	{
-		r = treeseg::segmentTiled(f.data(), n, p, tileMax, overlap, prog, eg.n ? &eg : nullptr);
+		r = treeseg::segmentTiled(f.data(), n, p, tileMax, overlap, prog, eg.n ? &eg : nullptr, intens.size() == n ? intens.data() : nullptr);
 		std::ofstream sf(std::string(argv[2]) + "_seams.txt");
 		sf.precision(12);
 		for (size_t k = 0; k < r.tileSeams.size(); ++k)
@@ -105,7 +115,7 @@ int main(int argc, char** argv)
 				sf << k << " " << v[0] + o[0] << " " << v[1] + o[1] << " " << v[2] + o[2] << "\n";
 	}
 	else
-		r = treeseg::segment(f.data(), n, p, prog, eg.n ? &eg : nullptr);
+		r = treeseg::segment(f.data(), n, p, prog, eg.n ? &eg : nullptr, intens.size() == n ? intens.data() : nullptr);
 	for (auto& t : r.trees)
 	{
 		t.x += o[0];

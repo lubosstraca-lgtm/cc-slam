@@ -229,6 +229,7 @@ struct PointsIn
 	const double* dbl = nullptr;
 	const float* flt = nullptr;
 	size_t n = 0;
+	const float* intensity = nullptr; // optional
 };
 
 // local float points + offset (gmin) such that input = local + gmin
@@ -662,6 +663,9 @@ struct Stem
 	double hMin = 0, hMax = 0;
 	double ax = 0, bx = 0, ay = 0, by = 0; // x(h) = ax + bx*h
 	bool fromDescent = false;
+	bool fromTop = false;            // aerial data: tree seeded from its top (no stem found)
+	bool fromLine = false;           // aerial data: trunk found as a vertical line of returns
+	std::vector<uint32_t> seedVoxels;// aerial data: voxels around the tree top
 	Circle circle;                   // at breast height (r < 0: not measurable)
 	double axisX(double h) const { return ax + bx * h; }
 	double axisY(double h) const { return ay + by * h; }
@@ -835,6 +839,133 @@ static void applyExternalGround(DTM& dtm, const VoxelGrid& vox, const ExternalGr
 		dtm = std::move(ext);
 		log << "Terrain from external ground: " << ground->n << " points, " << used << " cells of " << cells << "\n";
 	}
+}
+
+// Crowns in a canopy height model: watershed from local maxima (priority flood), cells below hGap
+// are gaps; maxima of one crown (shallow dip between them) are merged. region: crown per cell
+// (-1 gap), peakCell / peakH: highest cell of every crown.
+struct CrownMap
+{
+	std::vector<int32_t> region;
+	std::vector<int> peakCell;
+	std::vector<float> peakH;
+};
+static CrownMap crownRegions(const std::vector<float>& chm, int gw, int gh, float hTop, float hGap, int winR, float dipAbs, float dipRel, int maxCells)
+{
+	CrownMap cm;
+	const size_t ncell = size_t(gw) * gh;
+	std::vector<int32_t> reg(ncell, -1);
+	std::vector<float> peakH;
+	std::vector<int> peakCell;
+	struct QItem
+	{
+		float h;
+		uint32_t cell;
+		bool operator<(const QItem& o) const { return h < o.h; }
+	};
+	std::priority_queue<QItem> pq;
+	for (int r = 0; r < gh; ++r)
+		for (int c = 0; c < gw; ++c)
+		{
+			const float h = chm[size_t(r) * gw + c];
+			if (h < hTop)
+				continue;
+			bool isMax = true;
+			for (int dr = -winR; dr <= winR && isMax; ++dr)
+				for (int dc = -winR; dc <= winR; ++dc)
+				{
+					int rr = r + dr, cc = c + dc;
+					if ((dr || dc) && rr >= 0 && cc >= 0 && rr < gh && cc < gw && dr * dr + dc * dc <= winR * winR)
+					{
+						float h2 = chm[size_t(rr) * gw + cc];
+						if (h2 > h || (h2 == h && (dr < 0 || (dr == 0 && dc < 0))))
+						{
+							isMax = false;
+							break;
+						}
+					}
+				}
+			if (!isMax)
+				continue;
+			const size_t cell = size_t(r) * gw + c;
+			reg[cell] = int32_t(peakH.size());
+			peakH.push_back(h);
+			peakCell.push_back(int(cell));
+			pq.push({h, uint32_t(cell)});
+		}
+	std::map<std::pair<int, int>, float> saddle;
+	while (!pq.empty())
+	{
+		const QItem it = pq.top();
+		pq.pop();
+		const int r = int(it.cell / gw), c = int(it.cell % gw);
+		const int32_t L = reg[it.cell];
+		const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+		for (int k = 0; k < 4; ++k)
+		{
+			int rr = r + dr4[k], cc = c + dc4[k];
+			if (rr < 0 || cc < 0 || rr >= gh || cc >= gw)
+				continue;
+			const size_t nc = size_t(rr) * gw + cc;
+			const float h2 = chm[nc];
+			if (reg[nc] < 0)
+			{
+				if (h2 >= hGap)
+				{
+					reg[nc] = L;
+					pq.push({h2, uint32_t(nc)});
+				}
+			}
+			else if (reg[nc] != L)
+			{
+				auto key = std::make_pair(std::min(L, reg[nc]), std::max(L, reg[nc]));
+				float sh = std::min(it.h, h2);
+				auto f = saddle.find(key);
+				if (f == saddle.end() || f->second < sh)
+					saddle[key] = sh;
+			}
+		}
+	}
+	const int nreg = int(peakH.size());
+	std::vector<int> parent(nreg), area(nreg, 0);
+	std::vector<float> top(peakH);
+	for (int k = 0; k < nreg; ++k)
+		parent[k] = k;
+	for (size_t c = 0; c < ncell; ++c)
+		if (reg[c] >= 0)
+			area[reg[c]]++;
+	std::function<int(int)> findR = [&](int a) { return parent[a] == a ? a : parent[a] = findR(parent[a]); };
+	std::vector<std::pair<float, std::pair<int, int>>> sad;
+	for (auto& kv : saddle)
+		sad.push_back({kv.second, kv.first});
+	std::sort(sad.begin(), sad.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+	for (auto& sd : sad)
+	{
+		int A = findR(sd.second.first), B = findR(sd.second.second);
+		if (A == B)
+			continue;
+		const float lower = std::min(top[A], top[B]);
+		if (lower - sd.first <= std::max(dipAbs, dipRel * lower) && area[A] + area[B] <= maxCells)
+		{
+			if (top[A] < top[B])
+				std::swap(A, B);
+			parent[B] = A;
+			area[A] += area[B];
+		}
+	}
+	std::vector<int> compact(nreg, -1);
+	for (int k = 0; k < nreg; ++k)
+		if (findR(k) == k)
+		{
+			compact[k] = int(cm.peakH.size());
+			cm.peakH.push_back(peakH[k]);
+			cm.peakCell.push_back(peakCell[k]);
+		}
+	cm.region.assign(ncell, -1);
+	for (size_t c = 0; c < ncell; ++c)
+		if (reg[c] >= 0)
+			cm.region[c] = compact[findR(reg[c])];
+	return cm;
 }
 
 static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progressFn, const ExternalGround* ground)
@@ -1151,6 +1282,309 @@ static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progre
 		}
 		log << "Stems detected: " << stems.size() << "\n";
 
+		// ---- 3b. aerial data: trees from their tops (canopy height model of the voxels)
+		if (p.aerial && nv > 0)
+		{
+			progress(30, "Tree tops");
+			const double g = 0.5;
+			float vx0 = 1e30f, vy0 = 1e30f, vx1 = -1e30f, vy1 = -1e30f;
+			for (size_t i = 0; i < nv; ++i)
+			{
+				vx0 = std::min(vx0, vox.centroid[i][0]);
+				vy0 = std::min(vy0, vox.centroid[i][1]);
+				vx1 = std::max(vx1, vox.centroid[i][0]);
+				vy1 = std::max(vy1, vox.centroid[i][1]);
+			}
+			const int gw = int((vx1 - vx0) / g) + 1, gh = int((vy1 - vy0) / g) + 1;
+			auto cellOf = [&](float x, float y) {
+				int c = std::min(gw - 1, std::max(0, int((x - vx0) / g))), r = std::min(gh - 1, std::max(0, int((y - vy0) / g)));
+				return size_t(r) * gw + c;
+			};
+			std::vector<float> chm0(size_t(gw) * gh, 0.f);
+			for (size_t i = 0; i < nv; ++i)
+			{
+				float& c = chm0[cellOf(vox.centroid[i][0], vox.centroid[i][1])];
+				c = std::max(c, vh[i]);
+			}
+			// fill small holes (cells without returns), then a light smoothing
+			std::vector<float> chm(chm0);
+			for (int r = 0; r < gh; ++r)
+				for (int c = 0; c < gw; ++c)
+					if (chm0[size_t(r) * gw + c] <= 0.f)
+					{
+						float m = 0;
+						for (int dr = -1; dr <= 1; ++dr)
+							for (int dc = -1; dc <= 1; ++dc)
+							{
+								int rr = r + dr, cc = c + dc;
+								if (rr >= 0 && cc >= 0 && rr < gh && cc < gw)
+									m = std::max(m, chm0[size_t(rr) * gw + cc]);
+							}
+						chm[size_t(r) * gw + c] = m;
+					}
+			for (int r = 0; r < gh; ++r)
+				for (int c = 0; c < gw; ++c)
+				{
+					double s = 0, w = 0;
+					for (int dr = -1; dr <= 1; ++dr)
+						for (int dc = -1; dc <= 1; ++dc)
+						{
+							int rr = r + dr, cc = c + dc;
+							if (rr >= 0 && cc >= 0 && rr < gh && cc < gw)
+							{
+								double wt = (dr || dc) ? ((dr && dc) ? 0.5 : 1.0) : 2.0;
+								s += wt * chm[size_t(rr) * gw + cc];
+								w += wt;
+							}
+						}
+					chm0[size_t(r) * gw + c] = float(s / w);
+				}
+			chm.swap(chm0);
+			const float hTop = float(std::max(p.minTreeHeight, p.understoryHeight + 1.0));
+			CrownMap cm = crownRegions(chm, gw, gh, hTop, float(p.understoryHeight), 2, float(p.topMergeDip), float(p.topMergeRel),
+			                           int(600.0 / (g * g)));
+			const size_t nTops = cm.peakH.size();
+
+			// trunks seen from above (leaf-off data): vertical columns of returns, 0.3 m cells and
+			// 0.3 m levels between 1 and 13 m above ground; a trunk fills a long run of levels
+			{
+				const double cs = 0.3;
+				const int nLev = 40;
+				const float lev0 = 1.0f;
+				const int cw = int((vx1 - vx0) / cs) + 1, ch = int((vy1 - vy0) / cs) + 1;
+				std::vector<uint64_t> occ(size_t(cw) * ch, 0);
+				// Intensity (if available): trunks and thick branches reflect much more than twigs and
+				// shrubs, so only bright returns build the columns. Threshold relative to the
+				// vegetation of this cloud (sensors differ): 80th percentile above the understory.
+				const float* inten = in.intensity;
+				float iThr = -1e30f;
+				if (inten)
+				{
+					std::vector<float> vi;
+					for (size_t i = 0; i < n; i += 7)
+						if (res.hag[i] > p.understoryHeight)
+							vi.push_back(inten[i]);
+					if (vi.size() > 100)
+					{
+						std::nth_element(vi.begin(), vi.begin() + vi.size() * 8 / 10, vi.end());
+						iThr = vi[vi.size() * 8 / 10];
+						log << "Trunk detection with intensity: bright returns >= " << iThr << "\n";
+					}
+				}
+				if (inten && iThr > -1e30f)
+				{
+					for (size_t i = 0; i < n; ++i)
+					{
+						if (inten[i] < iThr)
+							continue;
+						const int l = int((res.hag[i] - lev0) / cs);
+						if (l < 0 || l >= nLev)
+							continue;
+						const int c = std::min(cw - 1, std::max(0, int((pts[i][0] - vx0) / cs))), r = std::min(ch - 1, std::max(0, int((pts[i][1] - vy0) / cs)));
+						occ[size_t(r) * cw + c] |= (uint64_t(1) << l);
+					}
+				}
+				else
+					for (size_t i = 0; i < nv; ++i)
+					{
+						const int l = int((vh[i] - lev0) / cs);
+						if (l < 0 || l >= nLev)
+							continue;
+						const int c = std::min(cw - 1, int((vox.centroid[i][0] - vx0) / cs)), r = std::min(ch - 1, int((vox.centroid[i][1] - vy0) / cs));
+						occ[size_t(r) * cw + c] |= (uint64_t(1) << l);
+					}
+				// longest run of levels (one empty level tolerated)
+				std::vector<uint8_t> runLo(occ.size(), 0), runHi(occ.size(), 0);
+				std::vector<char> cand(occ.size(), 0);
+				const int minRun = 7; // 2.1 m
+				for (size_t k = 0; k < occ.size(); ++k)
+				{
+					const uint64_t m = occ[k];
+					if (!m)
+						continue;
+					int bestLo = 0, bestLen = 0, lo = -1, last = -10;
+					for (int l = 0; l < nLev; ++l)
+						if (m & (uint64_t(1) << l))
+						{
+							if (l - last > 2)
+								lo = l;
+							last = l;
+							if (l - lo + 1 > bestLen)
+							{
+								bestLen = l - lo + 1;
+								bestLo = lo;
+							}
+						}
+					// a trunk reaches down close to the ground (vertical branches in a crown do not)
+					if (bestLen >= minRun && lev0 + bestLo * cs <= p.maxStemBaseH + 1.0)
+					{
+						cand[k] = 1;
+						runLo[k] = uint8_t(bestLo);
+						runHi[k] = uint8_t(bestLo + bestLen - 1);
+					}
+				}
+				// candidate columns -> trunks (8-connected, narrow)
+				std::vector<int> compOf(occ.size(), -1);
+				std::vector<std::vector<size_t>> comps;
+				for (size_t k = 0; k < occ.size(); ++k)
+				{
+					if (!cand[k] || compOf[k] >= 0)
+						continue;
+					std::vector<size_t> q{k};
+					compOf[k] = int(comps.size());
+					for (size_t h = 0; h < q.size(); ++h)
+					{
+						const int r = int(q[h] / cw), c = int(q[h] % cw);
+						for (int dr = -1; dr <= 1; ++dr)
+							for (int dc = -1; dc <= 1; ++dc)
+							{
+								int rr = r + dr, cc = c + dc;
+								if (rr < 0 || cc < 0 || rr >= ch || cc >= cw)
+									continue;
+								size_t kk = size_t(rr) * cw + cc;
+								if (cand[kk] && compOf[kk] < 0)
+								{
+									compOf[kk] = int(comps.size());
+									q.push_back(kk);
+								}
+							}
+					}
+					comps.push_back(std::move(q));
+				}
+				std::vector<std::vector<uint32_t>> compVox(comps.size());
+				for (size_t i = 0; i < nv; ++i)
+				{
+					const int c = std::min(cw - 1, int((vox.centroid[i][0] - vx0) / cs)), r = std::min(ch - 1, int((vox.centroid[i][1] - vy0) / cs));
+					const size_t k = size_t(r) * cw + c;
+					if (compOf[k] < 0)
+						continue;
+					const int l = int((vh[i] - lev0) / cs);
+					if (l >= runLo[k] && l <= runHi[k])
+						compVox[compOf[k]].push_back(uint32_t(i));
+				}
+				size_t nLine = 0;
+				for (size_t ci = 0; ci < comps.size(); ++ci)
+				{
+					int c0 = 1 << 30, c1 = -1, r0 = 1 << 30, r1 = -1;
+					for (size_t k : comps[ci])
+					{
+						c0 = std::min(c0, int(k % cw));
+						c1 = std::max(c1, int(k % cw));
+						r0 = std::min(r0, int(k / cw));
+						r1 = std::max(r1, int(k / cw));
+					}
+					if ((c1 - c0 + 1) * cs > 1.2 || (r1 - r0 + 1) * cs > 1.2 || compVox[ci].size() < 8)
+						continue; // not a trunk (thicket, wall)
+					const auto& vv = compVox[ci];
+					Stem st;
+					st.hMin = 1e9;
+					st.hMax = -1e9;
+					for (auto v : vv)
+					{
+						st.hMin = std::min<double>(st.hMin, vh[v]);
+						st.hMax = std::max<double>(st.hMax, vh[v]);
+					}
+					// shrubs and young growth below the canopy are not trunks
+					if (st.hMax - st.hMin < 2.5 || st.hMax < std::max(4.5, p.understoryHeight + 2.0))
+						continue;
+					fitAxis(st, vv.size(), [&](size_t k, double& x, double& y, double& h) {
+						x = vox.centroid[vv[k]][0];
+						y = vox.centroid[vv[k]][1];
+						h = vh[vv[k]];
+					});
+					// thin: horizontal scatter around the axis
+					double ss = 0;
+					for (auto v : vv)
+					{
+						const double dx = vox.centroid[v][0] - st.axisX(vh[v]), dy = vox.centroid[v][1] - st.axisY(vh[v]);
+						ss += dx * dx + dy * dy;
+					}
+					if (std::sqrt(ss / vv.size()) > 0.25)
+						continue;
+					// already found as a stem (arcs)?
+					bool dup = false;
+					const double hm = 0.5 * (st.hMin + st.hMax);
+					for (auto& o : stems)
+						if (std::hypot(o.axisX(hm) - st.axisX(hm), o.axisY(hm) - st.axisY(hm)) < 0.5)
+						{
+							o.seedVoxels.insert(o.seedVoxels.end(), vv.begin(), vv.end());
+							dup = true;
+							break;
+						}
+					if (dup)
+						continue;
+					st.seedVoxels = vv;
+					st.fromLine = true;
+					stems.push_back(std::move(st));
+					++nLine;
+				}
+				log << "Trunks seen from above (vertical lines): " << nLine << "\n";
+			}
+
+			// voxels around every top
+			std::vector<std::vector<uint32_t>> topSeeds(nTops);
+			std::vector<std::array<float, 2>> topXY(nTops);
+			for (size_t k = 0; k < nTops; ++k)
+			{
+				const int cell = cm.peakCell[k];
+				topXY[k] = {float(vx0 + (cell % gw + 0.5) * g), float(vy0 + (cell / gw + 0.5) * g)};
+			}
+			for (size_t i = 0; i < nv; ++i)
+			{
+				const int k = cm.region[cellOf(vox.centroid[i][0], vox.centroid[i][1])];
+				if (k < 0)
+					continue;
+				if (vh[i] >= cm.peakH[k] - 1.5f &&
+				    std::hypot(vox.centroid[i][0] - topXY[k][0], vox.centroid[i][1] - topXY[k][1]) <= 1.0f)
+					topSeeds[k].push_back(uint32_t(i));
+			}
+			// a detected stem below a crown belongs to that crown's tree
+			std::vector<int> stemOfTop(nTops, -1);
+			size_t joined = 0;
+			// several trunks under one crown: the tallest one carries it (the others are trees
+			// below the canopy)
+			for (size_t s = 0; s < stems.size(); ++s)
+			{
+				const Stem& st = stems[s];
+				const int k = cm.region[cellOf(float(st.axisX(st.hMax)), float(st.axisY(st.hMax)))];
+				if (k < 0 || st.hMax >= cm.peakH[k])
+					continue;
+				if (stemOfTop[k] < 0)
+					stemOfTop[k] = int(s);
+				else
+				{
+					const Stem& o = stems[stemOfTop[k]];
+					const double ds = std::hypot(st.axisX(st.hMax) - topXY[k][0], st.axisY(st.hMax) - topXY[k][1]);
+					const double dO = std::hypot(o.axisX(o.hMax) - topXY[k][0], o.axisY(o.hMax) - topXY[k][1]);
+					if (st.hMax > o.hMax + 1.0 || (std::abs(st.hMax - o.hMax) <= 1.0 && ds < dO))
+						stemOfTop[k] = int(s);
+				}
+			}
+			for (size_t k = 0; k < nTops; ++k)
+				if (stemOfTop[k] >= 0)
+				{
+					auto& sv = stems[stemOfTop[k]].seedVoxels;
+					sv.insert(sv.end(), topSeeds[k].begin(), topSeeds[k].end());
+					++joined;
+				}
+			size_t added = 0;
+			for (size_t k = 0; k < nTops; ++k)
+			{
+				if (stemOfTop[k] >= 0 || topSeeds[k].empty())
+					continue;
+				Stem st;
+				st.fromTop = true;
+				st.ax = topXY[k][0];
+				st.ay = topXY[k][1];
+				st.hMin = 0;
+				st.hMax = cm.peakH[k];
+				st.seedVoxels = std::move(topSeeds[k]);
+				stems.push_back(std::move(st));
+				++added;
+			}
+			log << "Tree tops (canopy height model): " << nTops << ", with a detected stem: " << joined << ", seeded from the top: " << added << "\n";
+		}
+
 		// ---- 4. graph growing
 		progress(35, "Building neighbourhood graph");
 		std::vector<uint32_t> nodeOf(nv, std::numeric_limits<uint32_t>::max());
@@ -1242,6 +1676,9 @@ static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progre
 				}
 				for (auto nd : stems[s].seedNodes)
 					seed(nd, s);
+				for (auto v : stems[s].seedVoxels)
+					if (nodeOf[v] != NONE)
+						seed(nodeOf[v], s);
 			}
 			size_t settled = 0;
 			while (!pq.empty())
@@ -1312,7 +1749,8 @@ static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progre
 		// descending again (path max height far above the point) is the trunk of a tree
 		// whose stem was not detected - otherwise its whole crown would be merged into the
 		// neighbour. Such trunks become new seeds and the growing is repeated.
-		const int maxRounds = p.descentRounds;
+		// (aerial data: trees grow down from their tops, every trunk is reached by descending)
+		const int maxRounds = p.aerial ? 0 : p.descentRounds;
 		for (int round = 0; round <= maxRounds; ++round)
 		{
 			progress(50 + round * 10, round == 0 ? "Growing trees from stems" : "Re-growing with recovered stems");
@@ -1403,6 +1841,70 @@ static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progre
 			log << "Hidden stems recovered (round " << (round + 1) << "): " << added << "\n";
 			if (!added)
 				break;
+		}
+
+		// aerial data: a crown part grown from its own top but without any trunk below it, touching
+		// a tree with a trunk, is a part of that tree (wide deciduous crowns have several tops)
+		if (p.aerial && !stems.empty())
+		{
+			const size_t ns2 = stems.size();
+			for (int pass = 0; pass < 3; ++pass)
+			{
+				std::vector<float> lo(ns2, 1e9f), hi(ns2, -1e9f);
+				std::vector<std::array<float, 4>> bb(ns2, {1e9f, 1e9f, -1e9f, -1e9f});
+				for (size_t i = 0; i < nn; ++i)
+					if (label[i] >= 0)
+					{
+						const int32_t L = label[i];
+						lo[L] = std::min(lo[L], NH[i]);
+						hi[L] = std::max(hi[L], NH[i]);
+						bb[L] = {std::min(bb[L][0], NP[i][0]), std::min(bb[L][1], NP[i][1]), std::max(bb[L][2], NP[i][0]), std::max(bb[L][3], NP[i][1])};
+					}
+				// the trunk of N ends below the middle part of the crown F (a taller crown may sit
+				// on a trunk that was found only up to its first branches)
+				auto trunkUnder = [&](int32_t F, int32_t N) {
+					const Stem& st = stems[N];
+					const double x = st.axisX(st.hMax), y = st.axisY(st.hMax);
+					const float mx = 0.2f * (bb[F][2] - bb[F][0]), my = 0.2f * (bb[F][3] - bb[F][1]);
+					return x > bb[F][0] + mx && x < bb[F][2] - mx && y > bb[F][1] + my && y < bb[F][3] - my;
+				};
+				std::map<std::pair<int32_t, int32_t>, size_t> contact;
+				for (size_t i = 0; i < nn; ++i)
+				{
+					if (label[i] < 0 || !stems[label[i]].fromTop)
+						continue;
+					for (int k = 0; k < K; ++k)
+					{
+						uint32_t j = nbr[i * K + k];
+						if (j == NONE)
+							break;
+						if (label[j] >= 0 && label[j] != label[i] && !stems[label[j]].fromTop)
+							contact[{label[i], label[j]}]++;
+					}
+				}
+				std::vector<int32_t> into(ns2, -1);
+				std::vector<size_t> best(ns2, 0);
+				for (auto& kv : contact)
+				{
+					const int32_t F = kv.first.first, N = kv.first.second;
+					const bool noTrunk = lo[F] > std::max(5.0f, 0.4f * hi[F]);
+					if (noTrunk && kv.second >= 10 && kv.second > best[F] && (hi[F] <= hi[N] + 3.0f || trunkUnder(F, N)))
+					{
+						best[F] = kv.second;
+						into[F] = N;
+					}
+				}
+				size_t merged = 0;
+				for (size_t i = 0; i < nn; ++i)
+					if (label[i] >= 0 && into[label[i]] >= 0)
+						label[i] = into[label[i]];
+				for (size_t s = 0; s < ns2; ++s)
+					if (into[s] >= 0)
+						++merged;
+				if (!merged)
+					break;
+				log << "Crown parts without a trunk joined to a neighbouring tree: " << merged << "\n";
+			}
 		}
 
 		// ---- 5. understory
@@ -1509,16 +2011,33 @@ static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progre
 				lMaxH[label[i]] = std::max(lMaxH[label[i]], NH[i]);
 				lCount[label[i]] += vox.count[nodes[i]];
 			}
+		// aerial data: a "tree" without vertical extent hangs in the air (wires, birds, a top
+		// without the rest of the tree)
+		std::vector<float> lMinH(nLabels, 1e9f);
+		for (size_t i = 0; i < nn; ++i)
+			if (label[i] >= 0)
+				lMinH[label[i]] = std::min(lMinH[label[i]], NH[i]);
+		size_t floating = 0;
 		std::vector<int32_t> finalId(nLabels, 0);
 		int32_t tid = 0;
 		for (int32_t l = 0; l < nLabels; ++l)
 			if (lCount[l] > 0 && lMaxH[l] >= p.minTreeHeight)
+			{
+				if (p.aerial && lMaxH[l] - lMinH[l] < std::max(2.0f, 0.25f * lMaxH[l]))
+				{
+					++floating;
+					continue;
+				}
 				finalId[l] = ++tid;
+			}
+		if (floating)
+			log << "Objects without vertical extent removed (wires, noise): " << floating << "\n";
 		for (size_t i = 0; i < nn; ++i)
 			if (label[i] >= 0 && finalId[label[i]] == 0)
 			{
+				// small trees -> understory; things in the air (wires) stay unclassified
+				ncls[i] = lMaxH[label[i]] >= p.minTreeHeight ? CLS_UNCLASSIFIED : CLS_UNDERSTORY;
 				label[i] = -1;
-				ncls[i] = CLS_UNDERSTORY;
 			}
 
 		res.trees.resize(tid);
@@ -1566,7 +2085,7 @@ static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progre
 					}
 				}
 			}
-			if (l < int32_t(stems.size()))
+			if (l < int32_t(stems.size()) && !stems[l].fromTop)
 			{
 				const Stem& st = stems[l];
 				T.stemDetected = true;
@@ -3063,18 +3582,20 @@ static std::vector<float> hagImpl(const PointsIn& in, const uint8_t* cls, const 
 	return hag;
 }
 
-Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress, const ExternalGround* ground)
+Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress, const ExternalGround* ground, const float* intensity)
 {
 	PointsIn in;
 	in.dbl = xyz;
 	in.n = n;
+	in.intensity = intensity;
 	return segmentImpl(in, p, progress, ground);
 }
-Result segment(const float* xyz, size_t n, const Params& p, ProgressFn progress, const ExternalGround* ground)
+Result segment(const float* xyz, size_t n, const Params& p, ProgressFn progress, const ExternalGround* ground, const float* intensity)
 {
 	PointsIn in;
 	in.flt = xyz;
 	in.n = n;
+	in.intensity = intensity;
 	return segmentImpl(in, p, progress, ground);
 }
 Analysis analyzeTrees(const double* xyz, size_t n, const int32_t* treeId, const uint8_t* cls, const AnalysisParams& p, ProgressFn progress,
@@ -3112,10 +3633,10 @@ std::vector<float> heightAboveGround(const float* xyz, size_t n, const uint8_t* 
 // tiled segmentation (large clouds)
 
 Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPointsPerTile, double overlap, ProgressFn progressFn,
-                    const ExternalGround* ground)
+                    const ExternalGround* ground, const float* intensity)
 {
 	if (n == 0 || maxPointsPerTile == 0 || n <= maxPointsPerTile)
-		return segment(xyz, n, p, progressFn, ground);
+		return segment(xyz, n, p, progressFn, ground, intensity);
 
 	Result res;
 	std::ostringstream log;
@@ -3173,6 +3694,7 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 			return j * nx + i;
 		};
 		const int nRect = nx * ny;
+		const double openOverlap = std::min(overlap, 3.0); // tiles of open areas (no tree tops)
 
 		// ---- canopy height model and tile boundaries routed through canopy gaps
 		// The straight tile borders are replaced by seams that follow the lowest canopy (gaps between
@@ -3581,27 +4103,61 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 				}
 			const double openDens = std::max(1.0, os2 / std::max(1.0, os1)) / (g * g);
 			const double To = std::max({4.0, T, std::sqrt(double(maxPointsPerTile) / openDens) - 2 * overlap});
-			const int nxo = int(std::ceil(gw * g / To)) + 1;
-			std::map<int, int> openTile;
-			std::map<int, char> openHasPts;
+			const int nxo = int(std::ceil(gw * g / To)) + 1, nyo = int(std::ceil(gh * g / To)) + 1;
+			// open areas need little context (no tree tops there): small overlap; a block whose
+			// extended box would hold too many points is split in four
+			const int ovo = int(std::ceil(openOverlap / g));
+			auto openExtPoints = [&](int c0, int r0, int c1, int r1) {
+				c0 = std::max(0, c0 - ovo);
+				r0 = std::max(0, r0 - ovo);
+				c1 = std::min(gw, c1 + 1 + ovo);
+				r1 = std::min(gh, r1 + 1 + ovo);
+				return double(II[size_t(r1) * (gw + 1) + c1] - II[size_t(r0) * (gw + 1) + c1] - II[size_t(r1) * (gw + 1) + c0] +
+				              II[size_t(r0) * (gw + 1) + c0]);
+			};
 			int nOpen = 0;
-			for (int r = 0; r < gh; ++r)
-				for (int c = 0; c < gw; ++c)
-				{
-					const size_t cell = size_t(r) * gw + c;
-					if (label[cell] >= 0)
-						continue;
-					const int rect = int((r + 0.5) * g / To) * nxo + int((c + 0.5) * g / To);
-					auto it = openTile.find(rect);
-					if (it == openTile.end())
-						it = openTile.emplace(rect, nt++).first;
-					label[cell] = it->second;
-					if (cellPts[cell] && !openHasPts[it->second])
+			std::function<void(int, int, int, int)> openBlock = [&](int c0, int r0, int c1, int r1) {
+				bool any = false;
+				for (int r = r0; r <= r1 && !any; ++r)
+					for (int c = c0; c <= c1; ++c)
 					{
-						openHasPts[it->second] = 1;
-						++nOpen;
+						const size_t cell = size_t(r) * gw + c;
+						if (label[cell] < 0 && cellPts[cell])
+						{
+							any = true;
+							break;
+						}
 					}
+				if (!any)
+					return;
+				if (openExtPoints(c0, r0, c1, r1) > double(maxPointsPerTile) && (c1 - c0 + 1) * g > 8 && (r1 - r0 + 1) * g > 8)
+				{
+					const int cm = (c0 + c1) / 2, rm = (r0 + r1) / 2;
+					openBlock(c0, r0, cm, rm);
+					openBlock(cm + 1, r0, c1, rm);
+					openBlock(c0, rm + 1, cm, r1);
+					openBlock(cm + 1, rm + 1, c1, r1);
+					return;
 				}
+				const int id = nt++;
+				++nOpen;
+				for (int r = r0; r <= r1; ++r)
+					for (int c = c0; c <= c1; ++c)
+						if (label[size_t(r) * gw + c] < 0)
+							label[size_t(r) * gw + c] = id;
+			};
+			const int cpb = std::max(1, int(To / g));
+			for (int bj = 0; bj < nyo; ++bj)
+				for (int bi = 0; bi < nxo; ++bi)
+				{
+					const int c0 = bi * cpb, r0 = bj * cpb;
+					if (c0 >= gw || r0 >= gh)
+						continue;
+					openBlock(c0, r0, std::min(gw - 1, c0 + cpb - 1), std::min(gh - 1, r0 + cpb - 1));
+				}
+			for (size_t c = 0; c < ncell; ++c)
+				if (label[c] < 0)
+					label[c] = 0; // cells without points
 			if (nOpen)
 				log << "Open areas without canopy: " << nOpen << " extra tiles\n";
 		}
@@ -3747,7 +4303,8 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 				if (coreCount[tile] == 0)
 					continue; // empty core
 				const auto& bx = coreBox[tile];
-				const double ex0 = bx[0] - overlap, ey0 = bx[1] - overlap, ex1 = bx[2] + overlap, ey1 = bx[3] + overlap;
+				const double ov = tile >= ntCrown ? openOverlap : overlap;
+				const double ex0 = bx[0] - ov, ey0 = bx[1] - ov, ex1 = bx[2] + ov, ey1 = bx[3] + ov;
 				// gather points of the extended tile from the rectangular tiles it touches
 				std::vector<uint32_t> idx;
 				const int i0 = std::max(0, int((ex0 - x0) / T)), i1 = std::min(nx - 1, int((ex1 - x0) / T));
@@ -3783,14 +4340,22 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 					eg.alignHeight = ground->alignHeight;
 				}
 				const int done = tile;
+				std::vector<float> subI;
+				if (intensity)
+				{
+					subI.resize(idx.size());
+					for (size_t k = 0; k < idx.size(); ++k)
+						subI[k] = intensity[idx[k]];
+				}
 				Result r = segment(
 				    sub.data(), idx.size(), p,
 				    [&](int pct, const std::string& msg) {
 					    progress(int((done + pct / 100.0) * 100.0 / nt), "Tile " + std::to_string(done + 1) + "/" + std::to_string(nt) + ": " + msg);
 					    return true;
 				    },
-				    eg.n ? &eg : nullptr);
+				    eg.n ? &eg : nullptr, intensity ? subI.data() : nullptr);
 				std::vector<float>().swap(sub);
+				std::vector<float>().swap(subI);
 				if (r.cancelled)
 					throw Cancelled{};
 				// trees whose stem base lies in the core of this tile

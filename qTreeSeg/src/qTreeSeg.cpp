@@ -537,6 +537,15 @@ struct CommandTreeSeg : public ccCommandLineInterface::Command
 				cmd.arguments().pop_front();
 				joint = true;
 			}
+			else if (ccCommandLineInterface::IsCommand(arg, "AERIAL"))
+			{
+				// drone / airborne data: trees from their tops (must come before -VOXEL etc. to keep them)
+				cmd.arguments().pop_front();
+				p.aerial = true;
+				p.voxelSize = 0.15;
+				p.graphRadius = 0.6;
+				p.understoryDist = 3.0;
+			}
 			else if (ccCommandLineInterface::IsCommand(arg, "CSV"))
 			{
 				if (!takeStr(csv))
@@ -575,7 +584,25 @@ struct CommandTreeSeg : public ccCommandLineInterface::Command
 			if (!J.build())
 				return cmd.error("Not enough memory");
 			const QString base = set.size() > 1 ? QString(set.front()->basename + "_JOINT") : set.front()->basename;
-			treeseg::Result r = treeseg::segmentTiled(J.xyz, J.n, p, size_t(tileMillions * 1e6), tileOverlap);
+			std::vector<float> inten;
+			if (p.aerial)
+			{
+				bool all = true;
+				for (ccPointCloud* pc : J.clouds)
+					all &= getSF(pc, "Intensity") != nullptr;
+				if (all)
+				{
+					inten.resize(J.n);
+					for (size_t k = 0; k < J.clouds.size(); ++k)
+					{
+						CCCoreLib::ScalarField* sf = getSF(J.clouds[k], "Intensity");
+						for (unsigned i = 0; i < J.clouds[k]->size(); ++i)
+							inten[J.offset[k] + i] = sf->getValue(i);
+					}
+				}
+			}
+			treeseg::Result r = treeseg::segmentTiled(J.xyz, J.n, p, size_t(tileMillions * 1e6), tileOverlap, nullptr, nullptr,
+			                                          inten.empty() ? nullptr : inten.data());
 			for (const QString& line : QString::fromStdString(r.log).split('\n', Qt::SkipEmptyParts))
 				cmd.print("[TreeSeg] " + line);
 			if (r.cancelled || r.treeId.size() != J.n)
@@ -754,12 +781,44 @@ bool segmentJoint(ccMainAppInterface* m_app, const Joint& J, const TreeSegDialog
 		return false;
 	if (J.clouds.size() > 1)
 		m_app->dispToConsole(QString("[TreeSeg] %1 mračien sa spracuje spolu (%2 bodov)").arg(J.clouds.size()).arg(n));
+	// intensity of all clouds (aerial data: bright returns = trunks)
+	std::vector<float> intensity;
+	if (dlg.useIntensity() && dlg.params().aerial)
+	{
+		bool all = true;
+		for (ccPointCloud* pc : J.clouds)
+			all &= getSF(pc, "Intensity") != nullptr;
+		if (all)
+		{
+			try
+			{
+				intensity.resize(n);
+				for (size_t k = 0; k < J.clouds.size(); ++k)
+				{
+					CCCoreLib::ScalarField* sf = getSF(J.clouds[k], "Intensity");
+					for (unsigned i = 0; i < J.clouds[k]->size(); ++i)
+					{
+						ScalarType v = sf->getValue(i);
+						intensity[J.offset[k] + i] = std::isfinite(v) ? float(v) : 0.f;
+					}
+				}
+				m_app->dispToConsole("[TreeSeg] Kmene sa hľadajú aj podľa intenzity");
+			}
+			catch (const std::bad_alloc&)
+			{
+				intensity.clear();
+			}
+		}
+		else
+			m_app->dispToConsole("[TreeSeg] Mračno nemá pole 'Intensity' – kmene sa hľadajú len podľa tvaru", ccMainAppInterface::WRN_CONSOLE_MESSAGE);
+	}
 	QElapsedTimer timer;
 	timer.start();
 	QString error;
 	bool ok = runWithProgress(m_app->getMainWindow(), QString("Segmentácia '%1' (%2 bodov)").arg(J.name()).arg(n),
 	                          [&](const treeseg::ProgressFn& pf) {
-		                          result = treeseg::segmentTiled(J.xyz, n, params, dlg.tilePoints(), dlg.tileOverlap(), pf, eg.n ? &eg : nullptr);
+		                          result = treeseg::segmentTiled(J.xyz, n, params, dlg.tilePoints(), dlg.tileOverlap(), pf, eg.n ? &eg : nullptr,
+		                                                         intensity.empty() ? nullptr : intensity.data());
 	                          },
 	                          error);
 	diagLog("Worker finished: " + QString::fromStdString(result.log).replace('\n', " | ") + error);
@@ -806,7 +865,8 @@ void qTreeSeg::doSegmentation()
 		return;
 	}
 	diagLog(QString("Segmentation started, %1 cloud(s) selected").arg(clouds.size()));
-	std::vector<ccPointCloud*> groundCandidates = groundCandidatesFor(m_app, clouds);
+	// (the selected clouds themselves too: drone data often has its ground class already)
+	std::vector<ccPointCloud*> groundCandidates = groundCandidatesFor(m_app, {});
 	TreeSegDialog dlg(m_app->getMainWindow(), groundCandidates);
 	dlg.setCloudCount(int(clouds.size()));
 	if (!dlg.exec())

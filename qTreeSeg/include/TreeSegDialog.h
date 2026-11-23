@@ -93,6 +93,8 @@ public:
 	int groundClass() const;
 	bool alignGroundHeight() const;
 	bool addHeightField() const;
+	//! use the 'Intensity' scalar field (aerial data: bright returns = trunks)
+	bool useIntensity() const;
 	bool splitTrees() const;
 	bool exportUnderstory() const;
 	QString csvPath() const;
@@ -119,6 +121,8 @@ private:
 	QComboBox* m_preset;
 
 	QDoubleSpinBox* m_voxel;
+	QComboBox* m_dataType;
+	QCheckBox* m_useIntensity;
 	QDoubleSpinBox* m_groundTol;
 	QDoubleSpinBox* m_verticality;
 	QDoubleSpinBox* m_minStemLength;

@@ -59,6 +59,13 @@ Po segmentácii vždy prebehne **kontrola kvality** a pridá sa scalar field `Tr
 
 Voliteľne vie exportovať každý strom ako samostatné mračno, terén a podrast ako samostatné mračná, CSV tabuľku stromov, DXF výkres a PDF report.
 
+**Letecký sken (dron, ALS):** pri skenoch zhora zvoľ *Typ dát → Letecký sken zhora* (alebo predvoľbu *Dron / letecký sken zhora*). Kmene sú zhora vidieť len riedko, preto stromy rastú od **vrcholov korún** z mapy výšok porastu. Kmene, ktoré vidieť (najmä bez lístia), sa nájdu ako zvislé čiary bodov a pripoja sa ku korune nad nimi. Pomáha **intenzita** (pole `Intensity`): kmene a hrubé konáre odrážajú výrazne viac ako konáriky a kríky, takže kmene sa hľadajú len z jasných bodov a falošné „kmene“ v krovinách odpadnú. Prah sa určí automaticky. Ďalej platí:
+- časti koruny bez kmeňa, ktoré sa dotýkajú stromu s kmeňom, sa k nemu pripoja (široké listnaté koruny majú viac vrcholov);
+- objekty bez výškového rozsahu (drôty vedení, šum) sa vyradia;
+- ak má mračno z dronu klasifikovaný terén (trieda 2), zvoľ v *Teréne* to isté mračno, pole `Classification` a triedu 2.
+
+Pri zmene typu dát sa nastaví voxel 0,15 m, medzera grafu 0,6 m a vzdialenosť podrastu 3 m. V príkazovom riadku je to prepínač `-AERIAL`.
+
 ### 2. Export DXF / CSV z TreeID
 Vytvorí výkres, tabuľku a PDF report z už segmentovaného mračna bez nového výpočtu, napríklad po ručných úpravách. Použije `TreeID` a ak existuje, aj `TreeClass`. Terén pre výkres môže byť z bodov terénu samotného mračna alebo z klasifikovaného mračna (letecký lidar). Voliteľne aktualizuje LAS klasifikáciu podľa upravených `TreeID` / `TreeClass`.
 
@@ -133,9 +140,9 @@ Každú položku je možné vypnúť.
 ### Príkazový riadok
 
 ```
-CloudCompare -SILENT -O mracno.laz [-O mracno2.laz] -TREESEG [-VOXEL 0.05] [-MIN_TREE_HEIGHT 3] [-UNDERSTORY_HEIGHT 2.5] [-TILE_POINTS 20] [-TILE_OVERLAP 12] [-FIRST_ID 1] [-JOINT] [-CSV stromy.csv] [-DXF stromy.dxf] [-PDF report.pdf] -SAVE_CLOUDS
+CloudCompare -SILENT -O mracno.laz [-O mracno2.laz] -TREESEG [-VOXEL 0.05] [-MIN_TREE_HEIGHT 3] [-UNDERSTORY_HEIGHT 2.5] [-TILE_POINTS 20] [-TILE_OVERLAP 12] [-FIRST_ID 1] [-JOINT] [-AERIAL] [-CSV stromy.csv] [-DXF stromy.dxf] [-PDF report.pdf] -SAVE_CLOUDS
 ```
-`-JOINT` spracuje všetky načítané mračná spolu (dlaždice jedného územia).
+`-JOINT` spracuje všetky načítané mračná spolu (dlaždice jedného územia). `-AERIAL` je režim pre letecké skeny (dron, ALS); treba ho zadať pred `-VOXEL` a ďalšie parametre.
 
 ## Algoritmus
 
