@@ -162,8 +162,18 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	next->setMaximumWidth(36);
 
 	m_view = new QComboBox;
-	m_view->addItems({"Všetko", "Len stromy", "Len aktívny strom", "Aktívny strom + susedia"});
-	m_view->setToolTip("Ktoré body sú zobrazené. Polygón mení len zobrazené body.");
+	m_view->addItems({"Všetko", "Len stromy", "Len aktívny strom", "Aktívny strom + susedia", "Aktívny strom + okolie"});
+	m_view->setToolTip("Ktoré body sú zobrazené. Polygón mení len zobrazené body.\n"
+	                   "Okolie: všetky body do zadanej vzdialenosti od aktívneho stromu (aj nepriradené a podrast, bez terénu) –\n"
+	                   "napr. na doplnenie chýbajúcej časti koruny polygónom a tlačidlom → Aktívny.");
+	m_surround = new QDoubleSpinBox;
+	m_surround->setRange(0.5, 50.0);
+	m_surround->setDecimals(1);
+	m_surround->setSingleStep(1.0);
+	m_surround->setValue(5.0);
+	m_surround->setSuffix(" m");
+	m_surround->setToolTip("Šírka okolia okolo aktívneho stromu");
+	m_surround->setEnabled(false);
 
 	m_btnPick = modeButton("Vybrať", "Klik na bod stromu = aktívny strom");
 	m_btnPoly = modeButton("Polygón", "Ľavý klik = bod polygónu, pravý klik = uzavrieť (Esc = zrušiť). Kamera je počas kreslenia zamknutá.");
@@ -184,6 +194,8 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	m_splitParts->setToolTip("Počet častí (auto = citlivejšia detekcia kmeňov)");
 	auto* split = button("Rozdeliť", "Automaticky rozdeliť aktívny strom");
 	auto* renum = button("Prečíslovať…", "Prečíslovať všetky stromy podľa polohy");
+	auto* delTree = button("Zrušiť strom", "Aktívny strom prestane byť stromom: body budú nezaradené (TreeID 0, TreeClass 0), nie podrast.\n"
+	                                      "Napr. stĺp, budova alebo iný objekt, ktorý nie je strom ani podrast.");
 	m_btnUndo = button("Späť", "Vrátiť poslednú úpravu");
 	auto* done = button("Hotovo", "Ukončiť editor (úpravy zostanú v TreeID)");
 
@@ -201,6 +213,7 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	auto* view = new QHBoxLayout;
 	view->addWidget(new QLabel("Zobraziť:"));
 	view->addWidget(m_view, 1);
+	view->addWidget(m_surround);
 	auto* mode = new QHBoxLayout;
 	mode->addWidget(m_btnPick);
 	mode->addWidget(m_btnPoly);
@@ -212,6 +225,7 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	auto* more = new QHBoxLayout;
 	more->addWidget(split);
 	more->addWidget(m_splitParts);
+	more->addWidget(delTree);
 	more->addStretch();
 	more->addWidget(renum);
 	auto* end = new QHBoxLayout;
@@ -249,9 +263,17 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	connect(prev, &QPushButton::clicked, this, [this]() { stepActive(-1); });
 	connect(next, &QPushButton::clicked, this, [this]() { stepActive(+1); });
 	connect(zoom, &QPushButton::clicked, this, &TreeEditTool::zoomToActive);
-	connect(m_view, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+	connect(m_view, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int v) {
+		m_surround->setEnabled(v == VIEW_SURROUNDING);
 		updateVisibility();
 		refresh();
+	});
+	connect(m_surround, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) {
+		if (m_view->currentIndex() == VIEW_SURROUNDING)
+		{
+			updateVisibility();
+			refresh();
+		}
 	});
 	connect(m_btnPick, &QToolButton::clicked, this, [this]() { setMode(MODE_PICK); });
 	connect(m_btnPoly, &QToolButton::clicked, this, [this]() { setMode(MODE_POLYGON); });
@@ -260,6 +282,7 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	connect(m_btnToNew, &QPushButton::clicked, this, [this]() { assignPolygon(-1); });
 	connect(m_btnToUnder, &QPushButton::clicked, this, [this]() { assignPolygon(0); });
 	connect(split, &QPushButton::clicked, this, &TreeEditTool::autoSplit);
+	connect(delTree, &QPushButton::clicked, this, &TreeEditTool::deleteActiveTree);
 	connect(m_btnNextQc, &QPushButton::clicked, this, &TreeEditTool::nextSuspicious);
 	connect(recalcQc, &QPushButton::clicked, this, [this]() {
 		if (computeQC())
@@ -556,15 +579,15 @@ std::set<int> TreeEditTool::visibleTrees() const
 {
 	std::set<int> shown;
 	int view = m_view->currentIndex();
-	if ((view == VIEW_ACTIVE || view == VIEW_NEIGHBOURS) && (m_active <= 0 || !m_trees.count(m_active)))
+	if ((view == VIEW_ACTIVE || view == VIEW_NEIGHBOURS || view == VIEW_SURROUNDING) && (m_active <= 0 || !m_trees.count(m_active)))
 		view = VIEW_TREES;
-	if (view == VIEW_ACTIVE || view == VIEW_NEIGHBOURS)
+	if (view == VIEW_ACTIVE || view == VIEW_NEIGHBOURS || view == VIEW_SURROUNDING)
 	{
 		shown.insert(m_active);
-		if (view == VIEW_NEIGHBOURS)
+		if (view == VIEW_NEIGHBOURS || view == VIEW_SURROUNDING)
 		{
 			const TreeStat& A = m_trees.at(m_active);
-			const double m = 1.0;
+			const double m = view == VIEW_SURROUNDING ? m_surround->value() : 1.0;
 			for (auto& kv : m_trees)
 			{
 				const TreeStat& B = kv.second;
@@ -586,9 +609,19 @@ void TreeEditTool::updateVisibility()
 	if (vis.size() != n)
 		m_cloud->resetVisibilityArray();
 	int view = m_view->currentIndex();
-	if ((view == VIEW_ACTIVE || view == VIEW_NEIGHBOURS) && (m_active <= 0 || !m_trees.count(m_active)))
+	if ((view == VIEW_ACTIVE || view == VIEW_NEIGHBOURS || view == VIEW_SURROUNDING) && (m_active <= 0 || !m_trees.count(m_active)))
 		view = VIEW_TREES;
 	const std::set<int> shown = visibleTrees();
+	double bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
+	if (view == VIEW_SURROUNDING)
+	{
+		const TreeStat& A = m_trees.at(m_active);
+		const double m = m_surround->value();
+		bx0 = A.minX - m;
+		by0 = A.minY - m;
+		bx1 = A.maxX + m;
+		by1 = A.maxY + m;
+	}
 	for (unsigned i = 0; i < n; ++i)
 	{
 		bool v = true;
@@ -596,6 +629,11 @@ void TreeEditTool::updateVisibility()
 			v = idAt(i) > 0;
 		else if (view == VIEW_ACTIVE || view == VIEW_NEIGHBOURS)
 			v = shown.count(idAt(i)) > 0;
+		else if (view == VIEW_SURROUNDING)
+		{
+			const CCVector3* P = m_cloud->getPoint(i);
+			v = P->x >= bx0 && P->x <= bx1 && P->y >= by0 && P->y <= by1 && clsAt(i) != treeseg::CLS_GROUND;
+		}
 		vis[i] = v ? CCCoreLib::POINT_VISIBLE : CCCoreLib::POINT_HIDDEN;
 	}
 	updateLabels();
@@ -991,6 +1029,30 @@ void TreeEditTool::assignPolygon(int target)
 	clearPolygon();
 	if (target < 0 && !c.idx.empty())
 		m_active = newId;
+	commit(c);
+}
+
+void TreeEditTool::deleteActiveTree()
+{
+	auto it = m_trees.find(m_active);
+	if (it == m_trees.end())
+	{
+		updateInfo("Najprv vyber strom (režim Vybrať, klik na strom)");
+		return;
+	}
+	const int id = m_active;
+	Change c;
+	beginChange(c, QString("Strom %1 zrušený (body nezaradené)").arg(id));
+	for (unsigned i : it->second.idx)
+	{
+		record(c, i);
+		m_sfId->setValue(i, 0);
+		if (m_sfCls)
+			m_sfCls->setValue(i, ScalarType(treeseg::CLS_UNCLASSIFIED));
+	}
+	// next tree becomes active
+	auto nx = std::next(it);
+	m_active = nx != m_trees.end() ? nx->first : (it != m_trees.begin() ? std::prev(it)->first : 0);
 	commit(c);
 }
 

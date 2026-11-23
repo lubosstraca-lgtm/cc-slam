@@ -78,10 +78,11 @@ Interaktívny nástroj priamo v 3D okne (panel vpravo hore). Úpravy sa zapisuj�
 - **Čísla stromov v 3D** pri vrchole každého zobrazeného stromu. Aktívny strom má žlté číslo, stromy na kontrolu červené.
 - **Ďalší podozrivý**: prechádza stromy označené kontrolou kvality, od najzávažnejších. Pri aktívnom strome je červeno vypísaný dôvod. Po úpravách stačí stlačiť *Prepočítať*.
 - **Výber stromu**: režim *Vybrať* a klik na bod stromu. Aktívny strom je žltý, ostatné majú náhodné farby, terén je hnedý a podrast tmavozelený. Tlačidlá ◀ ▶ (alebo PageUp / PageDown) prechádzajú stromy, *Priblížiť* zaostrí kameru na aktívny strom.
-- **Zobraziť**: všetko / len stromy / len aktívny strom / aktívny strom a jeho susedia.
+- **Zobraziť**: všetko / len stromy / len aktívny strom / aktívny strom a jeho susedia / **aktívny strom a okolie**. Okolie ukáže všetky body do zadanej vzdialenosti od aktívneho stromu (predvolene 5 m) vrátane nepriradených bodov a podrastu, bez terénu. Keď sa našla len časť koruny, zvyšok sa doplní polygónom a tlačidlom **→ Aktívny**.
 - **Polygón** (ako nástroj Segment): ľavý klik pridá bod, pravý klik polygón uzavrie, Esc ho zruší. Body vo vnútri polygónu (len z práve zobrazených, cez celú hĺbku pohľadu, voliteľne len v rozsahu **výšky nad terénom**, napríklad 2–100 m bez podrastu) sa dajú priradiť tlačidlami **→ Aktívny**, **→ Nový strom** alebo **→ Podrast**. Terén sa polygónom nikdy nemení. Počas kreslenia je kamera zamknutá; na otáčanie sa prepni na *Vybrať*.
 - **Pripojiť**: klik na iný strom ho pripojí k aktívnemu.
 - **Rozdeliť**: automaticky rozdelí aktívny strom (počet častí alebo „auto“).
+- **Zrušiť strom**: aktívny strom prestane byť stromom a jeho body budú nezaradené (`TreeID` 0, `TreeClass` 0), nie podrast. Hodí sa napríklad pre stĺp alebo budovu. V LAS klasifikácii budú mať triedu 1.
 - **Prečíslovať…**: prečísluje stromy od zadaného čísla podľa polohy (zo severu na juh, zo západu na východ).
 - **Späť** vráti ľubovoľný počet krokov. **Hotovo** editor ukončí a obnoví pôvodné farby mračna.
 

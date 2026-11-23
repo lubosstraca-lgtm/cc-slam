@@ -65,7 +65,8 @@ private:
 		VIEW_ALL = 0,
 		VIEW_TREES = 1,
 		VIEW_ACTIVE = 2,
-		VIEW_NEIGHBOURS = 3
+		VIEW_NEIGHBOURS = 3,
+		VIEW_SURROUNDING = 4 // active tree + all points around it (unassigned too), without terrain
 	};
 	struct TreeStat
 	{
@@ -96,6 +97,7 @@ private:
 	void assignPolygon(int target); // target: >0 tree id, 0 understory, -1 new tree
 	void mergeInto(int otherId);
 	void autoSplit();
+	void deleteActiveTree();
 	void renumber();
 	void undo();
 	void beginChange(Change& c, const QString& what);
@@ -160,6 +162,7 @@ private:
 	QDoubleSpinBox* m_hTo;
 	QLabel* m_status;
 	QComboBox* m_view;
+	QDoubleSpinBox* m_surround;
 	QToolButton* m_btnPick;
 	QToolButton* m_btnMerge;
 	QToolButton* m_btnPoly;
