@@ -29,6 +29,8 @@ int main(int argc, char** argv)
 	in.xyz = xyz.data(); in.n = xyz.size() / 3; in.time = [&tm](size_t i) { return tm[i]; }; in.trajectory = &T;
 	slamnrm::Params p;
 	if (argc > 5) p.workSpacing = float(atof(argv[5]));
+	if (argc > 6) p.consensusK = atoi(argv[6]);
+	if (argc > 7) p.consensusIters = atoi(argv[7]);
 	slamnrm::Output out; slamnrm::Report rep;
 	bool ok = slamnrm::compute(in, p, out, rep, [](const char*, double) { return true; });
 	std::cout << "ok=" << ok << " err=" << rep.error << " n=" << rep.nInput << " work=" << rep.nWork << " suspects=" << rep.nSuspect

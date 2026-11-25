@@ -34,7 +34,8 @@ struct Params
 	float tolMult = 3.0f;      //!< candidate plane must pass the point within max(tolMin, tolMult*sigma)
 	float tolMin = 0.002f;     //!< (m)
 	bool consensus = true;     //!< sign consensus after orientation
-	int consensusIters = 2;
+	int consensusIters = 3;           //!< later passes only revisit the neighbourhoods of flipped points
+	int consensusK = 0;               //!< voting neighbours (0 = k)
 	float consensusAngleDeg = 30.0f;
 	float consensusCoplanar = 0.003f; //!< (m) only neighbours on the same plane vote
 	int transferK = 8;                //!< working points examined per input point
