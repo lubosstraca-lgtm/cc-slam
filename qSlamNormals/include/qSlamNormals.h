@@ -5,6 +5,7 @@
 #include <memory>
 
 class EdgeTool;
+class XRayPanel;
 namespace edgecore
 {
 class Index;
@@ -27,10 +28,13 @@ public:
 private:
 	void doCompute();
 	void doEdgeTool();
+	void doXRay();
 
 	QAction* m_action = nullptr;
 	QAction* m_edgeAction = nullptr;
 	QAction* m_dxfAction = nullptr;
+	QAction* m_xrayAction = nullptr;
+	XRayPanel* m_xray = nullptr;
 	EdgeTool* m_edgeTool = nullptr;
 	//! working index of the edge tool (2 cm voxels + normals), reused while the cloud does not change
 	std::shared_ptr<edgecore::Index> m_edgeIndex;

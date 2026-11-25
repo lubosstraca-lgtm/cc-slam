@@ -134,3 +134,13 @@ v `test/run_core.cpp` (jadro je čisté C++ bez CloudCompare, výsledky sa zhodu
 
 GitHub Actions (`.github/workflows/build-windows.yml`) zostaví DLL oproti CloudCompare `99d4ad28`
 (2.14.beta, Qt 6.8.3, MSVC 2022) a zverejní ho ako release `plugin-beta`.
+
+## X-ray pohľad
+
+*Plugins → qSlamNormals → X-ray pohľad* na vybraných mračnách. Každý bod pridá trochu svetla a nič nič nezakrýva, takže miesta, kde sa body „skladajú“ (steny videné zboku, hrany), svietia. S pohľadom sa dá normálne otáčať, posúvať aj zoomovať. Pôvodné mračná sa počas X-ray skryjú; tlačidlo *Vypnúť* alebo zatvorenie okna ich zase zobrazí.
+
+- **Intenzita**: koľko svetla pridá jeden bod.
+- **Režim**: *Hustota bodov*, alebo *Zvýrazniť plochy videné zboku* (potrebuje normály). V pôdoryse tak vyniknú steny a podlahy so stropmi takmer zmiznú.
+- **Ostrosť**: ako prísne sa vyberajú plochy videné zboku.
+- **Farby mračna**, **veľkosť bodu**, **čierne pozadie**.
+- **Max. bodov**: koľko bodov ide do grafiky (rovnomerne zriedené, približne 20 B na bod).
