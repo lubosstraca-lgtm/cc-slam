@@ -16,6 +16,7 @@ class ccPointCloud;
 class ccPolyline;
 class ccHObject;
 class QCheckBox;
+class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
 class QListWidget;
@@ -64,8 +65,12 @@ private:
 	edgecore::GrowParams growParams() const;
 	edgecore::EdgeParams edgeParams() const;
 	bool traced() const;
+	bool edgeMode() const;
 	bool shapeMode() const;
+	bool roomMode() const;
+	bool openMode() const;
 	bool devMode() const;
+	void updatePanels();
 	bool manualObjects() const;
 	void onToolChanged();
 
@@ -81,6 +86,9 @@ private:
 	void nextObject();
 	void closeShape();
 	bool makeShape(const std::vector<int>& sideIdx, QString& summary, QString& error);
+	bool emitShape(const edgecore::Shape& S, const edgecore::Plane& base, const edgecore::Plane* top, const QString& kindName, QString& summary);
+	void makeRoom(const float click[3]);
+	void makeOpenings(const edgecore::Plane& wall);
 	void updateShapeInfo(const QString& extra = QString());
 	void refreshPlaneList();
 	void rebuildShapePreviews();
@@ -157,9 +165,13 @@ private:
 	QCheckBox* m_hoverOn = nullptr;
 	QLabel* m_cursorLine1 = nullptr;
 	QLabel* m_cursorLine2 = nullptr;
-	QRadioButton* m_toolEdge = nullptr;
-	QRadioButton* m_toolShape = nullptr;
-	QRadioButton* m_toolDev = nullptr;
+	QComboBox* m_tool = nullptr;
+	QWidget* m_roomPanel = nullptr;
+	QDoubleSpinBox* m_minWall = nullptr;
+	QCheckBox* m_roomCeiling = nullptr;
+	QWidget* m_openPanel = nullptr;
+	QDoubleSpinBox* m_openMin = nullptr;
+	int m_openCounter = 0;
 	QWidget* m_devPanel = nullptr;
 	QRadioButton* m_refFit = nullptr;
 	QRadioButton* m_refLevel = nullptr;

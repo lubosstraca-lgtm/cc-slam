@@ -62,7 +62,7 @@ referenčného priesečníka, s rozsahom zhodným s referenciou; jeden klik trv�
 
 ## Útvar z viacerých rovín
 
-V tom istom paneli prepínač *Útvar z viacerých rovín*: klikni podlahu (prípadne aj strop) a bočné roviny okolo
+Nástroj *Útvar z viacerých rovín* (výber nástroja hore v paneli): klikni podlahu (prípadne aj strop) a bočné roviny okolo
 objektu (napr. 4 steny stĺpa), potom **Enter**. Naraz sa dá spracovať aj viac objektov: bočné roviny sa zoskupia
 automaticky podľa toho, ktoré sa dotýkajú, alebo ručne tlačidlom *Ďalší objekt*; podlaha a strop sa k objektu
 priradia podľa orientácie normály a výšky. Vybrané roviny sú v zozname (Delete = odobrať označenú). Rohy sú priesečníky susedných bočných rovín s podlahou / stropom:
@@ -72,6 +72,20 @@ Backspace odoberie poslednú rovinu. S voľbou *Ponechať … podlahu a strop* s
 jeho steny. V konzole sú dĺžky strán, uhly v rohoch, obvod, plocha a výška.
 
 Na stĺpe z presovx_1: 0,708 × 0,698 × 0,708 × 0,701 m, uhly 89,6–90,5°.
+
+## Miestnosť jedným klikom
+
+Nástroj *Miestnosť jedným klikom*: klik na podlahu vnútri miestnosti. Plugin vezme zvislé plochy otočené ku
+kliknutiu, siahajúce od podlahy až pod strop (skrine a priečky, ktoré nesiahajú po strop, sa vynechajú),
+dlhšie ako *Min. dĺžka steny* (stĺpy sa vynechajú), zlúči časti tej istej steny (prechod, dvere s nadpražím)
+a z kliknutého bodu do všetkých smerov hľadá najbližšiu stenu. Z nájdených stien poskladá obrys na úrovni
+podlahy, so stropom hranol (výška miestnosti).
+
+## Otvory v stene
+
+Nástroj *Otvory v stene*: klik na stenu → dvere a okná ako obdĺžniky v rovine steny (vrstva OTVORY), s
+rozmermi a výškou parapetu. Otvor je diera v bodoch steny, cez ktorú skener videl za stenu; tiene nábytku pred
+stenou sa vynechajú. Ak za otvorom nič nevidno, otvor sa označí otáznikom.
 
 ## Odchýlky od roviny
 
@@ -88,7 +102,7 @@ rozpätie, P5 / medián / P95, podiely bodov s odchýlkou do 2 / 5 / 10 / 20 mm 
   polylínií – uzavretý obrys miestnosti, alebo lomená čiara prerušená dverami. Výsledok je nový objekt
   *Spojené hrany*, pôvodné hrany sa skryjú (Späť ich vráti).
 - **Export DXF…** (v paneli alebo *Plugins → Export hrán do DXF…*): DXF R12 s vrstvami HRANY (červená),
-  OBRYS_DOLE (fialová), OBRYS_HORE (modrá), ZVISLE_HRANY (zelená), v globálnych súradniciach; 3D alebo 2D
+  OBRYS_DOLE (fialová), OBRYS_HORE (modrá), ZVISLE_HRANY (zelená), OTVORY (tyrkysová), v globálnych súradniciach; 3D alebo 2D
   pôdorys (Z = 0, zvislé hrany sa vynechajú). Skryté objekty sa neexportujú.
 
 ## Ako to počíta

@@ -3,6 +3,8 @@
 #include "SymEigen3.h"
 #include "nanoflann.hpp"
 
+#include <cstdio>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -1175,6 +1177,425 @@ Deviation deviationFromPlane(const Index& index, const std::vector<uint32_t>& me
 	D.p95 = pct(0.95);
 	D.ok = true;
 	return D;
+}
+
+// ===================================================================================== room from one click
+Room roomFromClick(const Index& index, const Segmentation& seg, const float click[3], const RoomParams& p)
+{
+	Room R;
+	if (!seg.valid())
+	{
+		R.error = "no segmentation";
+		return R;
+	}
+	const int32_t fr = regionAt(index, seg, click);
+	if (fr < 0)
+	{
+		R.error = "click on the floor";
+		return R;
+	}
+	R.floor = planeFromRegion(index, seg, fr, click, 0);
+	if (!R.floor.ok || R.floor.n[2] < 0.866)
+	{
+		R.error = "click on the floor";
+		return R;
+	}
+	const float* X = index.xyz();
+	const float* Nn = index.normals();
+	const double px = click[0], py = click[1];
+	const double hFloor = R.floor.c[2] - (R.floor.n[0] * (px - R.floor.c[0]) + R.floor.n[1] * (py - R.floor.c[1])) / R.floor.n[2];
+
+	// ceiling: lowest horizontal surface facing down above the click, covering it in plan
+	double hCeil = 0;
+	{
+		double bestH = 1e300;
+		int32_t best = -1;
+		for (size_t r = 0; r < seg.regionCount(); ++r)
+		{
+			const uint32_t b = seg.offsets[r], e = seg.offsets[r + 1];
+			if (e - b < 200)
+				continue;
+			double nz = 0;
+			for (uint32_t k = b; k < e; k += 7)
+				nz += Nn[3 * size_t(seg.members[k]) + 2];
+			if (nz / double((e - b + 6) / 7) > -0.866)
+				continue;
+			double hmin = 1e300;
+			for (uint32_t k = b; k < e; ++k)
+			{
+				const float* Q = X + 3 * size_t(seg.members[k]);
+				if (std::hypot(Q[0] - px, Q[1] - py) < 0.5 && Q[2] > hFloor + 1.5)
+					hmin = std::min(hmin, double(Q[2]));
+			}
+			if (hmin < bestH)
+				bestH = hmin, best = int32_t(r);
+		}
+		if (best >= 0)
+		{
+			R.ceiling = planeFromRegion(index, seg, best, click, 0);
+			hCeil = bestH;
+		}
+	}
+	// candidate walls: vertical regions facing the click, tall enough
+	struct Wall
+	{
+		Moments m;
+		double n[3], c[3];
+		double zmin, zmax;
+		double size;
+		std::vector<int32_t> regions;
+	};
+	std::vector<Wall> cand;
+	for (size_t r = 0; r < seg.regionCount(); ++r)
+	{
+		const uint32_t b = seg.offsets[r], e = seg.offsets[r + 1];
+		if (e - b < 50)
+			continue;
+		double ns[3] = {0, 0, 0};
+		for (uint32_t k = b; k < e; ++k)
+			for (int d = 0; d < 3; ++d)
+				ns[d] += Nn[3 * size_t(seg.members[k]) + d];
+		const double l = std::sqrt(dot3(ns, ns));
+		if (!(l > 0) || std::fabs(ns[2] / l) > 0.25)
+			continue;
+		Wall w;
+		const float* O = X + 3 * size_t(seg.members[b]);
+		w.m.o[0] = O[0], w.m.o[1] = O[1], w.m.o[2] = O[2];
+		w.zmin = 1e300, w.zmax = -1e300;
+		for (uint32_t k = b; k < e; ++k)
+		{
+			const float* Q = X + 3 * size_t(seg.members[k]);
+			w.m.add(Q);
+			w.zmin = std::min(w.zmin, double(Q[2]));
+			w.zmax = std::max(w.zmax, double(Q[2]));
+		}
+		const double ref[3] = {ns[0] / l, ns[1] / l, ns[2] / l};
+		if (!w.m.fit(w.n, w.c, ref))
+			continue;
+		// facing the click, reaching from near the floor up to the wall height
+		if ((px - w.c[0]) * w.n[0] + (py - w.c[1]) * w.n[1] <= 0)
+			continue;
+		if (w.zmin > hFloor + 0.5 || w.zmax < hFloor + p.minWallHeight)
+			continue;
+		if (R.ceiling.ok && w.zmax < hCeil - 0.3)
+			continue; // wardrobes / partitions that stop below the ceiling are not room walls
+		w.size = double(e - b);
+		w.regions.push_back(int32_t(r));
+		cand.push_back(std::move(w));
+	}
+	// merge coplanar pieces (a wall split by a passage or a column), biggest first
+	std::sort(cand.begin(), cand.end(), [](const Wall& a, const Wall& b) { return a.size > b.size; });
+	const double cosMerge = std::cos(p.mergeAngleDeg * kPi / 180.0);
+	std::vector<Wall> walls;
+	for (Wall& w : cand)
+	{
+		bool merged = false;
+		for (Wall& W : walls)
+			if (dot3(w.n, W.n) > cosMerge && std::fabs((w.c[0] - W.c[0]) * W.n[0] + (w.c[1] - W.c[1]) * W.n[1] + (w.c[2] - W.c[2]) * W.n[2]) < p.mergeOffset)
+			{
+				// moments relative to different origins: shift w's sums onto W's origin
+				const double dO[3] = {w.m.o[0] - W.m.o[0], w.m.o[1] - W.m.o[1], w.m.o[2] - W.m.o[2]};
+				for (int a = 0; a < 3; ++a)
+					for (int b2 = a; b2 < 3; ++b2)
+						W.m.s2[a][b2] += w.m.s2[a][b2] + w.m.s1[a] * dO[b2] + dO[a] * w.m.s1[b2] + double(w.m.n) * dO[a] * dO[b2];
+				for (int a = 0; a < 3; ++a)
+					W.m.s1[a] += w.m.s1[a] + double(w.m.n) * dO[a];
+				W.m.n += w.m.n;
+				double nn[3], cc[3];
+				if (W.m.fit(nn, cc, W.n))
+					for (int k = 0; k < 3; ++k)
+						W.n[k] = nn[k], W.c[k] = cc[k];
+				W.zmin = std::min(W.zmin, w.zmin), W.zmax = std::max(W.zmax, w.zmax);
+				W.size += w.size;
+				W.regions.insert(W.regions.end(), w.regions.begin(), w.regions.end());
+				merged = true;
+				break;
+			}
+		if (!merged)
+			walls.push_back(std::move(w));
+	}
+	// plan lines + extents along the wall
+	struct Line
+	{
+		double n2[2], u[2], c[2], s0, s1;
+	};
+	std::vector<Line> lines;
+	std::vector<size_t> lineWall;
+	for (size_t i = 0; i < walls.size(); ++i)
+	{
+		const Wall& W = walls[i];
+		const double h = std::hypot(W.n[0], W.n[1]);
+		Line L;
+		L.n2[0] = W.n[0] / h, L.n2[1] = W.n[1] / h;
+		L.u[0] = -L.n2[1], L.u[1] = L.n2[0];
+		L.c[0] = W.c[0], L.c[1] = W.c[1];
+		L.s0 = 1e300, L.s1 = -1e300;
+		for (int32_t r : W.regions)
+			for (uint32_t k = seg.offsets[size_t(r)]; k < seg.offsets[size_t(r) + 1]; ++k)
+			{
+				const float* Q = X + 3 * size_t(seg.members[k]);
+				const double s = (Q[0] - L.c[0]) * L.u[0] + (Q[1] - L.c[1]) * L.u[1];
+				L.s0 = std::min(L.s0, s), L.s1 = std::max(L.s1, s);
+			}
+		if (L.s1 - L.s0 < p.minWallLength)
+			continue;
+		lines.push_back(L);
+		lineWall.push_back(i);
+	}
+	if (lines.size() < 3)
+	{
+		R.error = "too few walls";
+		return R;
+	}
+	// rays: nearest wall facing the click in every direction
+	std::vector<int> hit(size_t(p.rays), -1);
+	for (int k = 0; k < p.rays; ++k)
+	{
+		const double a = 2 * kPi * k / p.rays, dx = std::cos(a), dy = std::sin(a);
+		double best = 1e300;
+		for (size_t i = 0; i < lines.size(); ++i)
+		{
+			const Line& L = lines[i];
+			const double den = L.n2[0] * dx + L.n2[1] * dy;
+			if (den >= -1e-9) // must run against the normal (toward the face)
+				continue;
+			const double t = (L.n2[0] * (L.c[0] - px) + L.n2[1] * (L.c[1] - py)) / den;
+			if (t <= 0 || t >= best)
+				continue;
+			const double s = (px + t * dx - L.c[0]) * L.u[0] + (py + t * dy - L.c[1]) * L.u[1];
+			if (s < L.s0 - 0.10 || s > L.s1 + 0.10)
+				continue;
+			best = t;
+			hit[size_t(k)] = int(i);
+		}
+	}
+	std::vector<int> count(lines.size(), 0);
+	for (int h : hit)
+		if (h >= 0)
+			++count[size_t(h)];
+	// cyclic sequence of walls, rare hits dropped
+	std::vector<int> seq;
+	for (int h : hit)
+	{
+		if (h < 0 || count[size_t(h)] < p.minRays)
+			continue;
+		if (seq.empty() || seq.back() != h)
+			seq.push_back(h);
+	}
+	while (seq.size() > 1 && seq.front() == seq.back())
+		seq.pop_back();
+	if (seq.size() < 3)
+	{
+		R.error = "too few walls";
+		return R;
+	}
+	for (int i : seq)
+	{
+		const Wall& W = walls[lineWall[size_t(i)]];
+		Plane P;
+		P.ok = true;
+		for (int k = 0; k < 3; ++k)
+			P.n[k] = W.n[k], P.c[k] = W.c[k];
+		R.walls.push_back(P);
+	}
+	if (!p.ceiling)
+		R.ceiling = Plane{};
+	std::vector<const Plane*> sides;
+	for (const Plane& W : R.walls)
+		sides.push_back(&W);
+	R.shape = closedShape(sides, R.floor, R.ceiling.ok ? &R.ceiling : nullptr, false);
+	if (!R.shape.ok)
+	{
+		R.error = R.shape.error;
+		return R;
+	}
+	R.ok = true;
+	return R;
+}
+
+// ===================================================================================== openings
+Openings findOpenings(const Index& index, const Plane& wall, const OpeningParams& p)
+{
+	Openings O;
+	if (!wall.ok || wall.members.size() < 100)
+	{
+		O.error = "plane too small";
+		return O;
+	}
+	if (std::fabs(wall.n[2]) > 0.5)
+	{
+		O.error = "not a wall";
+		return O;
+	}
+	const float* X = index.xyz();
+	// wall frame: u horizontal along the wall, v up the wall, n toward the room
+	const double* n = wall.n;
+	double u[3] = {-n[1], n[0], 0.0};
+	{
+		const double l = std::hypot(u[0], u[1]);
+		u[0] /= l, u[1] /= l;
+	}
+	const double v[3] = {n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]};
+	for (int k = 0; k < 3; ++k)
+		O.origin[k] = wall.c[k], O.u[k] = u[k], O.v[k] = v[k];
+	auto toUV = [&](const float* Q, double& a, double& b, double& d) {
+		const double q[3] = {Q[0] - wall.c[0], Q[1] - wall.c[1], Q[2] - wall.c[2]};
+		a = dot3(q, u), b = dot3(q, v), d = dot3(q, n);
+	};
+	double a0 = 1e300, a1 = -1e300, b0 = 1e300, b1 = -1e300;
+	std::vector<std::array<double, 2>> wp(wall.members.size());
+	for (size_t i = 0; i < wall.members.size(); ++i)
+	{
+		double a, b, d;
+		toUV(X + 3 * size_t(wall.members[i]), a, b, d);
+		wp[i] = {a, b};
+		a0 = std::min(a0, a), a1 = std::max(a1, a), b0 = std::min(b0, b), b1 = std::max(b1, b);
+	}
+	const double cell = p.cell;
+	const int W = int((a1 - a0) / cell) + 1, H = int((b1 - b0) / cell) + 1;
+	if (W < 3 || H < 3 || double(W) * H > 2.5e7)
+	{
+		O.error = "wall too small or too large";
+		return O;
+	}
+	std::vector<uint8_t> occ(size_t(W) * size_t(H), 0);
+	auto cellOf = [&](double a, double b, int& i, int& j) {
+		i = std::min(W - 1, std::max(0, int((a - a0) / cell)));
+		j = std::min(H - 1, std::max(0, int((b - b0) / cell)));
+	};
+	for (const auto& q : wp)
+	{
+		int i, j;
+		cellOf(q[0], q[1], i, j);
+		occ[size_t(j) * size_t(W) + size_t(i)] = 1;
+	}
+	// close single-cell sampling gaps (a cell with occupied left+right or up+down neighbours)
+	{
+		std::vector<uint8_t> o2(occ);
+		for (int j = 1; j + 1 < H; ++j)
+			for (int i = 1; i + 1 < W; ++i)
+			{
+				const size_t k = size_t(j) * size_t(W) + size_t(i);
+				if (!occ[k] && ((occ[k - 1] && occ[k + 1]) || (occ[k - size_t(W)] && occ[k + size_t(W)])))
+					o2[k] = 1;
+			}
+		occ.swap(o2);
+	}
+	// evidence behind / in front of the wall for every cell
+	std::vector<uint32_t> behind(occ.size(), 0), front(occ.size(), 0);
+	const float* Nn = index.normals();
+	for (size_t j = 0; j < index.size(); ++j)
+	{
+		double a, b, d;
+		toUV(X + 3 * j, a, b, d);
+		if (a < a0 || a > a1 || b < b0 || b > b1 || std::fabs(d) <= p.depth || d > p.maxFront)
+			continue; // in front: only what is close enough to shadow the wall (not the opposite wall)
+		// floors / ceilings / sills seen in the hole say nothing about it (normal along the wall's v)
+		const double nv = Nn[3 * j] * v[0] + Nn[3 * j + 1] * v[1] + Nn[3 * j + 2] * v[2];
+		if (std::fabs(nv) > 0.8)
+			continue;
+		int ci, cj;
+		cellOf(a, b, ci, cj);
+		(d < 0 ? behind : front)[size_t(cj) * size_t(W) + size_t(ci)]++;
+	}
+	// holes: 4-connected empty components not touching the left / right / top border
+	std::vector<int32_t> comp(occ.size(), -1);
+	std::vector<size_t> stack;
+	int nc = 0;
+	for (size_t s = 0; s < occ.size(); ++s)
+	{
+		if (occ[s] || comp[s] >= 0)
+			continue;
+		int i0 = W, i1 = -1, j0 = H, j1 = -1;
+		size_t cells = 0;
+		uint64_t nb = 0, nf = 0;
+		bool touchSide = false, touchTop = false;
+		stack.assign(1, s);
+		comp[s] = nc;
+		while (!stack.empty())
+		{
+			const size_t k = stack.back();
+			stack.pop_back();
+			const int i = int(k % size_t(W)), j = int(k / size_t(W));
+			i0 = std::min(i0, i), i1 = std::max(i1, i), j0 = std::min(j0, j), j1 = std::max(j1, j);
+			++cells;
+			nb += behind[k], nf += front[k];
+			touchSide |= (i == 0 || i == W - 1);
+			touchTop |= (j == H - 1);
+			const int di[4] = {1, -1, 0, 0}, dj[4] = {0, 0, 1, -1};
+			for (int t = 0; t < 4; ++t)
+			{
+				const int ii = i + di[t], jj = j + dj[t];
+				if (ii < 0 || jj < 0 || ii >= W || jj >= H)
+					continue;
+				const size_t kk = size_t(jj) * size_t(W) + size_t(ii);
+				if (!occ[kk] && comp[kk] < 0)
+				{
+					comp[kk] = nc;
+					stack.push_back(kk);
+				}
+			}
+		}
+		++nc;
+#ifdef EDGE_DEBUG
+		fprintf(stderr, "comp %d cells %zu i %d-%d j %d-%d side %d top %d nb %llu nf %llu\n", nc, cells, i0, i1, j0, j1, touchSide, touchTop, (unsigned long long)nb, (unsigned long long)nf);
+#endif
+		if (touchSide || touchTop)
+			continue;
+		double ou0 = a0 + i0 * cell, ou1 = a0 + (i1 + 1) * cell, ov0 = b0 + j0 * cell, ov1 = b0 + (j1 + 1) * cell;
+		if (ou1 - ou0 < p.minWidth || ov1 - ov0 < p.minHeight)
+			continue;
+		// a hole mostly empty inside its bounding box (not an L-shaped occlusion pattern)
+		if (double(cells) < 0.6 * double(i1 - i0 + 1) * double(j1 - j0 + 1))
+			continue;
+		const double share = (nb + nf) ? double(nb) / double(nb + nf) : 0.0;
+		const bool nothing = (nb + nf) == 0;
+		if (!nothing && share < p.minBehind)
+			continue; // shadow of something in front of the wall
+		// refine the edges from the wall points framing the hole
+		const double mu = 0.5 * (ou0 + ou1), mv = 0.5 * (ov0 + ov1), reach = 2.5 * cell;
+		double L = ou0 - reach, Rr = ou1 + reach, B = ov0 - reach, T = ov1 + reach;
+		double eL = -1e300, eR = 1e300, eB = -1e300, eT = 1e300;
+		for (const auto& q : wp)
+		{
+			if (q[1] > ov0 + cell && q[1] < ov1 - cell)
+			{
+				if (q[0] >= L && q[0] < mu)
+					eL = std::max(eL, q[0]);
+				if (q[0] <= Rr && q[0] > mu)
+					eR = std::min(eR, q[0]);
+			}
+			if (q[0] > ou0 + cell && q[0] < ou1 - cell)
+			{
+				if (q[1] >= B && q[1] < mv)
+					eB = std::max(eB, q[1]);
+				if (q[1] <= T && q[1] > mv)
+					eT = std::min(eT, q[1]);
+			}
+		}
+		Opening op;
+		op.u0 = eL > -1e299 ? eL : ou0;
+		op.u1 = eR < 1e299 ? eR : ou1;
+		op.v0 = eB > -1e299 ? eB : ov0;
+		op.v1 = eT < 1e299 ? eT : ov1;
+		const bool atBottom = j0 == 0;
+		if (atBottom)
+			op.v0 = b0; // a door reaches the bottom of the wall
+		op.width = op.u1 - op.u0;
+		op.height = op.v1 - op.v0;
+		op.sill = op.v0 - b0;
+		op.door = atBottom || op.sill < 0.10;
+		op.behindShare = share;
+		op.uncertain = nothing;
+		const double uv[4][2] = {{op.u0, op.v0}, {op.u1, op.v0}, {op.u1, op.v1}, {op.u0, op.v1}};
+		for (int k = 0; k < 4; ++k)
+			for (int d = 0; d < 3; ++d)
+				op.corners[size_t(k)][size_t(d)] = wall.c[d] + uv[k][0] * u[d] + uv[k][1] * v[d];
+		O.list.push_back(op);
+	}
+	std::sort(O.list.begin(), O.list.end(), [](const Opening& a, const Opening& b) { return a.u0 < b.u0; });
+	O.ok = true;
+	return O;
 }
 
 } // namespace edgecore

@@ -173,6 +173,61 @@ struct JoinResult
 
 JoinResult joinEdges(const std::vector<std::vector<Vertex>>& lines, const JoinParams& p);
 
+//! room outline from one click on its floor: walls facing the click, found by casting rays in plan
+struct RoomParams
+{
+	double minWallLength = 1.0;  //!< (m) shorter vertical faces (columns, furniture) are ignored
+	double minWallHeight = 1.5;  //!< (m) a wall must reach this high above the floor
+	int rays = 720;
+	int minRays = 3;             //!< a wall must be hit by at least this many rays
+	double mergeAngleDeg = 3.0;  //!< coplanar wall pieces (split by a passage) are merged
+	double mergeOffset = 0.05;   //!< (m)
+	bool ceiling = true;         //!< also look for the ceiling above the click (-> prism)
+};
+
+struct Room
+{
+	bool ok = false;
+	std::string error;
+	Plane floor, ceiling;        //!< ceiling.ok = false when not found / not wanted
+	std::vector<Plane> walls;    //!< merged wall planes in outline order (n, c, rms; members empty)
+	Shape shape;
+};
+
+Room roomFromClick(const Index& idx, const Segmentation& rigidSeg, const float click[3], const RoomParams& p);
+
+//! openings (doors, windows) in a wall: holes in the wall's points through which the scanner saw
+//! beyond the wall (occlusion shadows of furniture in front of the wall are rejected)
+struct OpeningParams
+{
+	double cell = 0.04;      //!< (m) occupancy grid in the wall plane
+	double minWidth = 0.4;   //!< (m)
+	double minHeight = 0.4;  //!< (m)
+	double depth = 0.05;     //!< (m) points farther than this behind / in front of the plane count
+	double minBehind = 0.5;  //!< share of "behind" among behind + in-front points for an opening
+	double maxFront = 1.2;   //!< (m) things in front of the wall farther than this cannot shadow it
+};
+
+struct Opening
+{
+	bool door = false;
+	double u0 = 0, u1 = 0, v0 = 0, v1 = 0; //!< rectangle in the wall frame (m)
+	std::array<Vertex, 4> corners;        //!< 3D, counter-clockwise seen from the room
+	double width = 0, height = 0, sill = 0;
+	double behindShare = 0;               //!< evidence: share of points seen behind the wall in the hole
+	bool uncertain = false;               //!< nothing seen in the hole at all
+};
+
+struct Openings
+{
+	bool ok = false;
+	std::string error;
+	double origin[3] = {0, 0, 0}, u[3] = {1, 0, 0}, v[3] = {0, 0, 1}; //!< wall frame
+	std::vector<Opening> list;
+};
+
+Openings findOpenings(const Index& idx, const Plane& wall, const OpeningParams& p);
+
 //! deviation map of a surface from a reference plane
 enum class Reference
 {
