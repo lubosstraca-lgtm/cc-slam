@@ -2,6 +2,14 @@
 
 #include "ccStdPluginInterface.h"
 
+#include <memory>
+
+class EdgeTool;
+namespace edgecore
+{
+class Index;
+}
+
 //! SLAM normals: edge-preserving normals oriented toward the scanner via trajectory + GPS time
 class qSlamNormals : public QObject, public ccStdPluginInterface
 {
@@ -18,6 +26,13 @@ public:
 
 private:
 	void doCompute();
+	void doEdgeTool();
 
 	QAction* m_action = nullptr;
+	QAction* m_edgeAction = nullptr;
+	EdgeTool* m_edgeTool = nullptr;
+	//! working index of the edge tool (2 cm voxels + normals), reused while the cloud does not change
+	std::shared_ptr<edgecore::Index> m_edgeIndex;
+	unsigned m_edgeIndexCloud = 0;
+	size_t m_edgeIndexSize = 0;
 };

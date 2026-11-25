@@ -27,6 +27,23 @@ Výstup:
 - `SN Curvature` – krivosť okolia (λ0/Σλ); vysoké hodnoty = hrany a rohy,
 - `SN View Cos` (voliteľne) – |cos| uhla medzi normálou a lúčom skenera.
 
+## Hrana z dvoch rovín
+
+*Plugins → Hrana z dvoch rovín* (mračno musí mať normály, napr. zo SLAM normál):
+
+1. Klikni na bod prvej roviny (napr. podlaha) – rovina sa od bodu rozrastie po bodoch s rovnakou normálou
+   (modrá).
+2. Klikni na bod druhej roviny (napr. stena) – zelená. Ich priesečník sa pridá ako polyline do skupiny
+   *Hrany – názov mračna*, orezaný na úseky, kde majú body obe roviny (dvere hranu rozdelia).
+3. *Ponechať prvú rovinu*: podlahu stačí kliknúť raz a potom postupne steny.
+
+Nastavenia: uhol normál (10°), vzdialenosť od roviny (2 cm), max. dosah rastu od kliknutého bodu, premostenie
+medzier (0,3 m), *Späť* odstráni poslednú hranu, Esc začne novú. Prvé spustenie na mračne pripraví pracovné
+mračno (voxel 2 cm), ďalšie spustenia ho použijú znova.
+
+Na výreze presovx_1: 22 z 24 susedných dvojíc rovín dalo hranu so smerom do 0,06° a odchýlkou do 3 mm od
+referenčného priesečníka, s rozsahom zhodným s referenciou; jeden klik trvá 0,1–1 s.
+
 ## Ako to počíta
 
 1. **Pracovné mračno** – jeden bod na voxel (predvolene 1 cm). Normály sa počítajú na ňom a na všetky body

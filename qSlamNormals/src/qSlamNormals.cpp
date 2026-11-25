@@ -1,8 +1,11 @@
 #include "qSlamNormals.h"
+#include "EdgeCore.h"
+#include "EdgeTool.h"
 #include "SlamNormalsCore.h"
 #include "SlamNormalsDialog.h"
 
 // CloudCompare
+#include <ccGLWindowInterface.h>
 #include <ccHObjectCaster.h>
 #include <ccNormalVectors.h>
 #include <ccPointCloud.h>
@@ -38,8 +41,6 @@ qSlamNormals::qSlamNormals(QObject* parent)
 
 void qSlamNormals::onNewSelection(const ccHObject::Container& selectedEntities)
 {
-	if (!m_action)
-		return;
 	bool hasCloud = false;
 	for (ccHObject* e : selectedEntities)
 		if (e && e->isA(CC_TYPES::POINT_CLOUD))
@@ -47,7 +48,10 @@ void qSlamNormals::onNewSelection(const ccHObject::Container& selectedEntities)
 			hasCloud = true;
 			break;
 		}
-	m_action->setEnabled(hasCloud);
+	if (m_action)
+		m_action->setEnabled(hasCloud);
+	if (m_edgeAction)
+		m_edgeAction->setEnabled(hasCloud);
 }
 
 QList<QAction*> qSlamNormals::getActions()
@@ -58,8 +62,14 @@ QList<QAction*> qSlamNormals::getActions()
 		m_action->setToolTip(getDescription());
 		m_action->setIcon(getIcon());
 		connect(m_action, &QAction::triggered, this, &qSlamNormals::doCompute);
+
+		m_edgeAction = new QAction("Hrana z dvoch rovín", this);
+		m_edgeAction->setToolTip("Klik na bod jednej roviny a na bod druhej roviny: ich priesečník sa pridá ako polyline.\n"
+		                         "Mračno musí mať normály (napr. zo SLAM normál).");
+		m_edgeAction->setIcon(getIcon());
+		connect(m_edgeAction, &QAction::triggered, this, &qSlamNormals::doEdgeTool);
 	}
-	return {m_action};
+	return {m_action, m_edgeAction};
 }
 
 namespace
@@ -229,6 +239,7 @@ void qSlamNormals::doCompute()
 	if (!dlg.exec())
 		return;
 	dlg.saveSettings();
+	m_edgeIndex.reset(); // normals will change: the edge tool must rebuild its index
 
 	ccPointCloud* traj = dlg.trajectory();
 	CCCoreLib::ScalarField* trajTime = traj ? sfByName(traj, dlg.trajectoryTimeField()) : nullptr;
@@ -373,4 +384,86 @@ void qSlamNormals::doCompute()
 	}
 	m_app->refreshAll();
 	m_app->updateUI();
+}
+
+void qSlamNormals::doEdgeTool()
+{
+	if (!m_app)
+		return;
+	const std::vector<ccPointCloud*> clouds = selectedClouds(m_app);
+	if (clouds.empty())
+	{
+		m_app->dispToConsole(kTag() + "Vyber mračno bodov", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+		return;
+	}
+	ccPointCloud* pc = clouds.front();
+	if (!pc->hasNormals())
+	{
+		const QString msg = QString("Mračno '%1' nemá normály – najprv spusti „SLAM normály (trajektória)“.").arg(pc->getName());
+		m_app->dispToConsole(kTag() + msg, ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+		QMessageBox::warning(m_app->getMainWindow(), "Hrana z dvoch rovín", msg);
+		return;
+	}
+	ccGLWindowInterface* win = m_app->getActiveGLWindow();
+	if (!win)
+	{
+		m_app->dispToConsole(kTag() + "Nie je otvorené 3D okno", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+		return;
+	}
+	if (m_edgeTool && m_edgeTool->started())
+		return;
+
+	// working index: one point per 2 cm voxel with its normal (built once per cloud)
+	if (!m_edgeIndex || m_edgeIndexCloud != pc->getUniqueID() || m_edgeIndexSize != pc->size())
+	{
+		const float spacing = 0.02f;
+		auto index = std::make_shared<edgecore::Index>();
+		QString error;
+		bool built = false;
+		const float* xyz = reinterpret_cast<const float*>(pc->getPoint(0));
+		const size_t n = pc->size();
+		bool ok = runWithProgress(m_app->getMainWindow(), QString("Príprava '%1' na hrany (voxel 2 cm)").arg(pc->getName()),
+		                          [&](const slamnrm::Progress&) {
+			                          const std::vector<uint32_t> rep = slamnrm::voxelRepresentatives(xyz, n, spacing);
+			                          std::vector<float> wx(3 * rep.size()), wn(3 * rep.size());
+			                          for (size_t j = 0; j < rep.size(); ++j)
+			                          {
+				                          const CCVector3& N = pc->getPointNormal(rep[j]);
+				                          for (int d = 0; d < 3; ++d)
+				                          {
+					                          wx[3 * j + d] = xyz[3 * size_t(rep[j]) + d];
+					                          wn[3 * j + d] = N.u[d];
+				                          }
+			                          }
+			                          built = index->build(wx.data(), wn.data(), rep.size(), spacing);
+		                          },
+		                          error);
+		if (!ok || !built)
+		{
+			m_app->dispToConsole(kTag() + "Príprava na hrany zlyhala " + error, ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+			return;
+		}
+		m_edgeIndex = index;
+		m_edgeIndexCloud = pc->getUniqueID();
+		m_edgeIndexSize = pc->size();
+		m_app->dispToConsole(kTag() + QString("Hrany: pracovné mračno %1 bodov (voxel 2 cm)").arg(index->size()));
+	}
+
+	if (!m_edgeTool)
+	{
+		m_edgeTool = new EdgeTool(m_app, m_app->getMainWindow());
+		connect(m_edgeTool, &ccOverlayDialog::processFinished, this, [this](bool) {
+			m_app->unregisterOverlayDialog(m_edgeTool);
+			m_app->updateUI();
+		});
+	}
+	m_edgeTool->setCloud(pc, m_edgeIndex);
+	m_edgeTool->linkWith(win);
+	m_app->registerOverlayDialog(m_edgeTool, Qt::TopRightCorner);
+	if (!m_edgeTool->start())
+	{
+		m_app->unregisterOverlayDialog(m_edgeTool);
+		return;
+	}
+	m_app->updateOverlayDialogsPlacement();
 }

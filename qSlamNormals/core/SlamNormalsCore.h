@@ -99,6 +99,9 @@ using Progress = std::function<bool(const char* stage, double fraction)>;
 
 bool compute(const Input& in, const Params& p, Output& out, Report& rep, const Progress& progress = {});
 
+//! one representative point (lowest index) per `spacing` voxel, in a deterministic spatial order
+std::vector<uint32_t> voxelRepresentatives(const float* xyz, size_t n, float spacing, int threads = 0);
+
 //! only the time-base checks (cheap, sampled) -- lets a UI warn before the long run
 bool checkTimeBase(const Input& in, const Params& p, Report& rep);
 

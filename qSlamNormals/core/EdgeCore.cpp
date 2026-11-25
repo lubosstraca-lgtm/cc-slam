@@ -1,0 +1,499 @@
+#include "EdgeCore.h"
+
+#include "SymEigen3.h"
+#include "nanoflann.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <thread>
+
+namespace edgecore
+{
+namespace
+{
+
+struct PtsAdaptor
+{
+	const float* p = nullptr;
+	size_t n = 0;
+	inline size_t kdtree_get_point_count() const { return n; }
+	inline float kdtree_get_pt(size_t i, size_t d) const { return p[3 * i + d]; }
+	template <class BBOX> bool kdtree_get_bbox(BBOX&) const { return false; }
+};
+using KDTree = nanoflann::KDTreeSingleIndexAdaptor<nanoflann::L2_Simple_Adaptor<float, PtsAdaptor>, PtsAdaptor, 3, uint32_t>;
+
+constexpr double kPi = 3.14159265358979323846;
+
+inline double dot3(const double a[3], const double b[3])
+{
+	return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+//! running sums of coordinates relative to an origin -> centroid / covariance at any time
+struct Moments
+{
+	double o[3] = {0, 0, 0};
+	double s1[3] = {0, 0, 0};
+	double s2[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+	size_t n = 0;
+	void add(const float* p)
+	{
+		const double v[3] = {p[0] - o[0], p[1] - o[1], p[2] - o[2]};
+		for (int r = 0; r < 3; ++r)
+		{
+			s1[r] += v[r];
+			for (int c = r; c < 3; ++c)
+				s2[r][c] += v[r] * v[c];
+		}
+		++n;
+	}
+	//! plane through the centroid; normal oriented like `ref`; returns false if degenerate
+	bool fit(double nOut[3], double cOut[3], const double ref[3]) const
+	{
+		if (n < 3)
+			return false;
+		const double inv = 1.0 / double(n);
+		double m[3] = {s1[0] * inv, s1[1] * inv, s1[2] * inv};
+		double C[3][3];
+		for (int r = 0; r < 3; ++r)
+			for (int c = r; c < 3; ++c)
+			{
+				C[r][c] = s2[r][c] * inv - m[r] * m[c];
+				C[c][r] = C[r][c];
+			}
+		double w[3], V[3][3];
+		slamnrm::eigenSym3(C, w, V);
+		double nn[3] = {V[0][0], V[1][0], V[2][0]};
+		const double len = std::sqrt(dot3(nn, nn));
+		if (!(len > 0))
+			return false;
+		for (int k = 0; k < 3; ++k)
+			nn[k] /= len;
+		if (dot3(nn, ref) < 0)
+			for (int k = 0; k < 3; ++k)
+				nn[k] = -nn[k];
+		for (int k = 0; k < 3; ++k)
+		{
+			nOut[k] = nn[k];
+			cOut[k] = m[k] + o[k];
+		}
+		return true;
+	}
+};
+
+} // namespace
+
+double Segment::length() const
+{
+	const double d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+	return std::sqrt(dot3(d, d));
+}
+
+// ===================================================================================== Index
+struct Index::Impl
+{
+	std::vector<float> xyz, nrm;
+	float spacing = 0;
+	PtsAdaptor ad;
+	std::unique_ptr<KDTree> tree;
+};
+
+Index::Index()
+    : d(new Impl)
+{
+}
+
+Index::~Index() = default;
+
+bool Index::build(const float* xyz, const float* normals, size_t n, float spacing, int threads)
+{
+	if (!xyz || !normals || n < 3)
+		return false;
+	try
+	{
+		d->xyz.assign(xyz, xyz + 3 * n);
+		d->nrm.assign(normals, normals + 3 * n);
+	}
+	catch (const std::bad_alloc&)
+	{
+		return false;
+	}
+	d->spacing = spacing;
+	d->ad = PtsAdaptor{d->xyz.data(), n};
+	const unsigned nt = threads > 0 ? unsigned(threads) : std::max(1u, std::thread::hardware_concurrency());
+	d->tree.reset(new KDTree(3, d->ad, nanoflann::KDTreeSingleIndexAdaptorParams(16, nanoflann::KDTreeSingleIndexAdaptorFlags::None, nt)));
+	d->tree->buildIndex();
+	return true;
+}
+
+size_t Index::size() const
+{
+	return d->ad.n;
+}
+float Index::spacing() const
+{
+	return d->spacing;
+}
+const float* Index::xyz() const
+{
+	return d->xyz.data();
+}
+const float* Index::normals() const
+{
+	return d->nrm.data();
+}
+
+uint32_t Index::nearest(const float P[3]) const
+{
+	uint32_t i = 0;
+	float d2 = 0;
+	d->tree->knnSearch(P, 1, &i, &d2);
+	return i;
+}
+
+// ===================================================================================== growing
+Plane growPlane(const Index& index, const float seedXYZ[3], const GrowParams& p)
+{
+	Plane out;
+	const size_t m = index.size();
+	if (m < 3)
+	{
+		out.error = "empty index";
+		return out;
+	}
+	const float* X = index.xyz();
+	const float* Nn = index.normals();
+	const KDTree& tree = *index.d->tree;
+
+	const double cosA = std::cos(double(p.angleDeg) * kPi / 180.0);
+	const float step = p.stepRadius > 0 ? p.stepRadius : std::max(0.01f, 3.0f * index.spacing());
+	std::vector<nanoflann::ResultItem<uint32_t, float>> res;
+	nanoflann::SearchParameters sp;
+	sp.sorted = false;
+
+	// seed: the click may land on an edge or a stray point -> take the DOMINANT surface around it
+	// (distance-weighted vote of the neighbours' normals) and the nearest point of that surface
+	uint32_t seed = index.nearest(seedXYZ);
+	double nSeed[3];
+	{
+		const float r0 = std::max(2.0f * step, 0.05f);
+		const double sig2 = double(r0) * r0 / 16.0; // sigma = r0 / 4: the closest neighbours dominate
+		tree.radiusSearch(X + 3 * size_t(seed), r0 * r0, res, sp);
+		size_t bestK = res.size(), selfK = res.size();
+		double bestW = -1, selfW = 0;
+		for (size_t a = 0; a < res.size(); ++a)
+		{
+			if (res[a].first == seed)
+				selfK = a;
+			const float* na = Nn + 3 * size_t(res[a].first);
+			double w = 0;
+			for (size_t b = 0; b < res.size(); ++b)
+			{
+				const float* nb = Nn + 3 * size_t(res[b].first);
+				const double dd = double(na[0]) * nb[0] + double(na[1]) * nb[1] + double(na[2]) * nb[2];
+				if (p.signedNormals ? dd > cosA : std::fabs(dd) > cosA)
+					w += std::exp(-double(res[b].second) / (2 * sig2));
+			}
+			if (w > bestW)
+				bestW = w, bestK = a;
+			if (a == selfK)
+				selfW = w;
+		}
+		// the clicked point keeps its own surface unless it is clearly an outlier there
+		if (selfK < res.size() && selfW >= 0.5 * bestW)
+			bestK = res.size();
+		if (bestK < res.size())
+		{
+			const float* nb = Nn + 3 * size_t(res[bestK].first);
+			double nb_[3] = {nb[0], nb[1], nb[2]};
+			// nearest neighbour (to the click) that belongs to the dominant surface
+			float bestD = std::numeric_limits<float>::max();
+			for (const auto& r : res)
+			{
+				const float* nr = Nn + 3 * size_t(r.first);
+				const double dd = nr[0] * nb_[0] + nr[1] * nb_[1] + nr[2] * nb_[2];
+				if (!(p.signedNormals ? dd > cosA : std::fabs(dd) > cosA))
+					continue;
+				const float* Q = X + 3 * size_t(r.first);
+				const float dx = Q[0] - seedXYZ[0], dy = Q[1] - seedXYZ[1], dz = Q[2] - seedXYZ[2];
+				const float d2 = dx * dx + dy * dy + dz * dz;
+				if (d2 < bestD)
+					bestD = d2, seed = r.first;
+			}
+		}
+	}
+	const float* S = X + 3 * size_t(seed);
+	nSeed[0] = Nn[3 * seed], nSeed[1] = Nn[3 * seed + 1], nSeed[2] = Nn[3 * seed + 2];
+	{
+		const double l = std::sqrt(dot3(nSeed, nSeed));
+		if (!(l > 0.5))
+		{
+			out.error = "seed has no normal";
+			return out;
+		}
+		for (double& v : nSeed)
+			v /= l;
+	}
+	const double maxR2 = p.maxRange > 0 ? double(p.maxRange) * p.maxRange : std::numeric_limits<double>::infinity();
+	auto normalOk = [&](uint32_t j, const double n[3]) {
+		const double dd = Nn[3 * j] * n[0] + Nn[3 * j + 1] * n[1] + Nn[3 * j + 2] * n[2];
+		return p.signedNormals ? dd > cosA : std::fabs(dd) > cosA;
+	};
+
+	// initial plane: seed neighbourhood with an agreeing normal
+	double n[3] = {nSeed[0], nSeed[1], nSeed[2]}, c[3] = {S[0], S[1], S[2]};
+	{
+		Moments mo;
+		mo.o[0] = S[0], mo.o[1] = S[1], mo.o[2] = S[2];
+		const float r0 = std::max(step, 0.10f);
+		tree.radiusSearch(S, r0 * r0, res, sp);
+		for (const auto& r : res)
+			if (normalOk(r.first, nSeed))
+				mo.add(X + 3 * size_t(r.first));
+		if (mo.n >= 10)
+			mo.fit(n, c, nSeed);
+	}
+
+	// breadth-first growth; the plane is refitted whenever the region has grown by half
+	std::vector<uint8_t> seen(m, 0);
+	std::vector<uint32_t> queue;
+	queue.reserve(1024);
+	Moments mo;
+	mo.o[0] = S[0], mo.o[1] = S[1], mo.o[2] = S[2];
+	queue.push_back(seed);
+	seen[seed] = 1;
+	mo.add(S);
+	size_t nextRefit = 32;
+	const float step2 = step * step;
+	for (size_t head = 0; head < queue.size(); ++head)
+	{
+		if (p.maxPoints && queue.size() >= p.maxPoints)
+			break;
+		const float* P = X + 3 * size_t(queue[head]);
+		tree.radiusSearch(P, step2, res, sp);
+		for (const auto& r : res)
+		{
+			const uint32_t j = r.first;
+			if (seen[j])
+				continue;
+			const float* Q = X + 3 * size_t(j);
+			const double dist = std::fabs((Q[0] - c[0]) * n[0] + (Q[1] - c[1]) * n[1] + (Q[2] - c[2]) * n[2]);
+			if (dist > p.distTol || !normalOk(j, n))
+				continue;
+			if (p.maxRange > 0)
+			{
+				const double dx = Q[0] - S[0], dy = Q[1] - S[1], dz = Q[2] - S[2];
+				if (dx * dx + dy * dy + dz * dz > maxR2)
+					continue;
+			}
+			seen[j] = 1;
+			queue.push_back(j);
+			mo.add(Q);
+		}
+		if (mo.n >= nextRefit)
+		{
+			double nn[3], cc[3];
+			if (mo.fit(nn, cc, n))
+				for (int k = 0; k < 3; ++k)
+					n[k] = nn[k], c[k] = cc[k];
+			nextRefit = mo.n + mo.n / 2;
+		}
+	}
+	if (queue.size() < 30)
+	{
+		out.error = "plane too small";
+		out.members = std::move(queue);
+		return out;
+	}
+
+	// final robust fit: drop residuals above 3 x RMS once, refit
+	double nn[3], cc[3];
+	if (mo.fit(nn, cc, n))
+		for (int k = 0; k < 3; ++k)
+			n[k] = nn[k], c[k] = cc[k];
+	double ss = 0;
+	for (uint32_t j : queue)
+	{
+		const float* Q = X + 3 * size_t(j);
+		const double r = (Q[0] - c[0]) * n[0] + (Q[1] - c[1]) * n[1] + (Q[2] - c[2]) * n[2];
+		ss += r * r;
+	}
+	const double rms0 = std::sqrt(ss / double(queue.size()));
+	Moments m2;
+	m2.o[0] = c[0], m2.o[1] = c[1], m2.o[2] = c[2];
+	std::vector<uint32_t> inl;
+	inl.reserve(queue.size());
+	for (uint32_t j : queue)
+	{
+		const float* Q = X + 3 * size_t(j);
+		const double r = (Q[0] - c[0]) * n[0] + (Q[1] - c[1]) * n[1] + (Q[2] - c[2]) * n[2];
+		if (std::fabs(r) <= 3.0 * rms0 + 1e-6)
+		{
+			inl.push_back(j);
+			m2.add(Q);
+		}
+	}
+	if (m2.fit(nn, cc, n))
+		for (int k = 0; k < 3; ++k)
+			n[k] = nn[k], c[k] = cc[k];
+	ss = 0;
+	for (uint32_t j : inl)
+	{
+		const float* Q = X + 3 * size_t(j);
+		const double r = (Q[0] - c[0]) * n[0] + (Q[1] - c[1]) * n[1] + (Q[2] - c[2]) * n[2];
+		ss += r * r;
+	}
+	out.rms = inl.empty() ? 0 : std::sqrt(ss / double(inl.size()));
+	for (int k = 0; k < 3; ++k)
+		out.n[k] = n[k], out.c[k] = c[k];
+	out.members = std::move(inl);
+	out.ok = true;
+	return out;
+}
+
+// ===================================================================================== intersection
+Edge intersect(const Index& index, const Plane& A, const Plane& B, const EdgeParams& p)
+{
+	Edge e;
+	if (!A.ok || !B.ok)
+	{
+		e.error = "plane missing";
+		return e;
+	}
+	double u[3] = {A.n[1] * B.n[2] - A.n[2] * B.n[1], A.n[2] * B.n[0] - A.n[0] * B.n[2], A.n[0] * B.n[1] - A.n[1] * B.n[0]};
+	const double s = std::sqrt(dot3(u, u));
+	const double k = dot3(A.n, B.n);
+	e.angleDeg = std::acos(std::min(1.0, std::fabs(k))) * 180.0 / kPi;
+	if (e.angleDeg < p.minAngleDeg || !(s > 0))
+	{
+		e.error = "planes nearly parallel";
+		return e;
+	}
+	for (double& v : u)
+		v /= s;
+	// point of the line closest to the midpoint of the centroids
+	const double mid[3] = {(A.c[0] + B.c[0]) / 2, (A.c[1] + B.c[1]) / 2, (A.c[2] + B.c[2]) / 2};
+	const double rA = dot3(A.n, A.c) - dot3(A.n, mid), rB = dot3(B.n, B.c) - dot3(B.n, mid);
+	const double det = 1.0 - k * k;
+	const double al = (rA - k * rB) / det, be = (rB - k * rA) / det;
+	double x0[3];
+	for (int i = 0; i < 3; ++i)
+		x0[i] = mid[i] + al * A.n[i] + be * B.n[i];
+	for (int i = 0; i < 3; ++i)
+		e.point[i] = x0[i], e.dir[i] = u[i];
+
+	// support: parameters along the line of each plane's points close to it
+	const float* X = index.xyz();
+	auto near = [&](const Plane& P, std::vector<double>& ts) {
+		const double band2 = double(p.band) * p.band;
+		for (uint32_t j : P.members)
+		{
+			const float* Q = X + 3 * size_t(j);
+			const double q[3] = {Q[0] - x0[0], Q[1] - x0[1], Q[2] - x0[2]};
+			const double t = dot3(q, u);
+			const double r2 = dot3(q, q) - t * t;
+			if (r2 <= band2)
+				ts.push_back(t);
+		}
+	};
+	std::vector<double> tA, tB;
+	near(A, tA);
+	near(B, tB);
+	if (tA.empty() || tB.empty())
+	{
+		e.error = "no points near the line";
+		return e;
+	}
+	double t0 = std::numeric_limits<double>::max(), t1 = -t0;
+	for (double t : tA)
+		t0 = std::min(t0, t), t1 = std::max(t1, t);
+	for (double t : tB)
+		t0 = std::min(t0, t), t1 = std::max(t1, t);
+	const double bin = std::max(1e-3, double(p.bin));
+	const size_t nb = size_t((t1 - t0) / bin) + 1;
+	std::vector<uint32_t> occA(nb, 0), occB(nb, 0);
+	std::vector<double> loA(nb, std::numeric_limits<double>::max()), hiA(nb, -std::numeric_limits<double>::max());
+	std::vector<double> loB(loA), hiB(hiA);
+	auto put = [&](const std::vector<double>& ts, std::vector<uint32_t>& occ, std::vector<double>& lo, std::vector<double>& hi) {
+		for (double t : ts)
+		{
+			const size_t b = std::min(nb - 1, size_t((t - t0) / bin));
+			++occ[b];
+			lo[b] = std::min(lo[b], t);
+			hi[b] = std::max(hi[b], t);
+		}
+	};
+	put(tA, occA, loA, hiA);
+	put(tB, occB, loB, hiB);
+	std::vector<uint8_t> sup(nb, 0);
+	size_t first = nb, last = 0;
+	for (size_t b = 0; b < nb; ++b)
+		if (occA[b] && occB[b])
+		{
+			sup[b] = 1;
+			first = std::min(first, b);
+			last = b;
+		}
+	if (first == nb)
+	{
+		e.error = "planes do not meet";
+		return e;
+	}
+	// bridge short gaps (or everything, when not splitting)
+	const size_t maxGapBins = p.split ? size_t(double(p.maxGap) / bin + 1e-9) : nb;
+	for (size_t b = first; b <= last;)
+	{
+		if (sup[b])
+		{
+			++b;
+			continue;
+		}
+		size_t g = b;
+		while (g <= last && !sup[g])
+			++g;
+		if (g - b <= maxGapBins)
+			std::fill(sup.begin() + long(b), sup.begin() + long(g), uint8_t(1));
+		b = g;
+	}
+	// runs -> segments; ends refined to where BOTH planes still have points
+	for (size_t b = first; b <= last;)
+	{
+		if (!sup[b])
+		{
+			++b;
+			continue;
+		}
+		size_t g = b;
+		double aLo = std::numeric_limits<double>::max(), aHi = -aLo, bLo = aLo, bHi = -aLo;
+		while (g <= last && sup[g])
+		{
+			if (occA[g])
+				aLo = std::min(aLo, loA[g]), aHi = std::max(aHi, hiA[g]);
+			if (occB[g])
+				bLo = std::min(bLo, loB[g]), bHi = std::max(bHi, hiB[g]);
+			++g;
+		}
+		const double s0 = std::max(aLo, bLo), s1 = std::min(aHi, bHi);
+		if (s1 - s0 >= double(p.minLength))
+		{
+			Segment sg;
+			for (int i = 0; i < 3; ++i)
+			{
+				sg.a[i] = x0[i] + s0 * u[i];
+				sg.b[i] = x0[i] + s1 * u[i];
+			}
+			e.segments.push_back(sg);
+		}
+		b = g;
+	}
+	if (e.segments.empty())
+	{
+		e.error = "only pieces shorter than the minimum length";
+		return e;
+	}
+	e.ok = true;
+	return e;
+}
+
+} // namespace edgecore
