@@ -36,6 +36,9 @@ struct Plane
 	double c[3] = {0, 0, 0}; //!< centroid
 	double rms = 0;           //!< residual RMS (m)
 	std::vector<uint32_t> members; //!< working-cloud indices of the plane's points
+	//! not a plane but the terrain (classified ground points) clicked at `c`; n = (0,0,1),
+	//! members = terrain points around the click (for the preview)
+	bool terrain = false;
 };
 
 struct EdgeParams
@@ -99,6 +102,10 @@ public:
 	const float* normals() const;
 	//! nearest working point to P
 	uint32_t nearest(const float P[3]) const;
+	//! terrain flags per working point (from a ground classification); empty = none
+	void setGround(std::vector<uint8_t> flags);
+	bool hasGround() const;
+	bool isGround(uint32_t i) const;
 
 	struct Impl;
 
@@ -147,12 +154,40 @@ struct Shape
 	std::vector<int> order;        //!< side indices (input order) around the outline
 	std::vector<Vertex> bottom;    //!< closed loop on the base plane (first vertex not repeated)
 	std::vector<Vertex> top;       //!< same on the top plane (empty without a top)
+	std::vector<int> corners;      //!< position in `bottom` of every corner (on terrain the bottom has more vertices)
 	std::vector<double> sideLengths;     //!< along the bottom loop
 	std::vector<double> cornerAnglesDeg; //!< interior angles of the bottom loop
 	double area = 0, perimeter = 0;      //!< of the bottom loop
 };
 
 Shape closedShape(const std::vector<const Plane*>& sides, const Plane& base, const Plane* top, bool autoOrder, double minAngleDeg = 10.0);
+
+//! ---------------------------------------------------------------- terrain
+//! The terrain is not a plane: where a wall meets it, the edge follows the terrain along the wall.
+//! At measuring stations along the wall the terrain points in a strip in front of the wall are
+//! fitted with a line across the strip and extrapolated to the wall (the foot of the wall).
+struct TerrainParams
+{
+	float band = 0.80f;     //!< (m) strip of terrain in front of the wall used for the fits
+	float minDist = 0.03f;  //!< (m) terrain points closer to the wall are skipped (foot of the wall, plinth)
+	float window = 0.0f;    //!< (m) length of the strip along the wall per station; 0 = max(step, 0.3)
+	float wallReach = 1.0f; //!< (m) the wall must come down to this height above the terrain at a station
+	size_t minPoints = 6;
+	float pickRadius = 3.0f; //!< (m) terrain points around the click shown as the preview
+};
+
+//! terrain "surface" picked at `click` (requires the index ground flags)
+Plane terrainPick(const Index& idx, const float click[3], const TerrainParams& tr = TerrainParams{});
+
+//! foot of a wall on the terrain: polyline(s) in the wall plane, on the side of the terrain click
+Edge terrainEdge(const Index& idx, const Plane& wall, const Plane& terrain, const EdgeParams& p, const TraceParams& trace,
+                 const TerrainParams& tr = TerrainParams{});
+
+//! closed outline standing on the terrain: like closedShape, but the bottom follows the terrain
+//! along every side (corners at the terrain height). The terrain side (outside / inside of the
+//! outline) is taken from the terrain click.
+Shape closedShapeOnTerrain(const Index& idx, const std::vector<const Plane*>& sides, const Plane& terrain, const Plane* top, bool autoOrder,
+                           const TraceParams& trace, const TerrainParams& tr = TerrainParams{}, double minAngleDeg = 10.0);
 
 //! joining edges at corners: neighbouring ends are extended / trimmed to the intersection of
 //! their end segments, then (optionally) chained into continuous polylines

@@ -70,6 +70,7 @@ private:
 	bool roomMode() const;
 	bool openMode() const;
 	bool devMode() const;
+	bool terrainActive() const;
 	void updatePanels();
 	bool manualObjects() const;
 	void onToolChanged();
@@ -163,6 +164,7 @@ private:
 	QDoubleSpinBox* m_stepLen = nullptr;
 	QCheckBox* m_cursorOn = nullptr;
 	QCheckBox* m_hoverOn = nullptr;
+	QCheckBox* m_terrainOn = nullptr;
 	QLabel* m_cursorLine1 = nullptr;
 	QLabel* m_cursorLine2 = nullptr;
 	QComboBox* m_tool = nullptr;

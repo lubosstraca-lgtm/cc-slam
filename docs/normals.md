@@ -95,6 +95,24 @@ referenčná rovina (vyrovnaná = rovinnosť, alebo vodorovná / zvislá), priem
 rozpätie, P5 / medián / P95, podiely bodov s odchýlkou do 2 / 5 / 10 / 20 mm a sklon vyrovnanej roviny
 (mm/m od vodorovnej, pri stene odklon od zvislice). Plocha sa berie celá aj s prehnutím (sleduje tvar).
 
+## Klasifikácia terénu a terén v nástroji hrán
+
+*Plugins → SLAM normály → Klasifikácia terénu* pridá mračnu dve skalárne polia: **SN Ground** (1 = terén) a **SN HAG** (výška nad terénom). Postup je rovnaký ako v TreeSeg, ale nastavený na budovy a doplnený o normály:
+
+1. Model terénu (bunka 0,25 m) vzniká z druhého najnižšieho bodu bunky. Osamelý šum pod terénom ho nestiahne dole a bunky s menej ako 3 bodmi sa ignorujú. Strmé body (steny, čelá obrubníkov, päty fasád) sa nepočítajú.
+2. V okne filtra (6 m) sa preloží kvadratická plocha, takže svah ani zvlnenie terénu nevadia. Bunka, ktorá z nej vyčnieva o viac ako *max. schod* (0,30 m), nie je terén. Tak sa odstránia autá, lavičky aj sokle.
+3. Terén sú body do 8 cm nad modelom a do 20 cm pod ním, a len tie, ktoré nie sú strmšie ako 40°.
+
+Terén sa dá vziať aj z iného mračna, napríklad z leteckého lidaru (body triedy 2). Výška sa dorovná na SLAM terén.
+
+V nástroji **Hrany a útvary** sa potom kliknutie na bod terénu nevyberie ako rovina, ale ako **terén** (prepínač „Klik na terén = terén“):
+
+- **Hrana: stena + terén** = päta steny. Pozdĺž steny sa v pásiku terénu pred ňou (0,8 m) preloží profil, ktorý sa vytiahne až k stene. Výsledok je lomená čiara v rovine steny, ktorá kopíruje terén. Kde stena k terénu nesiaha (dvere, prejazd), sa čiara preruší.
+- **Útvar: steny + terén** (+ voliteľne strecha alebo strop) = obrys budovy položený na teréne. Rohy sú vo výške terénu a obrys dole medzi nimi sleduje terén. Či je terén zvonka alebo zvnútra obrysu, sa určí podľa kliknutia.
+- S „Ponechať prvú rovinu“ stačí kliknúť na terén raz a potom postupne na steny.
+
+Ak chceš z podlahy alebo terénu vybrať obyčajnú rovinu, prepínač vypni.
+
 ## Spojenie rohov a export DXF
 
 - **Spojiť rohy** (v paneli nástroja): konce susedných hrán sa predĺžia / skrátia do spoločného rohu

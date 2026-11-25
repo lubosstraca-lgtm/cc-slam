@@ -80,6 +80,20 @@ QString errorSk(const std::string& e)
 		return "Z kliknutého bodu sa nedala vytvoriť rovina (malá alebo členitá plocha) – klikni na rovnú časť plochy.";
 	if (e == "seed has no normal")
 		return "Kliknutý bod nemá normálu.";
+	if (e == "no terrain classification")
+		return "Mračno nemá klasifikovaný terén – spusti „Klasifikácia terénu“.";
+	if (e == "no terrain points around the click")
+		return "Okolo kliknutia nie sú body terénu.";
+	if (e == "two terrain picks")
+		return "Obe kliknutia padli na terén – jedno musí byť na stene.";
+	if (e == "plane not steep enough for a wall")
+		return "S terénom sa pretína len stena (strmá rovina), nie podlaha ani strecha.";
+	if (e == "no terrain in front of the wall")
+		return "Pred stenou (na strane kliknutia na terén) nie sú body terénu, alebo stena nesiaha k terénu.";
+	if (e == "no terrain at a corner")
+		return "Pri niektorom rohu chýba terén.";
+	if (e == "corner not vertical")
+		return "Susedné steny sa nepretínajú v zvislom rohu.";
 	return QString::fromStdString(e);
 }
 
@@ -320,6 +334,12 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	m_cursorOn->setChecked(true);
 	m_hoverOn = new QCheckBox("Zvýrazniť plochu pod kurzorom");
 	m_hoverOn->setChecked(true);
+	m_terrainOn = new QCheckBox("Klik na terén = terén (nerovná plocha)");
+	m_terrainOn->setChecked(true);
+	m_terrainOn->setToolTip("Bod klasifikovaný ako terén (pole „SN Ground“ z Klasifikácie terénu) sa nevyberie ako rovina, ale ako terén:\n"
+	                        "• hrana stena + terén = päta steny, ktorá sleduje terén (lomená čiara v rovine steny),\n"
+	                        "• útvar zo stien + terén = obrys dole položený na teréne, rohy vo výške terénu.\n"
+	                        "Vypni, ak chceš z terénu (alebo podlahy) vybrať obyčajnú rovinu.");
 	m_cursorLine1 = new QLabel(" ");
 	m_cursorLine2 = new QLabel(" ");
 	for (QLabel* l : {m_cursorLine1, m_cursorLine2})
@@ -375,6 +395,7 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	v->addWidget(m_showPlanes);
 	v->addWidget(m_cursorOn);
 	v->addWidget(m_hoverOn);
+	v->addWidget(m_terrainOn);
 	v->addWidget(m_cursorLine1);
 	v->addWidget(m_cursorLine2);
 	v->addWidget(hline());
@@ -535,6 +556,9 @@ bool EdgeTool::start()
 	for (ccPolyline* pl : m_cursor)
 		m_associatedWin->addToOwnDB(pl);
 	m_associatedWin->setPickingMode(ccGLWindowInterface::POINT_PICKING);
+	m_terrainOn->setEnabled(m_index->hasGround());
+	if (!m_index->hasGround())
+		m_terrainOn->setToolTip("Mračno nemá klasifikovaný terén (pole „SN Ground“) – spusti najprv „Klasifikácia terénu“.");
 	onToolChanged();
 	return ccOverlayDialog::start();
 }
@@ -609,6 +633,11 @@ bool EdgeTool::roomMode() const
 bool EdgeTool::openMode() const
 {
 	return m_tool && m_tool->currentIndex() == 3;
+}
+
+bool EdgeTool::terrainActive() const
+{
+	return m_terrainOn && m_terrainOn->isEnabled() && m_terrainOn->isChecked() && m_index && m_index->hasGround();
 }
 
 bool EdgeTool::devMode() const
@@ -767,7 +796,11 @@ void EdgeTool::onItemPicked(ccHObject* entity, unsigned, int, int, const CCVecto
 	}
 	edgecore::Plane pl;
 	QApplication::setOverrideCursor(Qt::WaitCursor);
-	const bool ok = pickPlane(click, pl);
+	bool ok = true;
+	if ((edgeMode() || shapeMode()) && terrainActive() && m_index->isGround(m_index->nearest(click)))
+		pl = edgecore::terrainPick(*m_index, click);
+	else
+		ok = pickPlane(click, pl);
 	QApplication::restoreOverrideCursor();
 	if (!ok)
 		return;
@@ -795,14 +828,16 @@ void EdgeTool::onItemPicked(ccHObject* entity, unsigned, int, int, const CCVecto
 		return;
 	}
 
-	const QString planeTxt = QString("%1 bodov, RMS %2 mm").arg(pl.members.size()).arg(pl.rms * 1000.0, 0, 'f', 1);
+	const QString planeTxt = pl.terrain ? QString("terén")
+	                                    : QString("%1 bodov, RMS %2 mm").arg(pl.members.size()).arg(pl.rms * 1000.0, 0, 'f', 1);
 	if (m_step == 0)
 	{
 		m_A = std::move(pl);
 		showPreview(0, &m_A);
 		showPreview(1, nullptr);
 		m_step = 1;
-		setInfo(QString("Rovina A: %1.<br>Klikni na bod <b>druhej</b> roviny.").arg(planeTxt));
+		setInfo(m_A.terrain ? QString("Terén.<br>Klikni na <b>stenu</b> – hrana bude päta steny na teréne.")
+		                    : QString("Rovina A: %1.<br>Klikni na bod <b>druhej</b> roviny (alebo na terén).").arg(planeTxt));
 		refresh();
 		return;
 	}
@@ -811,7 +846,17 @@ void EdgeTool::onItemPicked(ccHObject* entity, unsigned, int, int, const CCVecto
 	tp.enabled = traced();
 	tp.tolerance = float(m_tol->value() / 100.0);
 	tp.step = float(m_stepLen->value() / 100.0);
-	edgecore::Edge e = edgecore::intersect(*m_index, m_A, pl, edgeParams(), tp);
+	edgecore::Edge e;
+	if (m_A.terrain || pl.terrain)
+	{
+		// the foot of a wall follows the terrain: always measured along the wall
+		edgecore::TraceParams tt = tp;
+		if (!traced())
+			tt.step = 0.25f;
+		e = edgecore::terrainEdge(*m_index, m_A.terrain ? pl : m_A, m_A.terrain ? m_A : pl, edgeParams(), tt);
+	}
+	else
+		e = edgecore::intersect(*m_index, m_A, pl, edgeParams(), tp);
 	if (!e.ok)
 	{
 		setInfo(QString("Rovina B: %1.<br><font color='#c03030'>%2</font>").arg(planeTxt, errorSk(e.error)));
@@ -1028,6 +1073,7 @@ void EdgeTool::addEdge(const edgecore::Edge& e, const edgecore::Plane& A, const 
 			continue;
 		const double len = lengthOf(L, false);
 		ccPolyline* pl = makePolyline(L, false,
+		                              (A.terrain || B.terrain) ? QString("Päta steny %1%2 (%3 m)").arg(m_counter).arg(e.lines.size() > 1 ? QString(".%1").arg(s + 1) : QString()).arg(len, 0, 'f', 3) :
 		                              e.lines.size() > 1 ? QString("Hrana %1.%2 (%3 m)").arg(m_counter).arg(s + 1).arg(len, 0, 'f', 3)
 		                                                 : QString("Hrana %1 (%2 m)").arg(m_counter).arg(len, 0, 'f', 3),
 		                              ccColor::red, "HRANY", *m_cloud);
@@ -1062,7 +1108,13 @@ void EdgeTool::addEdge(const edgecore::Edge& e, const edgecore::Plane& A, const 
 	                  .arg(e.lines.size())
 	                  .arg(e.lines.size() == 1 ? "úsek" : (e.lines.size() < 5 ? "úseky" : "úsekov"))
 	                  .arg(e.angleDeg, 0, 'f', 2);
-	if (traced())
+	if (A.terrain || B.terrain)
+		msg += QString(", päta steny na teréne: %1 vrcholov, terén zmeraný v %2 z %3 miest, max. odchýlka od priamky %4 cm")
+		           .arg(nVert)
+		           .arg(e.stationsOk)
+		           .arg(e.stations)
+		           .arg(e.maxDeviation * 100.0, 0, 'f', 1);
+	else if (traced())
 		msg += QString(", lomená: %1 vrcholov, max. odchýlka od priamky %2 cm (zmerané %3 z %4 miest)")
 		           .arg(nVert)
 		           .arg(e.maxDeviation * 100.0, 0, 'f', 1)
@@ -1419,6 +1471,8 @@ void EdgeTool::exportDxf()
 QString EdgeTool::planeLabel(int i) const
 {
 	const edgecore::Plane& P = m_planes[size_t(i)].plane;
+	if (P.terrain)
+		return QString::fromUtf8("%1  ⛰ terén  (%2 b. okolo kliknutia)").arg(i + 1).arg(P.members.size());
 	QString kind;
 	if (std::fabs(P.n[2]) > kHorizontalNz)
 		kind = P.n[2] > 0 ? QString::fromUtf8("↑ podlaha") : QString::fromUtf8("↓ strop");
@@ -1464,7 +1518,7 @@ void EdgeTool::updateShapeInfo(const QString& extra)
 		(std::fabs(P.plane.n[2]) > kHorizontalNz ? nh : ns)++;
 	QString t;
 	if (nh == 0)
-		t = "Klikni na <b>podlahu</b> (prípadne aj strop) a na bočné roviny objektov.";
+		t = "Klikni na <b>podlahu alebo terén</b> (prípadne aj strop) a na bočné roviny objektov.";
 	else if (ns < 3)
 		t = QString("Klikni bočné roviny objektu (ešte aspoň %1).").arg(3 - ns);
 	else
@@ -1642,13 +1696,18 @@ bool EdgeTool::makeShape(const std::vector<int>& sideIdx, QString& summary, QStr
 		}
 	}
 	auto heightAt = [&](const edgecore::Plane& P) { return P.c[2] - (P.n[0] * (cx - P.c[0]) + P.n[1] * (cy - P.c[1])) / P.n[2]; };
+	// a terrain pick is the base when there is one (the outline then stands on the terrain)
+	const edgecore::Plane* terrain = nullptr;
+	for (const auto& SP : m_planes)
+		if (SP.plane.terrain)
+			terrain = &SP.plane;
 	// base = floor (normal up) just below the object, top = ceiling (normal down) just above it
 	const edgecore::Plane *base = nullptr, *top = nullptr;
 	double bestB = -1e300, bestT = 1e300;
 	for (const auto& SP : m_planes)
 	{
 		const edgecore::Plane& P = SP.plane;
-		if (std::fabs(P.n[2]) <= kHorizontalNz)
+		if (std::fabs(P.n[2]) <= kHorizontalNz || P.terrain)
 			continue;
 		const double h = heightAt(P);
 		if (P.n[2] > 0 && h <= zmin + 0.25 && h > bestB)
@@ -1656,12 +1715,14 @@ bool EdgeTool::makeShape(const std::vector<int>& sideIdx, QString& summary, QStr
 		if (P.n[2] < 0 && h >= zmax - 0.25 && h < bestT)
 			bestT = h, top = &P;
 	}
+	if (terrain)
+		base = terrain;
 	if (!base)
 	{
 		// no floor below: any horizontal plane closest to the bottom of the object
 		double best = 1e300;
 		for (const auto& SP : m_planes)
-			if (std::fabs(SP.plane.n[2]) > kHorizontalNz && &SP.plane != top && std::fabs(heightAt(SP.plane) - zmin) < best)
+			if (std::fabs(SP.plane.n[2]) > kHorizontalNz && !SP.plane.terrain && &SP.plane != top && std::fabs(heightAt(SP.plane) - zmin) < best)
 				best = std::fabs(heightAt(SP.plane) - zmin), base = &SP.plane;
 	}
 	if (!base)
@@ -1672,7 +1733,19 @@ bool EdgeTool::makeShape(const std::vector<int>& sideIdx, QString& summary, QStr
 	std::vector<const edgecore::Plane*> sides;
 	for (int i : sideIdx)
 		sides.push_back(&m_planes[size_t(i)].plane);
-	const edgecore::Shape S = edgecore::closedShape(sides, *base, top, !m_clickOrder->isChecked());
+	edgecore::Shape S;
+	if (base->terrain)
+	{
+		edgecore::TraceParams tp;
+		tp.enabled = true;
+		tp.step = traced() ? float(m_stepLen->value() / 100.0) : 0.25f;
+		tp.tolerance = traced() ? float(m_tol->value() / 100.0) : 1e6f; // straight mode: corners only, at the terrain height
+		QApplication::setOverrideCursor(Qt::WaitCursor);
+		S = edgecore::closedShapeOnTerrain(*m_index, sides, *base, top, !m_clickOrder->isChecked(), tp);
+		QApplication::restoreOverrideCursor();
+	}
+	else
+		S = edgecore::closedShape(sides, *base, top, !m_clickOrder->isChecked());
 	if (!S.ok)
 	{
 		const int a = S.badA >= 0 ? sideIdx[size_t(S.badA)] + 1 : 0, b = S.badB >= 0 ? sideIdx[size_t(S.badB)] + 1 : 0;
@@ -1680,6 +1753,10 @@ bool EdgeTool::makeShape(const std::vector<int>& sideIdx, QString& summary, QStr
 			error = QString("rovina č. %1 je takmer rovnobežná s podlahou/stropom").arg(a);
 		else if (S.error == "neighbouring sides parallel")
 			error = QString("susedné roviny č. %1 a %2 sú takmer rovnobežné (chýba medzi nimi rovina?)").arg(a).arg(b);
+		else if (S.error == "no terrain at a corner")
+			error = QString("pri rohu rovín č. %1 a %2 chýba terén").arg(a).arg(b);
+		else if (S.error == "corner not vertical")
+			error = QString("roviny č. %1 a %2 sa nepretínajú v zvislom rohu").arg(a).arg(b);
 		else if (S.error == "outline crosses itself")
 			error = "obrys sa kríži – pri nekonvexnom tvare zapni poradie podľa klikania";
 		else
@@ -1687,7 +1764,7 @@ bool EdgeTool::makeShape(const std::vector<int>& sideIdx, QString& summary, QStr
 		return false;
 	}
 
-	return emitShape(S, *base, top, "Útvar", summary);
+	return emitShape(S, *base, top, base->terrain ? "Objekt na teréne" : "Útvar", summary);
 }
 
 bool EdgeTool::emitShape(const edgecore::Shape& S, const edgecore::Plane& baseRef, const edgecore::Plane* top, const QString& kindName, QString& summary)
@@ -1701,19 +1778,25 @@ bool EdgeTool::emitShape(const edgecore::Shape& S, const edgecore::Plane& baseRe
 		lens += QString("%1 × ").arg(L, 0, 'f', 3);
 	lens.chop(3);
 	double height = 0;
-	if (top)
+	if (top && base->terrain)
+	{
+		// on the terrain: mean height of the vertical corner edges
+		for (size_t i = 0; i < S.corners.size() && i < S.top.size(); ++i)
+			height += (S.top[i][2] - S.bottom[size_t(S.corners[i])][2]) / double(S.corners.size());
+	}
+	else if (top)
 		height = std::fabs((top->c[0] - base->c[0]) * base->n[0] + (top->c[1] - base->c[1]) * base->n[1] + (top->c[2] - base->c[2]) * base->n[2]);
 	auto* shape = new ccHObject(top ? QString("%1 %2 (%3 m, výška %4 m)").arg(kindName).arg(m_shapeCounter).arg(lens).arg(height, 0, 'f', 3)
 	                                : QString("%1 %2 (%3 m)").arg(kindName).arg(m_shapeCounter).arg(lens));
 	const ccColor::Rgba col(255, 60, 200, 255);
-	if (ccPolyline* b = makePolyline(S.bottom, true, "Obrys dole", col, "OBRYS_DOLE", *m_cloud))
+	if (ccPolyline* b = makePolyline(S.bottom, true, base->terrain ? "Obrys dole (na teréne)" : "Obrys dole", col, "OBRYS_DOLE", *m_cloud))
 		shape->addChild(b);
 	if (top)
 	{
 		if (ccPolyline* t = makePolyline(S.top, true, "Obrys hore", col, "OBRYS_HORE", *m_cloud))
 			shape->addChild(t);
-		for (size_t i = 0; i < S.bottom.size(); ++i)
-			if (ccPolyline* e = makePolyline({S.bottom[i], S.top[i]}, false, QString("Zvislá hrana %1").arg(i + 1), col, "ZVISLE_HRANY", *m_cloud))
+		for (size_t i = 0; i < S.corners.size() && i < S.top.size(); ++i)
+			if (ccPolyline* e = makePolyline({S.bottom[size_t(S.corners[i])], S.top[i]}, false, QString("Zvislá hrana %1").arg(i + 1), col, "ZVISLE_HRANY", *m_cloud))
 				shape->addChild(e);
 	}
 	group->addChild(shape);
@@ -1920,6 +2003,7 @@ void EdgeTool::loadSettings()
 	m_stepLen->setValue(st.value("stepCm", m_stepLen->value()).toDouble());
 	m_cursorOn->setChecked(st.value("cursor", m_cursorOn->isChecked()).toBool());
 	m_hoverOn->setChecked(st.value("hover", m_hoverOn->isChecked()).toBool());
+	m_terrainOn->setChecked(st.value("terrain", m_terrainOn->isChecked()).toBool());
 	m_tool->setCurrentIndex(std::max(0, std::min(m_tool->count() - 1, st.value("toolIndex", 0).toInt())));
 	m_minWall->setValue(st.value("minWall", m_minWall->value()).toDouble());
 	m_roomCeiling->setChecked(st.value("roomCeiling", true).toBool());
@@ -1948,6 +2032,7 @@ void EdgeTool::saveSettings() const
 	st.setValue("stepCm", m_stepLen->value());
 	st.setValue("cursor", m_cursorOn->isChecked());
 	st.setValue("hover", m_hoverOn->isChecked());
+	st.setValue("terrain", m_terrainOn->isChecked());
 	st.setValue("toolIndex", m_tool->currentIndex());
 	st.setValue("minWall", m_minWall->value());
 	st.setValue("roomCeiling", m_roomCeiling->isChecked());

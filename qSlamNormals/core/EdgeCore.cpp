@@ -101,6 +101,7 @@ struct Index::Impl
 	float spacing = 0;
 	PtsAdaptor ad;
 	std::unique_ptr<KDTree> tree;
+	std::vector<uint8_t> ground;
 };
 
 Index::Index()
@@ -154,6 +155,24 @@ uint32_t Index::nearest(const float P[3]) const
 	float d2 = 0;
 	d->tree->knnSearch(P, 1, &i, &d2);
 	return i;
+}
+
+void Index::setGround(std::vector<uint8_t> flags)
+{
+	if (flags.size() == size())
+		d->ground = std::move(flags);
+	else
+		d->ground.clear();
+}
+
+bool Index::hasGround() const
+{
+	return !d->ground.empty();
+}
+
+bool Index::isGround(uint32_t i) const
+{
+	return i < d->ground.size() && d->ground[i] != 0;
 }
 
 // ===================================================================================== growing
@@ -872,6 +891,453 @@ Edge intersect(const Index& index, const Plane& A, const Plane& B, const EdgePar
 	return e;
 }
 
+// ===================================================================================== terrain
+namespace
+{
+
+//! wall frame: horizontal normal nh, horizontal direction u along the wall; for a leaning wall the
+//! wall's horizontal position changes with the height by t(z) = -k (z - c_z) along nh
+struct WallFrame
+{
+	double c[3], nh[3], u[3], k = 0;
+	bool ok = false;
+	explicit WallFrame(const Plane& P)
+	{
+		for (int i = 0; i < 3; ++i)
+			c[i] = P.c[i];
+		const double a = std::hypot(P.n[0], P.n[1]);
+		if (!(a > 0.2))
+			return;
+		nh[0] = P.n[0] / a, nh[1] = P.n[1] / a, nh[2] = 0;
+		u[0] = -nh[1], u[1] = nh[0], u[2] = 0;
+		k = P.n[2] / a;
+		ok = true;
+	}
+	double t(double z) const { return -k * (z - c[2]); }
+	double along(const double p[3]) const { return (p[0] - c[0]) * u[0] + (p[1] - c[1]) * u[1]; }
+	//! horizontal distance in front of the wall (along nh) at the point's own height
+	double front(const double p[3]) const { return (p[0] - c[0]) * nh[0] + (p[1] - c[1]) * nh[1] - t(p[2]); }
+	Vertex at(double s, double z) const
+	{
+		const double tt = t(z);
+		return Vertex{c[0] + u[0] * s + nh[0] * tt, c[1] + u[1] * s + nh[1] * tt, z};
+	}
+};
+
+struct GroundPt
+{
+	float s, d, z; //!< along the wall, distance in front of it (terrain side > 0), height
+};
+
+struct Station
+{
+	double s = 0, z = 0, slope = 0;
+	bool ok = false;
+};
+
+//! terrain points in the strip in front of the wall (sorted along the wall)
+std::vector<GroundPt> terrainStrip(const Index& idx, const WallFrame& F, double side, double s0, double s1, const TerrainParams& tr, double margin)
+{
+	std::vector<GroundPt> out;
+	const float* X = idx.xyz();
+	const size_t n = idx.size();
+	for (size_t i = 0; i < n; ++i)
+	{
+		if (!idx.isGround(uint32_t(i)))
+			continue;
+		const double p[3] = {X[3 * i], X[3 * i + 1], X[3 * i + 2]};
+		const double s = F.along(p);
+		if (s < s0 - margin || s > s1 + margin)
+			continue;
+		const double d = side * F.front(p);
+		if (d < double(tr.minDist) || d > double(tr.band))
+			continue;
+		out.push_back(GroundPt{float(s), float(d), float(p[2])});
+	}
+	std::sort(out.begin(), out.end(), [](const GroundPt& a, const GroundPt& b) { return a.s < b.s; });
+	return out;
+}
+
+//! lowest wall point per bin along the wall (does the wall come down to the terrain?)
+struct WallLow
+{
+	double s0 = 0, bin = 0.1;
+	std::vector<float> low;
+	bool empty() const { return low.empty(); }
+	double lowest(double a, double b) const
+	{
+		double m = std::numeric_limits<double>::max();
+		if (low.empty())
+			return m;
+		const long i0 = std::max(0L, long(std::floor((a - s0) / bin))), i1 = std::min(long(low.size()) - 1, long(std::floor((b - s0) / bin)));
+		for (long i = i0; i <= i1; ++i)
+			m = std::min(m, double(low[size_t(i)]));
+		return m;
+	}
+};
+
+WallLow wallLow(const Index& idx, const Plane& wall, const WallFrame& F, double bin)
+{
+	WallLow W;
+	if (wall.members.empty())
+		return W;
+	const float* X = idx.xyz();
+	double s0 = std::numeric_limits<double>::max(), s1 = -s0;
+	std::vector<std::pair<double, float>> sz;
+	sz.reserve(wall.members.size());
+	for (uint32_t j : wall.members)
+	{
+		const double p[3] = {X[3 * size_t(j)], X[3 * size_t(j) + 1], X[3 * size_t(j) + 2]};
+		const double s = F.along(p);
+		sz.push_back({s, float(p[2])});
+		s0 = std::min(s0, s), s1 = std::max(s1, s);
+	}
+	W.s0 = s0;
+	W.bin = bin;
+	W.low.assign(size_t((s1 - s0) / bin) + 1, std::numeric_limits<float>::max());
+	for (const auto& q : sz)
+	{
+		float& l = W.low[std::min(W.low.size() - 1, size_t((q.first - s0) / bin))];
+		l = std::min(l, q.second);
+	}
+	return W;
+}
+
+//! terrain height at the wall (d = 0) from the strip points with |s - s_k| <= half
+Station fitStation(const std::vector<GroundPt>& G, double sk, double half, const TerrainParams& tr)
+{
+	Station st;
+	st.s = sk;
+	auto lo = std::lower_bound(G.begin(), G.end(), sk - half, [](const GroundPt& g, double v) { return double(g.s) < v; });
+	std::vector<const GroundPt*> pts;
+	for (auto it = lo; it != G.end() && double(it->s) <= sk + half; ++it)
+		pts.push_back(&*it);
+	if (pts.size() < tr.minPoints)
+		return st;
+	double a = 0, b = 0;
+	std::vector<double> res;
+	for (int pass = 0; pass < 3; ++pass)
+	{
+		double sd = 0, sz = 0, sdd = 0, sdz = 0, dmin = 1e9, dmax = -1e9;
+		const double m = double(pts.size());
+		for (const GroundPt* g : pts)
+		{
+			sd += g->d, sz += g->z, sdd += double(g->d) * g->d, sdz += double(g->d) * g->z;
+			dmin = std::min(dmin, double(g->d)), dmax = std::max(dmax, double(g->d));
+		}
+		const double den = m * sdd - sd * sd;
+		if (dmax - dmin > 0.15 && den > 1e-12)
+		{
+			b = (m * sdz - sd * sz) / den;
+			b = std::max(-1.5, std::min(1.5, b)); // steeper than ~56 deg: not a terrain profile
+			a = (sz - b * sd) / m;
+		}
+		else
+		{
+			// too narrow a strip for a slope: median height
+			std::vector<double> z;
+			for (const GroundPt* g : pts)
+				z.push_back(g->z);
+			std::nth_element(z.begin(), z.begin() + long(z.size() / 2), z.end());
+			a = z[z.size() / 2];
+			b = 0;
+		}
+		// reject outliers (stones, grass tufts, noise) and refit
+		res.clear();
+		for (const GroundPt* g : pts)
+			res.push_back(std::fabs(double(g->z) - (a + b * g->d)));
+		std::vector<double> r = res;
+		std::nth_element(r.begin(), r.begin() + long(r.size() / 2), r.end());
+		const double lim = std::max(0.02, 3.0 * 1.4826 * r[r.size() / 2]);
+		std::vector<const GroundPt*> keep;
+		for (size_t i = 0; i < pts.size(); ++i)
+			if (res[i] <= lim)
+				keep.push_back(pts[i]);
+		if (keep.size() == pts.size() || keep.size() < tr.minPoints)
+			break;
+		pts.swap(keep);
+	}
+	st.z = a;
+	st.slope = b;
+	st.ok = true;
+	return st;
+}
+
+//! stations from s0 to s1 (both ends included)
+std::vector<Station> footProfile(const std::vector<GroundPt>& G, const WallLow& W, double s0, double s1, double step, const TerrainParams& tr)
+{
+	std::vector<Station> out;
+	const double half = 0.5 * (tr.window > 0 ? double(tr.window) : std::max(step, 0.3));
+	const size_t ns = std::max<size_t>(1, size_t(std::ceil((s1 - s0) / std::max(0.01, step))));
+	for (size_t k = 0; k <= ns; ++k)
+	{
+		const double sk = s0 + (s1 - s0) * double(k) / double(ns);
+		Station st = fitStation(G, sk, half, tr);
+		if (st.ok && !W.empty() && W.lowest(sk - 0.05, sk + 0.05) > st.z + double(tr.wallReach))
+			st.ok = false; // the wall does not come down here (door, passage, overhang)
+		out.push_back(st);
+	}
+	return out;
+}
+
+//! straight line through the stations of a run (least squares z(s)) -> its two ends
+std::vector<Vertex> straightRun(const WallFrame& F, const std::vector<const Station*>& run)
+{
+	double m = 0, ss = 0, sz = 0, sss = 0, ssz = 0;
+	for (const Station* st : run)
+		m += 1, ss += st->s, sz += st->z, sss += st->s * st->s, ssz += st->s * st->z;
+	const double den = m * sss - ss * ss;
+	const double b = den > 1e-12 ? (m * ssz - ss * sz) / den : 0.0, a = (sz - b * ss) / m;
+	const double s0 = run.front()->s, s1 = run.back()->s;
+	return {F.at(s0, a + b * s0), F.at(s1, a + b * s1)};
+}
+
+} // namespace
+
+Plane terrainPick(const Index& idx, const float click[3], const TerrainParams& tr)
+{
+	Plane P;
+	if (!idx.hasGround())
+	{
+		P.error = "no terrain classification";
+		return P;
+	}
+	P.terrain = true;
+	P.n[0] = 0, P.n[1] = 0, P.n[2] = 1;
+	for (int i = 0; i < 3; ++i)
+		P.c[i] = click[i];
+	const float* X = idx.xyz();
+	const double r2 = double(tr.pickRadius) * tr.pickRadius;
+	for (size_t i = 0; i < idx.size(); ++i)
+		if (idx.isGround(uint32_t(i)))
+		{
+			const double dx = X[3 * i] - click[0], dy = X[3 * i + 1] - click[1];
+			if (dx * dx + dy * dy <= r2 && std::fabs(X[3 * i + 2] - click[2]) < 2.0)
+				P.members.push_back(uint32_t(i));
+		}
+	if (P.members.size() < 10)
+	{
+		P.error = "no terrain points around the click";
+		return P;
+	}
+	P.ok = true;
+	return P;
+}
+
+Edge terrainEdge(const Index& idx, const Plane& wall, const Plane& terrain, const EdgeParams& p, const TraceParams& trace, const TerrainParams& tr)
+{
+	Edge e;
+	if (!wall.ok || !terrain.ok || wall.terrain || !terrain.terrain)
+	{
+		e.error = wall.terrain && terrain.terrain ? "two terrain picks" : "plane missing";
+		return e;
+	}
+	const WallFrame F(wall);
+	if (!F.ok || std::fabs(wall.n[2]) > 0.8)
+	{
+		e.error = "plane not steep enough for a wall";
+		return e;
+	}
+	const double side = F.front(terrain.c) >= 0 ? 1.0 : -1.0;
+	// wall extent along itself
+	const float* X = idx.xyz();
+	double s0 = std::numeric_limits<double>::max(), s1 = -s0;
+	for (uint32_t j : wall.members)
+	{
+		const double q[3] = {X[3 * size_t(j)], X[3 * size_t(j) + 1], X[3 * size_t(j) + 2]};
+		const double s = F.along(q);
+		s0 = std::min(s0, s), s1 = std::max(s1, s);
+	}
+	if (!(s1 > s0))
+	{
+		e.error = "no points near the line";
+		return e;
+	}
+	const double step = std::max(0.02, double(trace.step));
+	const std::vector<GroundPt> G = terrainStrip(idx, F, side, s0, s1, tr, std::max(step, 0.3));
+	if (G.size() < tr.minPoints)
+	{
+		e.error = "no terrain in front of the wall";
+		return e;
+	}
+	const WallLow W = wallLow(idx, wall, F, 0.1);
+	const std::vector<Station> st = footProfile(G, W, s0, s1, step, tr);
+	e.stations = st.size();
+	// runs of valid stations; a gap longer than maxGap splits the edge
+	std::vector<std::vector<const Station*>> runs;
+	const Station* prev = nullptr;
+	double angSum = 0;
+	for (const Station& s : st)
+	{
+		if (!s.ok)
+			continue;
+		++e.stationsOk;
+		// angle wall / terrain at the station (terrain normal in the plane across the wall)
+		const double tn[3] = {-side * s.slope * F.nh[0], -side * s.slope * F.nh[1], 1.0};
+		const double ln = std::sqrt(dot3(tn, tn));
+		angSum += std::acos(std::min(1.0, std::fabs(dot3(wall.n, tn)) / ln));
+		if (!prev || (p.split && s.s - prev->s > double(p.maxGap) + 1e-9))
+			runs.emplace_back();
+		runs.back().push_back(&s);
+		prev = &s;
+	}
+	if (runs.empty())
+	{
+		e.error = "no terrain in front of the wall";
+		return e;
+	}
+	e.angleDeg = (angSum / double(e.stationsOk)) * 180.0 / kPi;
+	for (const auto& run : runs)
+	{
+		if (run.size() < 2 || run.back()->s - run.front()->s < double(p.minLength))
+			continue;
+		std::vector<Vertex> pts;
+		for (const Station* s : run)
+			pts.push_back(F.at(s->s, s->z));
+		std::vector<Vertex> line = trace.enabled ? simplify(pts, double(trace.tolerance)) : straightRun(F, run);
+		for (const Vertex& v : pts)
+			e.maxDeviation = std::max(e.maxDeviation, distToSegment(v, pts.front(), pts.back()));
+		Segment sg;
+		for (int i = 0; i < 3; ++i)
+			sg.a[i] = line.front()[size_t(i)], sg.b[i] = line.back()[size_t(i)];
+		e.segments.push_back(sg);
+		e.lines.push_back(std::move(line));
+	}
+	if (e.lines.empty())
+	{
+		e.error = "only pieces shorter than the minimum length";
+		return e;
+	}
+	const Segment& s = e.segments.front();
+	double dir[3] = {s.b[0] - s.a[0], s.b[1] - s.a[1], s.b[2] - s.a[2]};
+	const double L = std::sqrt(dot3(dir, dir));
+	for (int i = 0; i < 3; ++i)
+		e.point[i] = s.a[i], e.dir[i] = L > 0 ? dir[i] / L : F.u[i];
+	e.ok = true;
+	return e;
+}
+
+Shape closedShapeOnTerrain(const Index& idx, const std::vector<const Plane*>& sides, const Plane& terrain, const Plane* top, bool autoOrder,
+                           const TraceParams& trace, const TerrainParams& tr, double minAngleDeg)
+{
+	// corners and order as on a level base at the click height, then every corner is moved along
+	// its corner line to the terrain and the bottom follows the terrain between the corners
+	Plane base;
+	base.ok = true;
+	base.n[0] = 0, base.n[1] = 0, base.n[2] = 1;
+	for (int i = 0; i < 3; ++i)
+		base.c[i] = terrain.c[i];
+	Shape S = closedShape(sides, base, top, autoOrder, minAngleDeg);
+	if (!S.ok)
+		return S;
+	S.ok = false;
+	const size_t k = sides.size();
+	const double z0 = terrain.c[2];
+	// terrain inside or outside of the outline (from the click)
+	double g[2] = {0, 0};
+	bool inside = false;
+	for (size_t i = 0, j = k - 1; i < k; j = i++)
+	{
+		const Vertex &a = S.bottom[i], &b = S.bottom[j];
+		g[0] += a[0] / double(k), g[1] += a[1] / double(k);
+		if (((a[1] > terrain.c[1]) != (b[1] > terrain.c[1])) && (terrain.c[0] < (b[0] - a[0]) * (terrain.c[1] - a[1]) / (b[1] - a[1]) + a[0]))
+			inside = !inside;
+	}
+	const double step = std::max(0.02, double(trace.step));
+	// per side (in outline order: side order[(i+1)%k] runs from corner i to corner i+1)
+	std::vector<std::vector<Station>> prof(k);
+	std::vector<WallFrame> frames;
+	for (size_t i = 0; i < k; ++i)
+	{
+		const Plane& P = *sides[size_t(S.order[(i + 1) % k])];
+		WallFrame F(P);
+		if (!F.ok)
+		{
+			S.error = "side parallel to base";
+			S.badA = S.order[(i + 1) % k];
+			return S;
+		}
+		const Vertex &A = S.bottom[i], &B = S.bottom[(i + 1) % k];
+		const double sa = F.along(A.data()), sb = F.along(B.data());
+		const double gp[3] = {g[0], g[1], z0};
+		const double outside = F.front(gp) >= 0 ? -1.0 : 1.0;
+		const double side = inside ? -outside : outside;
+		const std::vector<GroundPt> G = terrainStrip(idx, F, side, std::min(sa, sb), std::max(sa, sb), tr, std::max(step, 0.3));
+		const WallLow W = wallLow(idx, P, F, 0.1);
+		prof[i] = footProfile(G, W, sa, sb, step, tr);
+		frames.push_back(F);
+	}
+	// corner heights: ends of the two sides meeting there
+	std::vector<double> zc(k, 0.0);
+	for (size_t i = 0; i < k; ++i)
+	{
+		const Station& a = prof[(i + k - 1) % k].back(); // side ending at corner i
+		const Station& b = prof[i].front();               // side starting at corner i
+		if (a.ok && b.ok)
+			zc[i] = 0.5 * (a.z + b.z);
+		else if (a.ok || b.ok)
+			zc[i] = a.ok ? a.z : b.z;
+		else
+		{
+			// nearest measured station of either side
+			double best = std::numeric_limits<double>::max();
+			bool found = false;
+			for (const auto* pr : {&prof[(i + k - 1) % k], &prof[i]})
+				for (size_t q = 0; q < pr->size(); ++q)
+					if ((*pr)[q].ok)
+					{
+						const double dist = pr == &prof[i] ? double(q) : double(pr->size() - 1 - q);
+						if (dist < best)
+							best = dist, zc[i] = (*pr)[q].z, found = true;
+					}
+			if (!found)
+			{
+				S.error = "no terrain at a corner";
+				S.badA = S.order[i], S.badB = S.order[(i + 1) % k];
+				return S;
+			}
+		}
+	}
+	// corners moved along their corner lines (intersection of the two sides) to the terrain
+	std::vector<Vertex> corner(k);
+	for (size_t i = 0; i < k; ++i)
+	{
+		const Plane& A = *sides[size_t(S.order[i])];
+		const Plane& B = *sides[size_t(S.order[(i + 1) % k])];
+		double L[3] = {A.n[1] * B.n[2] - A.n[2] * B.n[1], A.n[2] * B.n[0] - A.n[0] * B.n[2], A.n[0] * B.n[1] - A.n[1] * B.n[0]};
+		const double l = std::sqrt(dot3(L, L));
+		if (!(l > 0) || std::fabs(L[2] / l) < 0.3)
+		{
+			S.error = "corner not vertical";
+			S.badA = S.order[i], S.badB = S.order[(i + 1) % k];
+			return S;
+		}
+		const double t = (zc[i] - z0) / L[2];
+		corner[i] = Vertex{S.bottom[i][0] + L[0] * t, S.bottom[i][1] + L[1] * t, zc[i]};
+	}
+	std::vector<Vertex> bottom;
+	std::vector<int> corners;
+	for (size_t i = 0; i < k; ++i)
+	{
+		corners.push_back(int(bottom.size()));
+		std::vector<Vertex> pts{corner[i]};
+		if (trace.enabled)
+		{
+			const std::vector<Station>& pr = prof[i];
+			for (size_t q = 1; q + 1 < pr.size(); ++q)
+				if (pr[q].ok)
+					pts.push_back(frames[i].at(pr[q].s, pr[q].z));
+		}
+		pts.push_back(corner[(i + 1) % k]);
+		std::vector<Vertex> simp = simplify(pts, double(trace.tolerance));
+		bottom.insert(bottom.end(), simp.begin(), simp.end() - 1);
+	}
+	S.bottom = std::move(bottom);
+	S.corners = std::move(corners);
+	S.ok = true;
+	return S;
+}
+
 // ===================================================================================== closed shapes
 Shape closedShape(const std::vector<const Plane*>& sides, const Plane& base, const Plane* top, bool autoOrder, double minAngleDeg)
 {
@@ -972,6 +1438,9 @@ Shape closedShape(const std::vector<const Plane*>& sides, const Plane& base, con
 		s.perimeter += L;
 	}
 	s.area = std::fabs(area2) / 2.0;
+	s.corners.resize(k);
+	for (size_t i = 0; i < k; ++i)
+		s.corners[i] = int(i);
 	const double orient = area2 >= 0 ? 1.0 : -1.0;
 	for (size_t i = 0; i < k; ++i)
 	{

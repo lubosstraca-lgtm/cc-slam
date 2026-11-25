@@ -1,0 +1,414 @@
+#include "GroundCore.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <limits>
+#include <sstream>
+#include <thread>
+
+namespace groundcore
+{
+namespace
+{
+
+constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+
+template <class F>
+void parallelFor(size_t n, int threads, F&& f)
+{
+	unsigned nt = threads > 0 ? unsigned(threads) : std::max(1u, std::thread::hardware_concurrency());
+	nt = unsigned(std::min<size_t>(nt, std::max<size_t>(1, n / 4096)));
+	if (nt <= 1)
+	{
+		f(size_t(0), n);
+		return;
+	}
+	std::vector<std::thread> pool;
+	const size_t chunk = (n + nt - 1) / nt;
+	for (unsigned t = 0; t < nt; ++t)
+	{
+		const size_t a = size_t(t) * chunk, b = std::min(n, a + chunk);
+		if (a < b)
+			pool.emplace_back([&f, a, b]() { f(a, b); });
+	}
+	for (auto& th : pool)
+		th.join();
+}
+
+//! nearest-valid fill (multi-source BFS, 8-connected)
+void fillNearest(std::vector<float>& g, int nx, int ny)
+{
+	std::vector<int> q;
+	q.reserve(g.size());
+	for (size_t i = 0; i < g.size(); ++i)
+		if (!std::isnan(g[i]))
+			q.push_back(int(i));
+	if (q.empty())
+	{
+		std::fill(g.begin(), g.end(), 0.f);
+		return;
+	}
+	for (size_t h = 0; h < q.size(); ++h)
+	{
+		const int c = q[h], cx = c % nx, cy = c / nx;
+		for (int dy = -1; dy <= 1; ++dy)
+			for (int dx = -1; dx <= 1; ++dx)
+			{
+				const int x = cx + dx, y = cy + dy;
+				if (x < 0 || y < 0 || x >= nx || y >= ny)
+					continue;
+				const int k = y * nx + x;
+				if (std::isnan(g[size_t(k)]))
+				{
+					g[size_t(k)] = g[size_t(c)];
+					q.push_back(k);
+				}
+			}
+	}
+}
+
+void gaussSmooth(std::vector<float>& g, int nx, int ny)
+{
+	const float k5[5] = {0.0545f, 0.2442f, 0.4026f, 0.2442f, 0.0545f};
+	std::vector<float> tmp(g.size());
+	for (int y = 0; y < ny; ++y)
+		for (int x = 0; x < nx; ++x)
+		{
+			float s = 0;
+			for (int t = -2; t <= 2; ++t)
+				s += k5[t + 2] * g[size_t(y) * size_t(nx) + size_t(std::min(nx - 1, std::max(0, x + t)))];
+			tmp[size_t(y) * size_t(nx) + size_t(x)] = s;
+		}
+	for (int y = 0; y < ny; ++y)
+		for (int x = 0; x < nx; ++x)
+		{
+			float s = 0;
+			for (int t = -2; t <= 2; ++t)
+				s += k5[t + 2] * tmp[size_t(std::min(ny - 1, std::max(0, y + t))) * size_t(nx) + size_t(x)];
+			g[size_t(y) * size_t(nx) + size_t(x)] = s;
+		}
+}
+
+} // namespace
+
+float Raster::height(double x, double y) const
+{
+	double fx = (x - x0) / cell - 0.5, fy = (y - y0) / cell - 0.5;
+	fx = std::min(std::max(fx, 0.0), double(nx - 1) - 1e-6);
+	fy = std::min(std::max(fy, 0.0), double(ny - 1) - 1e-6);
+	const int i = int(fx), j = int(fy);
+	const int i1 = std::min(i + 1, nx - 1), j1 = std::min(j + 1, ny - 1);
+	const double ax = fx - i, ay = fy - j;
+	auto at = [&](int a, int b) { return double(z[size_t(b) * size_t(nx) + size_t(a)]); };
+	return float(at(i, j) * (1 - ax) * (1 - ay) + at(i1, j) * ax * (1 - ay) + at(i, j1) * (1 - ax) * ay + at(i1, j1) * ax * ay);
+}
+
+Result classify(const float* xyz, size_t n, const NormalZ& normalZ, const Params& p, const External* ext, const Progress& progress)
+{
+	Result R;
+	std::ostringstream log;
+	auto report = [&](const char* s, double f) {
+		if (progress && !progress(s, f))
+		{
+			R.cancelled = true;
+			R.error = "cancelled";
+			return false;
+		}
+		return true;
+	};
+	if (!xyz || n == 0)
+	{
+		R.error = "empty cloud";
+		return R;
+	}
+	const bool useN = p.useNormals && bool(normalZ);
+	const float minNz = float(std::cos(std::max(0.0, std::min(89.0, p.maxSlopeDeg)) * 3.14159265358979323846 / 180.0));
+
+	// ---- grid
+	float mn[3] = {std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), 0};
+	float mx[3] = {-std::numeric_limits<float>::max(), -std::numeric_limits<float>::max(), 0};
+	for (size_t i = 0; i < n; ++i)
+		for (int d = 0; d < 2; ++d)
+		{
+			mn[d] = std::min(mn[d], xyz[3 * i + d]);
+			mx[d] = std::max(mx[d], xyz[3 * i + d]);
+		}
+	Raster& D = R.dtm;
+	D.cell = std::max(0.05, p.cell);
+	// keep the grid reasonable for huge extents
+	while ((double(mx[0] - mn[0]) / D.cell + 1) * (double(mx[1] - mn[1]) / D.cell + 1) > 40e6)
+		D.cell *= 1.5;
+	if (D.cell > p.cell * 1.01)
+		log << "Terrain grid enlarged to " << D.cell << " m (large extent)\n";
+	D.x0 = mn[0];
+	D.y0 = mn[1];
+	D.nx = int(double(mx[0] - mn[0]) / D.cell) + 1;
+	D.ny = int(double(mx[1] - mn[1]) / D.cell) + 1;
+	const size_t cells = size_t(D.nx) * size_t(D.ny);
+	auto cellOf = [&](float x, float y) -> long {
+		const int i = int((double(x) - D.x0) / D.cell), j = int((double(y) - D.y0) / D.cell);
+		if (i < 0 || j < 0 || i >= D.nx || j >= D.ny)
+			return -1;
+		return long(j) * D.nx + i;
+	};
+
+	// ---- robust lowest surface: second lowest point of each cell (a single noise point below the
+	// terrain does not pull it down); steep points (walls, curb faces) do not take part; cells with
+	// fewer than 3 points stay empty
+	if (!report("Terén: najnižšie body", 0.0))
+		return R;
+	std::vector<float> lo1(cells, std::numeric_limits<float>::max()), lo2(cells, std::numeric_limits<float>::max());
+	std::vector<uint8_t> any(cells, 0);
+	std::vector<uint8_t> cnt(cells, 0); // qualifying points per cell (saturating)
+	for (size_t i = 0; i < n; ++i)
+	{
+		const long c = cellOf(xyz[3 * i], xyz[3 * i + 1]);
+		if (c < 0)
+			continue;
+		any[size_t(c)] = 1;
+		if (useN && std::fabs(normalZ(i)) < minNz)
+			continue;
+		const float z = xyz[3 * i + 2];
+		if (cnt[size_t(c)] < 255)
+			++cnt[size_t(c)];
+		float& a = lo1[size_t(c)];
+		float& b = lo2[size_t(c)];
+		if (z < a)
+		{
+			b = a;
+			a = z;
+		}
+		else if (z < b)
+			b = z;
+		if ((i & 0xFFFFF) == 0 && !report("Terén: najnižšie body", 0.3 * double(i) / double(n)))
+			return R;
+	}
+	std::vector<float> g(cells, kNaN);
+	// a cell with only a couple of points (stray noise, a reflection) does not define the terrain
+	for (size_t c = 0; c < cells; ++c)
+		if (cnt[c] >= 3)
+			g[c] = lo2[c];
+	lo1.clear();
+	lo1.shrink_to_fit();
+	lo2.clear();
+	lo2.shrink_to_fit();
+
+	// ---- window filter: cells high above (objects) or deep below (noise) their surroundings go away
+	const int half = std::max(1, int(std::round(p.window / D.cell / 2.0)));
+	// the window is sampled sparsely when it is large (the 20th percentile does not need every cell)
+	const int stepW = std::max(1, half / 8);
+	for (int it = 0; it < 4; ++it)
+	{
+		if (!report("Terén: filter", 0.3 + 0.1 * it))
+			return R;
+		std::vector<float> filled = g;
+		fillNearest(filled, D.nx, D.ny);
+		std::vector<float> ref(cells);
+		parallelFor(size_t(D.ny), p.threads, [&](size_t y0, size_t y1) {
+			std::vector<float> buf;
+			for (size_t yy = y0; yy < y1; ++yy)
+			{
+				const int y = int(yy);
+				for (int x = 0; x < D.nx; ++x)
+				{
+					// local quadratic surface through the window (terrain may slope and bend), then the
+					// 20th percentile of the residuals above it: objects stick out, the terrain shape does not
+					double M[6][7];
+					for (auto& r : M)
+						for (double& v : r)
+							v = 0;
+					size_t m = 0;
+					for (int j = std::max(0, y - half); j <= std::min(D.ny - 1, y + half); j += stepW)
+						for (int i = std::max(0, x - half); i <= std::min(D.nx - 1, x + half); i += stepW)
+						{
+							const double u = double(i - x) / half, v = double(j - y) / half, z = filled[size_t(j) * size_t(D.nx) + size_t(i)];
+							const double b[6] = {1, u, v, u * u, u * v, v * v};
+							for (int r = 0; r < 6; ++r)
+							{
+								for (int q = 0; q < 6; ++q)
+									M[r][q] += b[r] * b[q];
+								M[r][6] += b[r] * z;
+							}
+							++m;
+						}
+					double coef[6] = {0, 0, 0, 0, 0, 0};
+					bool solved = m >= 12;
+					// Gauss-Jordan with partial pivoting (a little ridge keeps it stable at the borders)
+					for (int r = 0; r < 6 && solved; ++r)
+						M[r][r] += 1e-6 * double(m);
+					for (int col = 0; col < 6 && solved; ++col)
+					{
+						int piv = col;
+						for (int r = col + 1; r < 6; ++r)
+							if (std::fabs(M[r][col]) > std::fabs(M[piv][col]))
+								piv = r;
+						if (std::fabs(M[piv][col]) < 1e-12)
+						{
+							solved = false;
+							break;
+						}
+						for (int q = 0; q < 7; ++q)
+							std::swap(M[col][q], M[piv][q]);
+						for (int r = 0; r < 6; ++r)
+							if (r != col)
+							{
+								const double f = M[r][col] / M[col][col];
+								for (int q = col; q < 7; ++q)
+									M[r][q] -= f * M[col][q];
+							}
+					}
+					if (solved)
+						for (int r = 0; r < 6; ++r)
+							coef[r] = M[r][6] / M[r][r];
+					else
+						coef[0] = filled[size_t(y) * size_t(D.nx) + size_t(x)];
+					buf.clear();
+					for (int j = std::max(0, y - half); j <= std::min(D.ny - 1, y + half); j += stepW)
+						for (int i = std::max(0, x - half); i <= std::min(D.nx - 1, x + half); i += stepW)
+						{
+							const double u = double(i - x) / half, v = double(j - y) / half;
+							const double f = coef[0] + coef[1] * u + coef[2] * v + coef[3] * u * u + coef[4] * u * v + coef[5] * v * v;
+							buf.push_back(float(filled[size_t(j) * size_t(D.nx) + size_t(i)] - f));
+						}
+					const double pc = coef[0];
+					const size_t k = buf.size() / 5; // 20th percentile
+					std::nth_element(buf.begin(), buf.begin() + long(k), buf.end());
+					ref[size_t(y) * size_t(D.nx) + size_t(x)] = float(pc) + buf[k];
+				}
+			}
+		});
+		bool changed = false;
+		for (size_t c = 0; c < cells; ++c)
+			if (!std::isnan(g[c]) && (g[c] > ref[c] + float(p.maxStep) || g[c] < ref[c] - float(p.maxDrop)))
+			{
+				g[c] = kNaN;
+				changed = true;
+			}
+		if (!changed)
+			break;
+	}
+	D.mask.assign(cells, 0);
+	size_t observed = 0;
+	for (size_t c = 0; c < cells; ++c)
+	{
+		D.mask[c] = !std::isnan(g[c]) ? 2 : (any[c] ? 1 : 0);
+		observed += D.mask[c] == 2;
+	}
+	if (observed < 4)
+	{
+		R.error = "no terrain found";
+		return R;
+	}
+	fillNearest(g, D.nx, D.ny);
+	gaussSmooth(g, D.nx, D.ny);
+	D.z = g;
+	log << "Terrain model: " << D.nx << " x " << D.ny << " cells of " << D.cell << " m, terrain seen in " << observed << " cells\n";
+
+	// ---- external terrain (e.g. airborne lidar ground)
+	if (ext && ext->xyz && ext->n > 0)
+	{
+		if (!report("Terén: externý terén", 0.75))
+			return R;
+		std::vector<double> sum(cells, 0.0);
+		std::vector<uint32_t> cnt(cells, 0);
+		for (size_t i = 0; i < ext->n; ++i)
+		{
+			const long c = cellOf(ext->xyz[3 * i], ext->xyz[3 * i + 1]);
+			if (c < 0)
+				continue;
+			sum[size_t(c)] += ext->xyz[3 * i + 2];
+			cnt[size_t(c)]++;
+		}
+		std::vector<float> e(cells, kNaN);
+		size_t used = 0;
+		for (size_t c = 0; c < cells; ++c)
+			if (cnt[c])
+			{
+				e[c] = float(sum[c] / cnt[c]);
+				++used;
+			}
+		if (used < 10)
+			log << "External terrain: only " << used << " cells covered - terrain from the SLAM cloud kept\n";
+		else
+		{
+			double offset = 0;
+			if (ext->alignHeight)
+			{
+				std::vector<float> d;
+				for (size_t c = 0; c < cells; ++c)
+					if (cnt[c] && D.mask[c] == 2)
+						d.push_back(D.z[c] - e[c]);
+				if (d.size() >= 10)
+				{
+					std::nth_element(d.begin(), d.begin() + long(d.size() / 2), d.end());
+					offset = d[d.size() / 2];
+				}
+				else
+					log << "External terrain: too few common cells to align the height\n";
+			}
+			// external terrain where it has data, SLAM terrain elsewhere (smooth transition by the fill)
+			std::vector<float> m(cells, kNaN);
+			for (size_t c = 0; c < cells; ++c)
+				if (cnt[c])
+					m[c] = e[c] + float(offset);
+			fillNearest(m, D.nx, D.ny);
+			gaussSmooth(m, D.nx, D.ny);
+			// outside the external coverage (beyond ~2 cells) keep the SLAM terrain
+			std::vector<float> cov(cells, kNaN);
+			for (size_t c = 0; c < cells; ++c)
+				if (cnt[c])
+					cov[c] = 1.f;
+			for (int y = 0; y < D.ny; ++y)
+				for (int x = 0; x < D.nx; ++x)
+				{
+					bool near = false;
+					for (int j = std::max(0, y - 2); j <= std::min(D.ny - 1, y + 2) && !near; ++j)
+						for (int i = std::max(0, x - 2); i <= std::min(D.nx - 1, x + 2) && !near; ++i)
+							near = !std::isnan(cov[size_t(j) * size_t(D.nx) + size_t(i)]);
+					if (near)
+						D.z[size_t(y) * size_t(D.nx) + size_t(x)] = m[size_t(y) * size_t(D.nx) + size_t(x)];
+				}
+			R.externalUsed = true;
+			R.externalOffset = offset;
+			log << "External terrain: " << used << " cells, height offset " << offset << " m\n";
+		}
+	}
+
+	// ---- classification
+	if (!report("Terén: klasifikácia", 0.8))
+		return R;
+	try
+	{
+		R.ground.assign(n, 0);
+		R.hag.assign(n, 0.f);
+	}
+	catch (const std::bad_alloc&)
+	{
+		R.error = "not enough memory";
+		return R;
+	}
+	std::atomic<size_t> groundCount{0};
+	parallelFor(n, p.threads, [&](size_t a, size_t b) {
+		size_t local = 0;
+		for (size_t i = a; i < b; ++i)
+		{
+			const float h = xyz[3 * i + 2] - D.height(xyz[3 * i], xyz[3 * i + 1]);
+			R.hag[i] = h;
+			if (h <= float(p.tolerance) && h >= -float(p.below) && (!useN || std::fabs(normalZ(i)) >= minNz))
+			{
+				R.ground[i] = 1;
+				++local;
+			}
+		}
+		groundCount += local;
+	});
+	R.groundCount = groundCount;
+	log << "Terrain points: " << R.groundCount << " of " << n << "\n";
+	report("Terén: hotovo", 1.0);
+	R.log = log.str();
+	R.ok = true;
+	return R;
+}
+
+} // namespace groundcore
