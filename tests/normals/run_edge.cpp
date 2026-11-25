@@ -1,6 +1,7 @@
 // standalone test: run_edge xyz.f32 normals.f32 spacing  ax ay az  bx by bz
 #include "EdgeCore.h"
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -26,6 +27,13 @@ int main(int argc, char** argv)
 	std::cout << "index " << std::chrono::duration<double>(t1 - t0).count() << " s, n=" << idx.size() << "\n";
 	edgecore::GrowParams gp;
 	edgecore::EdgeParams ep;
+	edgecore::TraceParams tp;
+	if (const char* t = std::getenv("TRACE")) // "step,tolerance"
+	{
+		tp.enabled = true;
+		gp.followShape = true;
+		sscanf(t, "%f,%f", &tp.step, &tp.tolerance);
+	}
 	for (int k = 4; k + 5 < argc; k += 6)
 	{
 		float a[3] = {float(atof(argv[k])), float(atof(argv[k + 1])), float(atof(argv[k + 2]))};
@@ -33,7 +41,7 @@ int main(int argc, char** argv)
 		auto s0 = std::chrono::steady_clock::now();
 		auto A = edgecore::growPlane(idx, a, gp);
 		auto B = edgecore::growPlane(idx, b, gp);
-		auto E = edgecore::intersect(idx, A, B, ep);
+		auto E = edgecore::intersect(idx, A, B, ep, tp);
 		auto s1 = std::chrono::steady_clock::now();
 		std::cout << "pair " << (k - 4) / 6 << ": " << std::chrono::duration<double>(s1 - s0).count() << " s\n";
 		for (auto* P : {&A, &B})
@@ -43,6 +51,17 @@ int main(int argc, char** argv)
 		          << E.point[0] << "," << E.point[1] << "," << E.point[2] << ")\n";
 		for (auto& s : E.segments)
 			std::cout << "   seg " << s.a[0] << " " << s.a[1] << " " << s.a[2] << " -> " << s.b[0] << " " << s.b[1] << " " << s.b[2] << " len=" << s.length() << "\n";
+		if (tp.enabled)
+		{
+			std::cout << "  traced: stations " << E.stationsOk << "/" << E.stations << " maxDev_mm=" << E.maxDeviation * 1000 << "\n";
+			for (auto& L : E.lines)
+			{
+				std::cout << "   line " << L.size() << " vertices:";
+				for (auto& v : L)
+					std::cout << " (" << v[0] << "," << v[1] << "," << v[2] << ")";
+				std::cout << "\n";
+			}
+		}
 		std::ofstream m("edge_members_" + std::to_string((k - 4) / 6) + ".u32", std::ios::binary);
 		uint32_t na = uint32_t(A.members.size());
 		m.write(reinterpret_cast<char*>(&na), 4);

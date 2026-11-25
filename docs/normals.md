@@ -37,6 +37,14 @@ Výstup:
    *Hrany – názov mračna*, orezaný na úseky, kde majú body obe roviny (dvere hranu rozdelia).
 3. *Ponechať prvú rovinu*: podlahu stačí kliknúť raz a potom postupne steny.
 
+Typ hrany:
+- **Priamka – priesečník celých rovín**: každá plocha = jedna rovina, hrana = ich priesečník (úsečky).
+- **Lomená – sleduje skutočný tvar hrany**: plochy sa rozrastú aj po prehnutej časti, hrana sa zmeria v krokoch
+  (*Krok merania*, 25 cm) z lokálnych rovín pri hrane a zjednoduší sa (Douglas–Peucker): vrchol pribudne tam,
+  kde sa skutočná hrana odchýli viac ako o *Toleranciu zlomu* (2 cm; 0 = vrchol v každom kroku).
+
+*3D kurzor* sa prichytáva na mračno, ukazuje normálu bodu (oranžová čiarka) a jeho súradnice.
+
 Nastavenia: uhol normál (10°), vzdialenosť od roviny (2 cm), max. dosah rastu od kliknutého bodu, premostenie
 medzier (0,3 m), *Späť* odstráni poslednú hranu, Esc začne novú. Prvé spustenie na mračne pripraví pracovné
 mračno (voxel 2 cm), ďalšie spustenia ho použijú znova.

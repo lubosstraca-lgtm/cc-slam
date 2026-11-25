@@ -4,6 +4,7 @@
 // Pure C++17 (no CloudCompare / Qt). Works on a "working cloud" (one representative point per
 // voxel, with its normal) so that one kd-tree serves every click of an interactive session.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -21,6 +22,9 @@ struct GrowParams
 	float maxRange = 0.0f;    //!< (m) max distance from the seed; 0 = unlimited
 	bool signedNormals = true; //!< normals are oriented: the two faces of a thin wall stay apart
 	size_t maxPoints = 0;      //!< 0 = unlimited
+	//! follow a bent / sagging surface: a neighbour is tested against the tangent plane of the point
+	//! it is reached from (smooth growth), not against one plane for the whole surface
+	bool followShape = false;
 };
 
 struct Plane
@@ -49,6 +53,17 @@ struct Segment
 	double length() const;
 };
 
+//! traced edge: real edge points measured along the line, simplified into a polyline
+struct TraceParams
+{
+	bool enabled = false;
+	float step = 0.25f;      //!< (m) distance of the measuring stations (= shortest possible polyline edge)
+	float tolerance = 0.05f; //!< (m) a vertex is added where the edge departs from the polyline by more; 0 = vertex at every station
+	float band = 0.0f;       //!< (m) strip of each surface beside the edge used for the local fits; 0 = auto
+};
+
+using Vertex = std::array<double, 3>;
+
 struct Edge
 {
 	bool ok = false;
@@ -56,7 +71,10 @@ struct Edge
 	double point[3] = {0, 0, 0}; //!< a point of the infinite line
 	double dir[3] = {1, 0, 0};   //!< unit direction
 	double angleDeg = 0;         //!< angle between the planes (0..90)
-	std::vector<Segment> segments;
+	std::vector<Segment> segments;           //!< straight pieces (always computed)
+	std::vector<std::vector<Vertex>> lines;  //!< result polylines: = segments, or traced + simplified
+	double maxDeviation = 0;                 //!< (m) traced: largest departure of the real edge from the straight line
+	size_t stations = 0, stationsOk = 0;     //!< traced: measuring stations, of which with a valid local edge point
 };
 
 struct Plane;
@@ -90,7 +108,8 @@ private:
 //! grows a plane from the working point nearest to `seedXYZ`
 Plane growPlane(const Index& idx, const float seedXYZ[3], const GrowParams& p);
 
-//! intersection line of two planes, clipped to where both planes have points near it
-Edge intersect(const Index& idx, const Plane& A, const Plane& B, const EdgeParams& p);
+//! intersection line of two planes, clipped to where both planes have points near it;
+//! with `trace` enabled the pieces are re-measured along the line and returned as polylines
+Edge intersect(const Index& idx, const Plane& A, const Plane& B, const EdgeParams& p, const TraceParams& trace = TraceParams{});
 
 } // namespace edgecore

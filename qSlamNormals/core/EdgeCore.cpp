@@ -266,6 +266,8 @@ Plane growPlane(const Index& index, const float seedXYZ[3], const GrowParams& p)
 	mo.add(S);
 	size_t nextRefit = 32;
 	const float step2 = step * step;
+	const double localTol = std::max(0.003, double(p.distTol) / 4.0);
+	const double cosWide = std::cos(std::min(80.0, 3.0 * double(p.angleDeg)) * kPi / 180.0);
 	for (size_t head = 0; head < queue.size(); ++head)
 	{
 		if (p.maxPoints && queue.size() >= p.maxPoints)
@@ -278,9 +280,25 @@ Plane growPlane(const Index& index, const float seedXYZ[3], const GrowParams& p)
 			if (seen[j])
 				continue;
 			const float* Q = X + 3 * size_t(j);
-			const double dist = std::fabs((Q[0] - c[0]) * n[0] + (Q[1] - c[1]) * n[1] + (Q[2] - c[2]) * n[2]);
-			if (dist > p.distTol || !normalOk(j, n))
-				continue;
+			if (p.followShape)
+			{
+				// smooth growth: tangent plane of the point we come from, normals continuous, and
+				// never more than 3x the angle away from the overall plane (no creeping round corners)
+				const float* np = Nn + 3 * size_t(queue[head]);
+				const double npd[3] = {np[0], np[1], np[2]};
+				const double dist = std::fabs((Q[0] - P[0]) * npd[0] + (Q[1] - P[1]) * npd[1] + (Q[2] - P[2]) * npd[2]);
+				if (dist > localTol || !normalOk(j, npd))
+					continue;
+				const double dg = Nn[3 * j] * n[0] + Nn[3 * j + 1] * n[1] + Nn[3 * j + 2] * n[2];
+				if ((p.signedNormals ? dg : std::fabs(dg)) < cosWide)
+					continue;
+			}
+			else
+			{
+				const double dist = std::fabs((Q[0] - c[0]) * n[0] + (Q[1] - c[1]) * n[1] + (Q[2] - c[2]) * n[2]);
+				if (dist > p.distTol || !normalOk(j, n))
+					continue;
+			}
 			if (p.maxRange > 0)
 			{
 				const double dx = Q[0] - S[0], dy = Q[1] - S[1], dz = Q[2] - S[2];
@@ -320,6 +338,16 @@ Plane growPlane(const Index& index, const float seedXYZ[3], const GrowParams& p)
 		ss += r * r;
 	}
 	const double rms0 = std::sqrt(ss / double(queue.size()));
+	if (p.followShape)
+	{
+		// a bent surface is kept whole (the trace needs it); the plane is just its best fit
+		out.rms = rms0;
+		for (int k = 0; k < 3; ++k)
+			out.n[k] = n[k], out.c[k] = c[k];
+		out.members = std::move(queue);
+		out.ok = true;
+		return out;
+	}
 	Moments m2;
 	m2.o[0] = c[0], m2.o[1] = c[1], m2.o[2] = c[2];
 	std::vector<uint32_t> inl;
@@ -352,8 +380,173 @@ Plane growPlane(const Index& index, const float seedXYZ[3], const GrowParams& p)
 	return out;
 }
 
+// ===================================================================================== tracing
+namespace
+{
+
+struct BandPt
+{
+	double t;
+	uint32_t j;
+};
+
+//! members of a plane lying within `band` of the line, sorted by their position along it
+std::vector<BandPt> bandPoints(const float* X, const Plane& P, const double x0[3], const double u[3], double band)
+{
+	std::vector<BandPt> out;
+	const double b2 = band * band;
+	for (uint32_t j : P.members)
+	{
+		const float* Q = X + 3 * size_t(j);
+		const double q[3] = {Q[0] - x0[0], Q[1] - x0[1], Q[2] - x0[2]};
+		const double t = dot3(q, u);
+		if (dot3(q, q) - t * t <= b2)
+			out.push_back({t, j});
+	}
+	std::sort(out.begin(), out.end(), [](const BandPt& a, const BandPt& b) { return a.t < b.t; });
+	return out;
+}
+
+//! local plane of the band points with t in [t0, t1]; one 3-sigma trimming pass
+bool localPlane(const float* X, const std::vector<BandPt>& pts, double t0, double t1, const double ref[3], double n[3], double c[3])
+{
+	auto lo = std::lower_bound(pts.begin(), pts.end(), t0, [](const BandPt& a, double t) { return a.t < t; });
+	auto hi = std::upper_bound(pts.begin(), pts.end(), t1, [](double t, const BandPt& a) { return t < a.t; });
+	if (hi - lo < 15)
+		return false;
+	Moments m;
+	const float* O = X + 3 * size_t(lo->j);
+	m.o[0] = O[0], m.o[1] = O[1], m.o[2] = O[2];
+	for (auto it = lo; it != hi; ++it)
+		m.add(X + 3 * size_t(it->j));
+	if (!m.fit(n, c, ref))
+		return false;
+	double ss = 0;
+	for (auto it = lo; it != hi; ++it)
+	{
+		const float* Q = X + 3 * size_t(it->j);
+		const double r = (Q[0] - c[0]) * n[0] + (Q[1] - c[1]) * n[1] + (Q[2] - c[2]) * n[2];
+		ss += r * r;
+	}
+	const double lim = std::max(0.005, 3.0 * std::sqrt(ss / double(hi - lo)));
+	Moments m2;
+	m2.o[0] = c[0], m2.o[1] = c[1], m2.o[2] = c[2];
+	for (auto it = lo; it != hi; ++it)
+	{
+		const float* Q = X + 3 * size_t(it->j);
+		const double r = (Q[0] - c[0]) * n[0] + (Q[1] - c[1]) * n[1] + (Q[2] - c[2]) * n[2];
+		if (std::fabs(r) <= lim)
+			m2.add(Q);
+	}
+	if (m2.n < 10 || !m2.fit(n, c, ref))
+		return false;
+	return dot3(n, ref) > std::cos(30.0 * kPi / 180.0); // a local patch must still be this surface
+}
+
+//! x with a.x = da, b.x = db, c.x = dc (Cramer); false if (nearly) singular
+bool solve3(const double a[3], double da, const double b[3], double db, const double c[3], double dc, double x[3])
+{
+	const double bc[3] = {b[1] * c[2] - b[2] * c[1], b[2] * c[0] - b[0] * c[2], b[0] * c[1] - b[1] * c[0]};
+	const double det = dot3(a, bc);
+	if (std::fabs(det) < 1e-6)
+		return false;
+	const double ca[3] = {c[1] * a[2] - c[2] * a[1], c[2] * a[0] - c[0] * a[2], c[0] * a[1] - c[1] * a[0]};
+	const double ab[3] = {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+	for (int i = 0; i < 3; ++i)
+		x[i] = (da * bc[i] + db * ca[i] + dc * ab[i]) / det;
+	return true;
+}
+
+double distToSegment(const Vertex& p, const Vertex& a, const Vertex& b)
+{
+	const double ab[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+	const double ap[3] = {p[0] - a[0], p[1] - a[1], p[2] - a[2]};
+	const double L2 = dot3(ab, ab);
+	double t = L2 > 0 ? dot3(ap, ab) / L2 : 0.0;
+	t = std::max(0.0, std::min(1.0, t));
+	const double d[3] = {ap[0] - t * ab[0], ap[1] - t * ab[1], ap[2] - t * ab[2]};
+	return std::sqrt(dot3(d, d));
+}
+
+//! Douglas-Peucker; tolerance 0 keeps every point
+std::vector<Vertex> simplify(const std::vector<Vertex>& pts, double tol)
+{
+	if (pts.size() <= 2 || tol <= 0)
+		return pts;
+	std::vector<uint8_t> keep(pts.size(), 0);
+	keep.front() = keep.back() = 1;
+	std::vector<std::pair<size_t, size_t>> stack{{0, pts.size() - 1}};
+	while (!stack.empty())
+	{
+		auto [i0, i1] = stack.back();
+		stack.pop_back();
+		double best = -1;
+		size_t bi = i0;
+		for (size_t i = i0 + 1; i < i1; ++i)
+		{
+			const double d = distToSegment(pts[i], pts[i0], pts[i1]);
+			if (d > best)
+				best = d, bi = i;
+		}
+		if (best > tol)
+		{
+			keep[bi] = 1;
+			stack.push_back({i0, bi});
+			stack.push_back({bi, i1});
+		}
+	}
+	std::vector<Vertex> out;
+	for (size_t i = 0; i < pts.size(); ++i)
+		if (keep[i])
+			out.push_back(pts[i]);
+	return out;
+}
+
+} // namespace
+
+static void traceSegments(const Index& index, const Plane& A, const Plane& B, const double x0[3], const double u[3], const TraceParams& tp, Edge& e)
+{
+	const float* X = index.xyz();
+	const double step = std::max(0.01, double(tp.step));
+	const double band = tp.band > 0 ? double(tp.band) : std::max(0.15, 3.0 * double(tp.tolerance));
+	const double half = std::max(0.5 * step, 0.05);
+	const std::vector<BandPt> pa = bandPoints(X, A, x0, u, band), pb = bandPoints(X, B, x0, u, band);
+	for (const Segment& sg : e.segments)
+	{
+		const double s0 = dot3(std::array<double, 3>{sg.a[0] - x0[0], sg.a[1] - x0[1], sg.a[2] - x0[2]}.data(), u);
+		const double s1 = dot3(std::array<double, 3>{sg.b[0] - x0[0], sg.b[1] - x0[1], sg.b[2] - x0[2]}.data(), u);
+		const size_t ns = std::max<size_t>(1, size_t(std::ceil((s1 - s0) / step)));
+		std::vector<Vertex> pts;
+		for (size_t k = 0; k <= ns; ++k)
+		{
+			const double t = s0 + (s1 - s0) * double(k) / double(ns);
+			++e.stations;
+			double nA[3], cA[3], nB[3], cB[3];
+			if (!localPlane(X, pa, t - half, t + half, A.n, nA, cA) || !localPlane(X, pb, t - half, t + half, B.n, nB, cB))
+				continue;
+			double v[3];
+			if (!solve3(nA, dot3(nA, cA), nB, dot3(nB, cB), u, dot3(u, x0) + t, v))
+				continue;
+			const double q[3] = {v[0] - x0[0], v[1] - x0[1], v[2] - x0[2]};
+			const double tt = dot3(q, u);
+			const double r = std::sqrt(std::max(0.0, dot3(q, q) - tt * tt));
+			if (r > band)
+				continue;
+			e.maxDeviation = std::max(e.maxDeviation, r);
+			++e.stationsOk;
+			pts.push_back(Vertex{v[0], v[1], v[2]});
+		}
+		if (pts.size() < 2) // nothing measurable: keep the straight piece
+		{
+			e.lines.push_back({Vertex{sg.a[0], sg.a[1], sg.a[2]}, Vertex{sg.b[0], sg.b[1], sg.b[2]}});
+			continue;
+		}
+		e.lines.push_back(simplify(pts, double(tp.tolerance)));
+	}
+}
+
 // ===================================================================================== intersection
-Edge intersect(const Index& index, const Plane& A, const Plane& B, const EdgeParams& p)
+Edge intersect(const Index& index, const Plane& A, const Plane& B, const EdgeParams& p, const TraceParams& trace)
 {
 	Edge e;
 	if (!A.ok || !B.ok)
@@ -492,6 +685,11 @@ Edge intersect(const Index& index, const Plane& A, const Plane& B, const EdgePar
 		e.error = "only pieces shorter than the minimum length";
 		return e;
 	}
+	if (trace.enabled)
+		traceSegments(index, A, B, x0, u, trace, e);
+	else
+		for (const Segment& sg : e.segments)
+			e.lines.push_back({Vertex{sg.a[0], sg.a[1], sg.a[2]}, Vertex{sg.b[0], sg.b[1], sg.b[2]}});
 	e.ok = true;
 	return e;
 }

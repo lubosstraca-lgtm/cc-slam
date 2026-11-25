@@ -15,8 +15,11 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QButtonGroup>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QSettings>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <cmath>
@@ -24,6 +27,16 @@
 namespace
 {
 const char* kGroup = "qSlamNormals/EdgeTool";
+
+//! the depth-buffer read under the cursor is protected in ccGLWindowInterface: a pointer to it can
+//! legally be formed through a derived class (never instantiated) and then called on any window
+struct GLWinAccess : ccGLWindowInterface
+{
+	static auto click3DPos()
+	{
+		return &GLWinAccess::getClick3DPos;
+	}
+};
 
 QString tag()
 {
@@ -79,6 +92,57 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	m_showPlanes = new QCheckBox("Zobraziť roviny");
 	m_showPlanes->setChecked(true);
 
+	m_modeStraight = new QRadioButton("Priamka – priesečník celých rovín");
+	m_modeStraight->setToolTip("Každá plocha sa nahradí jednou rovinou, hrana je ich priesečník: jedna úsečka (alebo viac, ak ju prerušia\n"
+	                           "otvory). Najpresnejšie pre rovné steny a podlahy.");
+	m_modeTraced = new QRadioButton("Lomená – sleduje skutočný tvar hrany");
+	m_modeTraced->setToolTip("Plochy sa rozrastú aj po prehnutej/zvlnenej časti a hrana sa zmeria v krokoch pozdĺž priesečníka\n"
+	                         "(lokálne roviny pri hrane). Vrchol pribudne tam, kde sa skutočná hrana odkloní viac ako o toleranciu.");
+	auto* modeGroup = new QButtonGroup(this);
+	modeGroup->addButton(m_modeStraight);
+	modeGroup->addButton(m_modeTraced);
+	m_modeStraight->setChecked(true);
+	m_tol = spin(0, 50, 2, 1, 0.5, " cm", "Vrchol sa pridá tam, kde sa skutočná hrana odchyľuje od lomenej čiary viac ako o túto hodnotu.\n"
+	                                     "0 = vrchol v každom kroku merania.");
+	m_stepLen = spin(5, 200, 25, 0, 5, " cm", "Vzdialenosť meraní pozdĺž hrany = najkratšia možná strana lomenej čiary");
+	auto updateMode = [this]() {
+		m_tol->setEnabled(m_modeTraced->isChecked());
+		m_stepLen->setEnabled(m_modeTraced->isChecked());
+	};
+	connect(m_modeTraced, &QRadioButton::toggled, this, updateMode);
+	connect(m_modeTraced, &QRadioButton::toggled, this, [this](bool) {
+		if (m_processing)
+			resetPicks(false); // planes are grown differently in the two modes
+	});
+
+	m_cursorOn = new QCheckBox("3D kurzor prichytený na mračno");
+	m_cursorOn->setChecked(true);
+	m_cursorInfo = new QLabel;
+	m_cursorInfo->setWordWrap(true);
+	{
+		QFont f = m_cursorInfo->font();
+		f.setPointSizeF(f.pointSizeF() * 0.9);
+		m_cursorInfo->setFont(f);
+	}
+	m_cursorTimer = new QTimer(this);
+	m_cursorTimer->setSingleShot(true);
+	m_cursorTimer->setInterval(15);
+	connect(m_cursorTimer, &QTimer::timeout, this, &EdgeTool::updateCursor);
+	connect(m_cursorOn, &QCheckBox::toggled, this, [this](bool on) {
+		if (!on)
+			hideCursor();
+	});
+
+	auto* modeBox = new QVBoxLayout;
+	modeBox->setSpacing(2);
+	modeBox->addWidget(m_modeStraight);
+	modeBox->addWidget(m_modeTraced);
+	auto* traceForm = new QFormLayout;
+	traceForm->setContentsMargins(18, 0, 0, 0);
+	traceForm->addRow("Tolerancia zlomu:", m_tol);
+	traceForm->addRow("Krok merania:", m_stepLen);
+	modeBox->addLayout(traceForm);
+
 	auto* form = new QFormLayout;
 	form->addRow("Uhol normál:", m_angle);
 	form->addRow("Vzdialenosť od roviny:", m_dist);
@@ -106,10 +170,17 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	v->setSpacing(5);
 	v->addWidget(m_info);
 	v->addWidget(line);
+	v->addLayout(modeBox);
+	auto* line2 = new QFrame;
+	line2->setFrameShape(QFrame::HLine);
+	line2->setFrameShadow(QFrame::Sunken);
+	v->addWidget(line2);
 	v->addLayout(form);
 	v->addWidget(m_split);
 	v->addWidget(m_keepFirst);
 	v->addWidget(m_showPlanes);
+	v->addWidget(m_cursorOn);
+	v->addWidget(m_cursorInfo);
 	v->addLayout(buttons);
 
 	connect(btnNew, &QPushButton::clicked, this, [this]() { resetPicks(false); });
@@ -129,12 +200,35 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 
 	addOverriddenShortcut(Qt::Key_Escape);
 	connect(this, &ccOverlayDialog::shortcutTriggered, this, &EdgeTool::onShortcut);
+
+	for (int k = 0; k < 3; ++k)
+	{
+		auto* vert = new ccPointCloud("cursor vertices");
+		vert->reserve(2);
+		vert->addPoint(CCVector3(0, 0, 0));
+		vert->addPoint(CCVector3(0, 0, 0));
+		auto* pl = new ccPolyline(vert);
+		pl->reserve(2);
+		pl->addPointIndex(0, 2);
+		pl->setClosed(false);
+		pl->addChild(vert);
+		pl->set2DMode(true);
+		pl->setForeground(true);
+		pl->setColor(k == 2 ? ccColor::Rgba(255, 140, 0, 255) : ccColor::Rgba(255, 230, 0, 255));
+		pl->showColors(true);
+		pl->setWidth(k == 2 ? 3 : 2);
+		pl->setVisible(false);
+		m_cursor[k] = pl;
+	}
 	loadSettings();
+	updateMode();
 }
 
 EdgeTool::~EdgeTool()
 {
 	clearPreviews();
+	for (ccPolyline* pl : m_cursor)
+		delete pl; // owns its vertices
 }
 
 void EdgeTool::setCloud(ccPointCloud* pc, std::shared_ptr<edgecore::Index> index)
@@ -159,7 +253,11 @@ bool EdgeTool::start()
 		return false;
 	ccGLWindowSignalEmitter* em = m_associatedWin->signalEmitter();
 	connect(em, &ccGLWindowSignalEmitter::itemPicked, this, &EdgeTool::onItemPicked);
+	connect(em, &ccGLWindowSignalEmitter::mouseMoved, this, &EdgeTool::onMouseMoved);
 	m_associatedWin->setUnclosable(true);
+	m_associatedWin->setInteractionMode(ccGLWindowInterface::MODE_TRANSFORM_CAMERA | ccGLWindowInterface::INTERACT_SIG_MOUSE_MOVED);
+	for (ccPolyline* pl : m_cursor)
+		m_associatedWin->addToOwnDB(pl);
 	m_associatedWin->setPickingMode(ccGLWindowInterface::POINT_PICKING);
 	m_associatedWin->displayNewMessage("Hrana z dvoch rovín: klikni na bod prvej roviny, potom druhej", ccGLWindowInterface::UPPER_CENTER_MESSAGE, false, 3600,
 	                                   ccGLWindowInterface::MANUAL_SEGMENTATION_MESSAGE);
@@ -171,9 +269,14 @@ void EdgeTool::stop(bool accepted)
 {
 	saveSettings();
 	clearPreviews();
+	m_cursorTimer->stop();
+	hideCursor(false);
 	if (m_associatedWin)
 	{
 		m_associatedWin->signalEmitter()->disconnect(this);
+		for (ccPolyline* pl : m_cursor)
+			m_associatedWin->removeFromOwnDB(pl);
+		m_associatedWin->setInteractionMode(ccGLWindowInterface::MODE_TRANSFORM_CAMERA);
 		m_associatedWin->setPickingMode(ccGLWindowInterface::DEFAULT_PICKING);
 		m_associatedWin->setUnclosable(false);
 		m_associatedWin->displayNewMessage(QString(), ccGLWindowInterface::UPPER_CENTER_MESSAGE, false, 0, ccGLWindowInterface::MANUAL_SEGMENTATION_MESSAGE);
@@ -197,7 +300,13 @@ edgecore::GrowParams EdgeTool::growParams() const
 	g.distTol = float(m_dist->value() / 100.0);
 	g.maxRange = float(m_range->value());
 	g.signedNormals = true;
+	g.followShape = traced();
 	return g;
+}
+
+bool EdgeTool::traced() const
+{
+	return m_modeTraced->isChecked();
 }
 
 edgecore::EdgeParams EdgeTool::edgeParams() const
@@ -311,7 +420,11 @@ void EdgeTool::onItemPicked(ccHObject* entity, unsigned subEntityID, int, int, c
 	}
 
 	showPreview(1, &pl);
-	edgecore::Edge e = edgecore::intersect(*m_index, m_A, pl, edgeParams());
+	edgecore::TraceParams tp;
+	tp.enabled = traced();
+	tp.tolerance = float(m_tol->value() / 100.0);
+	tp.step = float(m_stepLen->value() / 100.0);
+	edgecore::Edge e = edgecore::intersect(*m_index, m_A, pl, edgeParams(), tp);
 	if (!e.ok)
 	{
 		setInfo(QString("Rovina B: %1.<br><font color='#c03030'>%2</font>").arg(planeTxt, errorSk(e.error)));
@@ -343,37 +456,46 @@ void EdgeTool::addEdge(const edgecore::Edge& e, const edgecore::Plane& A, const 
 	double total = 0;
 	std::vector<unsigned> ids;
 	std::vector<ccPolyline*> created;
-	for (size_t s = 0; s < e.segments.size(); ++s)
+	size_t nVert = 0;
+	for (size_t s = 0; s < e.lines.size(); ++s)
 	{
-		const edgecore::Segment& sg = e.segments[s];
+		const std::vector<edgecore::Vertex>& L = e.lines[s];
+		if (L.size() < 2)
+			continue;
 		auto* vert = new ccPointCloud("vertices");
-		if (!vert->reserve(2))
+		if (!vert->reserve(unsigned(L.size())))
 		{
 			delete vert;
 			continue;
 		}
-		vert->addPoint(CCVector3(PointCoordinateType(sg.a[0]), PointCoordinateType(sg.a[1]), PointCoordinateType(sg.a[2])));
-		vert->addPoint(CCVector3(PointCoordinateType(sg.b[0]), PointCoordinateType(sg.b[1]), PointCoordinateType(sg.b[2])));
+		double len = 0;
+		for (size_t k = 0; k < L.size(); ++k)
+		{
+			vert->addPoint(CCVector3(PointCoordinateType(L[k][0]), PointCoordinateType(L[k][1]), PointCoordinateType(L[k][2])));
+			if (k)
+				len += std::sqrt((L[k][0] - L[k - 1][0]) * (L[k][0] - L[k - 1][0]) + (L[k][1] - L[k - 1][1]) * (L[k][1] - L[k - 1][1]) +
+				                 (L[k][2] - L[k - 1][2]) * (L[k][2] - L[k - 1][2]));
+		}
 		vert->copyGlobalShiftAndScale(*m_cloud);
 		vert->setEnabled(false);
 		auto* pl = new ccPolyline(vert);
-		if (!pl->reserve(2))
+		if (!pl->reserve(unsigned(L.size())))
 		{
 			delete pl;
 			delete vert;
 			continue;
 		}
-		pl->addPointIndex(0, 2);
+		pl->addPointIndex(0, unsigned(L.size()));
 		pl->setClosed(false);
 		pl->addChild(vert);
 		pl->copyGlobalShiftAndScale(*m_cloud);
 		pl->setColor(ccColor::red);
 		pl->showColors(true);
 		pl->setWidth(2);
-		const double len = sg.length();
 		total += len;
-		pl->setName(e.segments.size() > 1 ? QString("Hrana %1.%2 (%3 m)").arg(m_counter).arg(s + 1).arg(len, 0, 'f', 3)
-		                                   : QString("Hrana %1 (%2 m)").arg(m_counter).arg(len, 0, 'f', 3));
+		nVert += L.size();
+		pl->setName(e.lines.size() > 1 ? QString("Hrana %1.%2 (%3 m)").arg(m_counter).arg(s + 1).arg(len, 0, 'f', 3)
+		                               : QString("Hrana %1 (%2 m)").arg(m_counter).arg(len, 0, 'f', 3));
 		group->addChild(pl);
 		ids.push_back(pl->getUniqueID());
 		created.push_back(pl);
@@ -395,13 +517,20 @@ void EdgeTool::addEdge(const edgecore::Edge& e, const edgecore::Plane& A, const 
 			m_app->addToDB(pl, false, true, false, false);
 	m_edges.push_back(ids);
 
-	const QString msg = QString("Hrana %1: %2 m v %3 úsekoch, uhol rovín %4°, RMS rovín %5 / %6 mm")
-	                        .arg(m_counter)
-	                        .arg(total, 0, 'f', 3)
-	                        .arg(e.segments.size())
-	                        .arg(e.angleDeg, 0, 'f', 2)
-	                        .arg(A.rms * 1000.0, 0, 'f', 1)
-	                        .arg(B.rms * 1000.0, 0, 'f', 1);
+	QString msg = QString("Hrana %1: %2 m, %3 %4, uhol rovín %5°")
+	                  .arg(m_counter)
+	                  .arg(total, 0, 'f', 3)
+	                  .arg(e.lines.size())
+	                  .arg(e.lines.size() == 1 ? "úsek" : (e.lines.size() < 5 ? "úseky" : "úsekov"))
+	                  .arg(e.angleDeg, 0, 'f', 2);
+	if (traced())
+		msg += QString(", lomená: %1 vrcholov, max. odchýlka od priamky %2 cm (zmerané %3 z %4 miest)")
+		           .arg(nVert)
+		           .arg(e.maxDeviation * 100.0, 0, 'f', 1)
+		           .arg(e.stationsOk)
+		           .arg(e.stations);
+	else
+		msg += QString(", RMS rovín %1 / %2 mm").arg(A.rms * 1000.0, 0, 'f', 1).arg(B.rms * 1000.0, 0, 'f', 1);
 	m_app->dispToConsole(tag() + msg);
 	setInfo(msg + "<br>" + (m_keepFirst->isChecked() ? QString() : QString("Klikni na bod <b>prvej</b> roviny ďalšej hrany.")));
 }
@@ -431,6 +560,10 @@ void EdgeTool::loadSettings()
 	m_split->setChecked(st.value("split", m_split->isChecked()).toBool());
 	m_keepFirst->setChecked(st.value("keepFirst", m_keepFirst->isChecked()).toBool());
 	m_showPlanes->setChecked(st.value("showPlanes", m_showPlanes->isChecked()).toBool());
+	(st.value("traced", false).toBool() ? m_modeTraced : m_modeStraight)->setChecked(true);
+	m_tol->setValue(st.value("tolCm", m_tol->value()).toDouble());
+	m_stepLen->setValue(st.value("stepCm", m_stepLen->value()).toDouble());
+	m_cursorOn->setChecked(st.value("cursor", m_cursorOn->isChecked()).toBool());
 	st.endGroup();
 	m_gap->setEnabled(m_split->isChecked());
 }
@@ -446,5 +579,106 @@ void EdgeTool::saveSettings() const
 	st.setValue("split", m_split->isChecked());
 	st.setValue("keepFirst", m_keepFirst->isChecked());
 	st.setValue("showPlanes", m_showPlanes->isChecked());
+	st.setValue("traced", m_modeTraced->isChecked());
+	st.setValue("tolCm", m_tol->value());
+	st.setValue("stepCm", m_stepLen->value());
+	st.setValue("cursor", m_cursorOn->isChecked());
 	st.endGroup();
+}
+
+// ------------------------------------------------------------------ 3D cursor
+
+void EdgeTool::onMouseMoved(int x, int y, Qt::MouseButtons buttons)
+{
+	if (!m_cursorOn->isChecked())
+		return;
+	if (buttons != Qt::NoButton) // camera is being moved
+	{
+		m_cursorTimer->stop();
+		if (m_cursorShown)
+			hideCursor(false); // the view redraws anyway
+		return;
+	}
+	m_mouseX = x;
+	m_mouseY = y;
+	if (!m_cursorTimer->isActive())
+		m_cursorTimer->start();
+}
+
+void EdgeTool::hideCursor(bool redraw)
+{
+	for (ccPolyline* pl : m_cursor)
+		if (pl)
+			pl->setVisible(false);
+	m_cursorInfo->clear();
+	if (m_cursorShown && redraw && m_associatedWin)
+		m_associatedWin->redraw(true, false);
+	m_cursorShown = false;
+}
+
+void EdgeTool::updateCursor()
+{
+	if (!m_associatedWin || !m_index || !m_cloud || !m_cursorOn->isChecked())
+		return;
+	const double dpr = m_associatedWin->getDevicePixelRatio();
+	CCVector3d P;
+	if (!(m_associatedWin->*GLWinAccess::click3DPos())(int(m_mouseX * dpr), int(m_mouseY * dpr), P, false))
+	{
+		hideCursor();
+		return;
+	}
+	// snap to the nearest working point (and take its normal)
+	const float q[3] = {float(P.x), float(P.y), float(P.z)};
+	const uint32_t j = m_index->nearest(q);
+	const float* S = m_index->xyz() + 3 * size_t(j);
+	const float* Nn = m_index->normals() + 3 * size_t(j);
+	const double dx = S[0] - P.x, dy = S[1] - P.y, dz = S[2] - P.z;
+	if (dx * dx + dy * dy + dz * dz > 0.15 * 0.15) // nothing of this cloud under the cursor
+	{
+		hideCursor();
+		return;
+	}
+
+	ccGLCameraParameters cam;
+	m_associatedWin->getGLCameraParameters(cam);
+	CCVector3d s2, t2;
+	const CCVector3d Sd(S[0], S[1], S[2]);
+	if (!cam.project(Sd, s2))
+	{
+		hideCursor();
+		return;
+	}
+	const double cx = s2.x - m_associatedWin->glWidth() / 2.0, cy = s2.y - m_associatedWin->glHeight() / 2.0;
+	const double arm = 9.0 * dpr;
+	auto setLine = [](ccPolyline* pl, double x0, double y0, double x1, double y1) {
+		auto* v = static_cast<ccPointCloud*>(pl->getAssociatedCloud());
+		*const_cast<CCVector3*>(v->getPointPersistentPtr(0)) = CCVector3(PointCoordinateType(x0), PointCoordinateType(y0), 0);
+		*const_cast<CCVector3*>(v->getPointPersistentPtr(1)) = CCVector3(PointCoordinateType(x1), PointCoordinateType(y1), 0);
+		v->invalidateBoundingBox();
+		pl->setVisible(true);
+	};
+	setLine(m_cursor[0], cx - arm, cy, cx + arm, cy);
+	setLine(m_cursor[1], cx, cy - arm, cx, cy + arm);
+	// normal tick, constant length on screen
+	const CCVector3d Td(S[0] + 0.1 * Nn[0], S[1] + 0.1 * Nn[1], S[2] + 0.1 * Nn[2]);
+	bool tick = false;
+	if (cam.project(Td, t2))
+	{
+		const double ex = t2.x - s2.x, ey = t2.y - s2.y, el = std::sqrt(ex * ex + ey * ey);
+		if (el > 0.5)
+		{
+			const double L = 28.0 * dpr / el;
+			setLine(m_cursor[2], cx, cy, cx + ex * L, cy + ey * L);
+			tick = true;
+		}
+	}
+	if (!tick)
+		m_cursor[2]->setVisible(false);
+	m_cursorShown = true;
+
+	const CCVector3d G = m_cloud->toGlobal3d(CCVector3(S[0], S[1], S[2]));
+	const double nz = std::fabs(double(Nn[2]));
+	const QString kind = nz > 0.9 ? (Nn[2] > 0 ? "vodorovná, hore" : "vodorovná, dole") : (nz < 0.2 ? "zvislá" : "šikmá");
+	m_cursorInfo->setText(QString("Kurzor: %1  %2  %3  (%4)").arg(G.x, 0, 'f', 3).arg(G.y, 0, 'f', 3).arg(G.z, 0, 'f', 3).arg(kind));
+	m_associatedWin->redraw(true, false);
 }

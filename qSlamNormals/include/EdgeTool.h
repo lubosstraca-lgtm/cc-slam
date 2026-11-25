@@ -13,9 +13,12 @@
 class ccMainAppInterface;
 class ccPointCloud;
 class ccHObject;
+class ccPolyline;
 class QCheckBox;
 class QDoubleSpinBox;
 class QLabel;
+class QRadioButton;
+class QTimer;
 
 //! Interactive tool: click a point of one plane, then of another -> their intersection as a polyline
 class EdgeTool : public ccOverlayDialog
@@ -36,6 +39,10 @@ public:
 private:
 	void onItemPicked(ccHObject* entity, unsigned subEntityID, int x, int y, const CCVector3& P, const CCVector3d& uvw);
 	void onShortcut(int key);
+	void onMouseMoved(int x, int y, Qt::MouseButtons buttons);
+	void updateCursor();
+	void hideCursor(bool redraw = true);
+	bool traced() const;
 
 	edgecore::GrowParams growParams() const;
 	edgecore::EdgeParams edgeParams() const;
@@ -70,4 +77,16 @@ private:
 	QCheckBox* m_split = nullptr;
 	QCheckBox* m_keepFirst = nullptr;
 	QCheckBox* m_showPlanes = nullptr;
+	QRadioButton* m_modeStraight = nullptr;
+	QRadioButton* m_modeTraced = nullptr;
+	QDoubleSpinBox* m_tol = nullptr;
+	QDoubleSpinBox* m_stepLen = nullptr;
+	QCheckBox* m_cursorOn = nullptr;
+	QLabel* m_cursorInfo = nullptr;
+
+	// 3D cursor (2D overlay: cross + normal tick at the snapped point)
+	QTimer* m_cursorTimer = nullptr;
+	int m_mouseX = 0, m_mouseY = 0;
+	ccPolyline* m_cursor[3] = {nullptr, nullptr, nullptr};
+	bool m_cursorShown = false;
 };
