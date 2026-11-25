@@ -3,12 +3,15 @@
 Normály pre SLAM mračná: ostré na hranách a v rohoch, orientované k polohe skenera v čase merania
 (trajektória + GPS čas), so zjednotením znamienka medzi susedmi na tej istej rovine.
 
-Plugin je pre **CloudCompare 2.14.beta (build z 21. 11. 2026, Qt 6), Windows 64-bit**.
+Plugin je pre Windows 64-bit, v dvoch verziách:
+- **CloudCompare 2.14.beta** (build z 21. 11. 2026, Qt 6) → release [plugin-beta](../../releases/tag/plugin-beta)
+- **CloudCompare 2.14.alpha** (build z 11. 5. 2025, Qt 5) → release [plugin-latest](../../releases/tag/plugin-latest)
 
 ## Inštalácia
 
-1. Stiahni `QSLAMNORMALS_PLUGIN.dll` z [Releases → plugin-beta](../../releases/tag/plugin-beta).
-2. Skopíruj ho do priečinka `plugins` v adresári CloudCompare.
+1. Stiahni `QSLAMNORMALS_PLUGIN.dll` z release pre svoju verziu CloudCompare.
+2. Skopíruj ho do priečinka `plugins` v adresári CloudCompare, alebo bez admin práv do
+   `%APPDATA%\CCCorp\CloudCompare\plugins` (CC odtiaľ načítava pluginy tiež; drž len jednu kópiu).
 3. Spusti CloudCompare – v menu *Plugins* pribudne **SLAM normály (trajektória)**.
 
 Nič iné sa neinštaluje.

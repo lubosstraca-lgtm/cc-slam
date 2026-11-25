@@ -9,6 +9,12 @@ if( PLUGIN_STANDARD_QSLAMNORMALS )
 
 	AddPlugin( NAME ${PROJECT_NAME} )
 
+	# CloudCompare 2.14.beta (Qt 6) holds scalar fields in shared pointers, 2.14.alpha (Qt 5) in raw pointers
+	file( READ "${CMAKE_SOURCE_DIR}/libs/qCC_db/include/ccScalarField.h" SLAMNRM_SF_HEADER )
+	if( SLAMNRM_SF_HEADER MATCHES "using Shared" )
+		target_compile_definitions( ${PROJECT_NAME} PRIVATE SLAMNRM_CC_SHARED_SF )
+	endif()
+
 	set( SLAMNRM_CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/core" )
 
 	target_sources( ${PROJECT_NAME}
