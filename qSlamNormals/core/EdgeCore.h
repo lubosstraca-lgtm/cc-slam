@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -79,6 +80,7 @@ struct Edge
 
 struct Plane;
 struct GrowParams;
+struct Segmentation;
 
 //! working cloud + kd-tree, built once per interactive session
 class Index
@@ -103,10 +105,33 @@ public:
 private:
 	std::unique_ptr<Impl> d;
 	friend Plane growPlane(const Index&, const float*, const GrowParams&);
+	friend struct Segmentation;
+	friend bool segment(const Index&, const GrowParams&, Segmentation&, const std::function<bool(double)>&);
+	friend int32_t regionAt(const Index&, const Segmentation&, const float*);
 };
 
 //! grows a plane from the working point nearest to `seedXYZ`
 Plane growPlane(const Index& idx, const float seedXYZ[3], const GrowParams& p);
+
+//! all planar surfaces of the working cloud, computed once (clicks then only look them up)
+struct Segmentation
+{
+	GrowParams params;              //!< the growth rules it was computed with
+	std::vector<int32_t> label;     //!< region per working point, -1 = none
+	std::vector<uint32_t> offsets;  //!< region r = members[offsets[r] .. offsets[r+1])
+	std::vector<uint32_t> members;
+	bool valid() const;
+	size_t regionCount() const;
+};
+
+//! region growing over the whole working cloud (seeds: points whose neighbours share their normal)
+bool segment(const Index& idx, const GrowParams& p, Segmentation& seg, const std::function<bool(double)>& progress = {});
+//! region of the dominant surface at P (-1 = none)
+int32_t regionAt(const Index& idx, const Segmentation& seg, const float P[3]);
+//! plane of a region, optionally only its part within `maxRange` of the click (0 = whole region)
+Plane planeFromRegion(const Index& idx, const Segmentation& seg, int32_t region, const float click[3], float maxRange);
+//! true if the two planes meet along a common edge (both have points near their intersection)
+bool planesAdjacent(const Index& idx, const Plane& A, const Plane& B, float band = 0.05f);
 
 //! intersection line of two planes, clipped to where both planes have points near it;
 //! with `trace` enabled the pieces are re-measured along the line and returned as polylines

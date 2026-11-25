@@ -34,13 +34,26 @@ int main(int argc, char** argv)
 		gp.followShape = true;
 		sscanf(t, "%f,%f", &tp.step, &tp.tolerance);
 	}
+	edgecore::Segmentation seg;
+	const bool useSeg = std::getenv("SEG") != nullptr;
+	if (useSeg)
+	{
+		auto q0 = std::chrono::steady_clock::now();
+		edgecore::segment(idx, gp, seg);
+		auto q1 = std::chrono::steady_clock::now();
+		size_t lab = 0;
+		for (int32_t l : seg.label)
+			lab += l >= 0;
+		std::cout << "segmentation " << std::chrono::duration<double>(q1 - q0).count() << " s, regions " << seg.regionCount() << ", labelled " << lab << "/"
+		          << seg.label.size() << "\n";
+	}
 	for (int k = 4; k + 5 < argc; k += 6)
 	{
 		float a[3] = {float(atof(argv[k])), float(atof(argv[k + 1])), float(atof(argv[k + 2]))};
 		float b[3] = {float(atof(argv[k + 3])), float(atof(argv[k + 4])), float(atof(argv[k + 5]))};
 		auto s0 = std::chrono::steady_clock::now();
-		auto A = edgecore::growPlane(idx, a, gp);
-		auto B = edgecore::growPlane(idx, b, gp);
+		auto A = useSeg ? edgecore::planeFromRegion(idx, seg, edgecore::regionAt(idx, seg, a), a, 0) : edgecore::growPlane(idx, a, gp);
+		auto B = useSeg ? edgecore::planeFromRegion(idx, seg, edgecore::regionAt(idx, seg, b), b, 0) : edgecore::growPlane(idx, b, gp);
 		auto E = edgecore::intersect(idx, A, B, ep, tp);
 		auto s1 = std::chrono::steady_clock::now();
 		std::cout << "pair " << (k - 4) / 6 << ": " << std::chrono::duration<double>(s1 - s0).count() << " s\n";

@@ -4,7 +4,9 @@
 #include "nanoflann.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <thread>
 
@@ -153,32 +155,49 @@ uint32_t Index::nearest(const float P[3]) const
 }
 
 // ===================================================================================== growing
-Plane growPlane(const Index& index, const float seedXYZ[3], const GrowParams& p)
+namespace
 {
-	Plane out;
-	const size_t m = index.size();
-	if (m < 3)
-	{
-		out.error = "empty index";
-		return out;
-	}
-	const float* X = index.xyz();
-	const float* Nn = index.normals();
-	const KDTree& tree = *index.d->tree;
 
-	const double cosA = std::cos(double(p.angleDeg) * kPi / 180.0);
-	const float step = p.stepRadius > 0 ? p.stepRadius : std::max(0.01f, 3.0f * index.spacing());
+struct Grower
+{
+	const Index& index;
+	const KDTree& tree;
+	const GrowParams& p;
+	const float* X;
+	const float* Nn;
+	double cosA, cosWide, localTol, maxR2;
+	float step;
 	std::vector<nanoflann::ResultItem<uint32_t, float>> res;
 	nanoflann::SearchParameters sp;
-	sp.sorted = false;
 
-	// seed: the click may land on an edge or a stray point -> take the DOMINANT surface around it
-	// (distance-weighted vote of the neighbours' normals) and the nearest point of that surface
-	uint32_t seed = index.nearest(seedXYZ);
-	double nSeed[3];
+	Grower(const Index& idx, const KDTree& t, const GrowParams& gp)
+	    : index(idx)
+	    , tree(t)
+	    , p(gp)
+	    , X(idx.xyz())
+	    , Nn(idx.normals())
 	{
+		cosA = std::cos(double(p.angleDeg) * kPi / 180.0);
+		cosWide = std::cos(std::min(80.0, 3.0 * double(p.angleDeg)) * kPi / 180.0);
+		localTol = std::max(0.003, double(p.distTol) / 4.0);
+		maxR2 = p.maxRange > 0 ? double(p.maxRange) * p.maxRange : std::numeric_limits<double>::infinity();
+		step = p.stepRadius > 0 ? p.stepRadius : std::max(0.01f, 3.0f * idx.spacing());
+		sp.sorted = false;
+	}
+	bool normalOk(uint32_t j, const double n[3]) const
+	{
+		const double dd = Nn[3 * j] * n[0] + Nn[3 * j + 1] * n[1] + Nn[3 * j + 2] * n[2];
+		return p.signedNormals ? dd > cosA : std::fabs(dd) > cosA;
+	}
+
+	//! the click may land on an edge or a stray point -> the DOMINANT surface around it
+	//! (distance-weighted vote of the neighbours' normals) and its nearest point; keeps the clicked
+	//! point's own surface unless it is clearly an outlier there
+	uint32_t dominantSeed(const float click[3])
+	{
+		uint32_t seed = index.nearest(click);
 		const float r0 = std::max(2.0f * step, 0.05f);
-		const double sig2 = double(r0) * r0 / 16.0; // sigma = r0 / 4: the closest neighbours dominate
+		const double sig2 = double(r0) * r0 / 16.0;
 		tree.radiusSearch(X + 3 * size_t(seed), r0 * r0, res, sp);
 		size_t bestK = res.size(), selfK = res.size();
 		double bestW = -1, selfW = 0;
@@ -187,172 +206,177 @@ Plane growPlane(const Index& index, const float seedXYZ[3], const GrowParams& p)
 			if (res[a].first == seed)
 				selfK = a;
 			const float* na = Nn + 3 * size_t(res[a].first);
+			const double nad[3] = {na[0], na[1], na[2]};
 			double w = 0;
 			for (size_t b = 0; b < res.size(); ++b)
-			{
-				const float* nb = Nn + 3 * size_t(res[b].first);
-				const double dd = double(na[0]) * nb[0] + double(na[1]) * nb[1] + double(na[2]) * nb[2];
-				if (p.signedNormals ? dd > cosA : std::fabs(dd) > cosA)
+				if (normalOk(res[b].first, nad))
 					w += std::exp(-double(res[b].second) / (2 * sig2));
-			}
 			if (w > bestW)
 				bestW = w, bestK = a;
 			if (a == selfK)
 				selfW = w;
 		}
-		// the clicked point keeps its own surface unless it is clearly an outlier there
 		if (selfK < res.size() && selfW >= 0.5 * bestW)
-			bestK = res.size();
-		if (bestK < res.size())
+			return seed;
+		if (bestK >= res.size())
+			return seed;
+		const float* nb = Nn + 3 * size_t(res[bestK].first);
+		const double nbd[3] = {nb[0], nb[1], nb[2]};
+		float bestD = std::numeric_limits<float>::max();
+		for (const auto& r : res)
 		{
-			const float* nb = Nn + 3 * size_t(res[bestK].first);
-			double nb_[3] = {nb[0], nb[1], nb[2]};
-			// nearest neighbour (to the click) that belongs to the dominant surface
-			float bestD = std::numeric_limits<float>::max();
-			for (const auto& r : res)
-			{
-				const float* nr = Nn + 3 * size_t(r.first);
-				const double dd = nr[0] * nb_[0] + nr[1] * nb_[1] + nr[2] * nb_[2];
-				if (!(p.signedNormals ? dd > cosA : std::fabs(dd) > cosA))
-					continue;
-				const float* Q = X + 3 * size_t(r.first);
-				const float dx = Q[0] - seedXYZ[0], dy = Q[1] - seedXYZ[1], dz = Q[2] - seedXYZ[2];
-				const float d2 = dx * dx + dy * dy + dz * dz;
-				if (d2 < bestD)
-					bestD = d2, seed = r.first;
-			}
+			if (!normalOk(r.first, nbd))
+				continue;
+			const float* Q = X + 3 * size_t(r.first);
+			const float dx = Q[0] - click[0], dy = Q[1] - click[1], dz = Q[2] - click[2];
+			const float d2 = dx * dx + dy * dy + dz * dz;
+			if (d2 < bestD)
+				bestD = d2, seed = r.first;
 		}
+		return seed;
 	}
-	const float* S = X + 3 * size_t(seed);
-	nSeed[0] = Nn[3 * seed], nSeed[1] = Nn[3 * seed + 1], nSeed[2] = Nn[3 * seed + 2];
+
+	//! breadth-first growth from `seed` over points not yet `taken` (marked as they are added);
+	//! the plane is refitted whenever the region has grown by half. Returns the members, n / c = plane.
+	std::vector<uint32_t> grow(uint32_t seed, std::vector<uint8_t>& taken, double n[3], double c[3])
 	{
+		const float* S = X + 3 * size_t(seed);
+		double nSeed[3] = {Nn[3 * seed], Nn[3 * seed + 1], Nn[3 * seed + 2]};
 		const double l = std::sqrt(dot3(nSeed, nSeed));
 		if (!(l > 0.5))
-		{
-			out.error = "seed has no normal";
-			return out;
-		}
+			return {};
 		for (double& v : nSeed)
 			v /= l;
-	}
-	const double maxR2 = p.maxRange > 0 ? double(p.maxRange) * p.maxRange : std::numeric_limits<double>::infinity();
-	auto normalOk = [&](uint32_t j, const double n[3]) {
-		const double dd = Nn[3 * j] * n[0] + Nn[3 * j + 1] * n[1] + Nn[3 * j + 2] * n[2];
-		return p.signedNormals ? dd > cosA : std::fabs(dd) > cosA;
-	};
-
-	// initial plane: seed neighbourhood with an agreeing normal
-	double n[3] = {nSeed[0], nSeed[1], nSeed[2]}, c[3] = {S[0], S[1], S[2]};
-	{
+		for (int k = 0; k < 3; ++k)
+			n[k] = nSeed[k], c[k] = S[k];
+		{
+			// initial plane: seed neighbourhood with an agreeing normal
+			Moments mo;
+			mo.o[0] = S[0], mo.o[1] = S[1], mo.o[2] = S[2];
+			const float r0 = std::max(step, 0.10f);
+			tree.radiusSearch(S, r0 * r0, res, sp);
+			for (const auto& r : res)
+				if (normalOk(r.first, nSeed))
+					mo.add(X + 3 * size_t(r.first));
+			if (mo.n >= 10)
+				mo.fit(n, c, nSeed);
+		}
+		std::vector<uint32_t> queue;
+		queue.reserve(1024);
 		Moments mo;
 		mo.o[0] = S[0], mo.o[1] = S[1], mo.o[2] = S[2];
-		const float r0 = std::max(step, 0.10f);
-		tree.radiusSearch(S, r0 * r0, res, sp);
-		for (const auto& r : res)
-			if (normalOk(r.first, nSeed))
-				mo.add(X + 3 * size_t(r.first));
-		if (mo.n >= 10)
-			mo.fit(n, c, nSeed);
+		queue.push_back(seed);
+		taken[seed] = 1;
+		mo.add(S);
+		size_t nextRefit = 32;
+		const float step2 = step * step;
+		for (size_t head = 0; head < queue.size(); ++head)
+		{
+			if (p.maxPoints && queue.size() >= p.maxPoints)
+				break;
+			const float* P = X + 3 * size_t(queue[head]);
+			tree.radiusSearch(P, step2, res, sp);
+			for (const auto& r : res)
+			{
+				const uint32_t j = r.first;
+				if (taken[j])
+					continue;
+				const float* Q = X + 3 * size_t(j);
+				if (p.followShape)
+				{
+					// smooth growth: tangent plane of the point we come from, normals continuous, and
+					// never more than 3x the angle away from the overall plane (no creeping round corners)
+					const float* np = Nn + 3 * size_t(queue[head]);
+					const double npd[3] = {np[0], np[1], np[2]};
+					const double dist = std::fabs((Q[0] - P[0]) * npd[0] + (Q[1] - P[1]) * npd[1] + (Q[2] - P[2]) * npd[2]);
+					if (dist > localTol || !normalOk(j, npd))
+						continue;
+					const double dg = Nn[3 * j] * n[0] + Nn[3 * j + 1] * n[1] + Nn[3 * j + 2] * n[2];
+					if ((p.signedNormals ? dg : std::fabs(dg)) < cosWide)
+						continue;
+				}
+				else
+				{
+					const double dist = std::fabs((Q[0] - c[0]) * n[0] + (Q[1] - c[1]) * n[1] + (Q[2] - c[2]) * n[2]);
+					if (dist > p.distTol || !normalOk(j, n))
+						continue;
+				}
+				if (p.maxRange > 0)
+				{
+					const double dx = Q[0] - S[0], dy = Q[1] - S[1], dz = Q[2] - S[2];
+					if (dx * dx + dy * dy + dz * dz > maxR2)
+						continue;
+				}
+				taken[j] = 1;
+				queue.push_back(j);
+				mo.add(Q);
+			}
+			if (mo.n >= nextRefit)
+			{
+				double nn[3], cc[3];
+				if (mo.fit(nn, cc, n))
+					for (int k = 0; k < 3; ++k)
+						n[k] = nn[k], c[k] = cc[k];
+				nextRefit = mo.n + mo.n / 2;
+			}
+		}
+		double nn[3], cc[3];
+		if (mo.fit(nn, cc, n))
+			for (int k = 0; k < 3; ++k)
+				n[k] = nn[k], c[k] = cc[k];
+		return queue;
 	}
+};
 
-	// breadth-first growth; the plane is refitted whenever the region has grown by half
-	std::vector<uint8_t> seen(m, 0);
-	std::vector<uint32_t> queue;
-	queue.reserve(1024);
-	Moments mo;
-	mo.o[0] = S[0], mo.o[1] = S[1], mo.o[2] = S[2];
-	queue.push_back(seed);
-	seen[seed] = 1;
-	mo.add(S);
-	size_t nextRefit = 32;
-	const float step2 = step * step;
-	const double localTol = std::max(0.003, double(p.distTol) / 4.0);
-	const double cosWide = std::cos(std::min(80.0, 3.0 * double(p.angleDeg)) * kPi / 180.0);
-	for (size_t head = 0; head < queue.size(); ++head)
-	{
-		if (p.maxPoints && queue.size() >= p.maxPoints)
-			break;
-		const float* P = X + 3 * size_t(queue[head]);
-		tree.radiusSearch(P, step2, res, sp);
-		for (const auto& r : res)
-		{
-			const uint32_t j = r.first;
-			if (seen[j])
-				continue;
-			const float* Q = X + 3 * size_t(j);
-			if (p.followShape)
-			{
-				// smooth growth: tangent plane of the point we come from, normals continuous, and
-				// never more than 3x the angle away from the overall plane (no creeping round corners)
-				const float* np = Nn + 3 * size_t(queue[head]);
-				const double npd[3] = {np[0], np[1], np[2]};
-				const double dist = std::fabs((Q[0] - P[0]) * npd[0] + (Q[1] - P[1]) * npd[1] + (Q[2] - P[2]) * npd[2]);
-				if (dist > localTol || !normalOk(j, npd))
-					continue;
-				const double dg = Nn[3 * j] * n[0] + Nn[3 * j + 1] * n[1] + Nn[3 * j + 2] * n[2];
-				if ((p.signedNormals ? dg : std::fabs(dg)) < cosWide)
-					continue;
-			}
-			else
-			{
-				const double dist = std::fabs((Q[0] - c[0]) * n[0] + (Q[1] - c[1]) * n[1] + (Q[2] - c[2]) * n[2]);
-				if (dist > p.distTol || !normalOk(j, n))
-					continue;
-			}
-			if (p.maxRange > 0)
-			{
-				const double dx = Q[0] - S[0], dy = Q[1] - S[1], dz = Q[2] - S[2];
-				if (dx * dx + dy * dy + dz * dz > maxR2)
-					continue;
-			}
-			seen[j] = 1;
-			queue.push_back(j);
-			mo.add(Q);
-		}
-		if (mo.n >= nextRefit)
-		{
-			double nn[3], cc[3];
-			if (mo.fit(nn, cc, n))
-				for (int k = 0; k < 3; ++k)
-					n[k] = nn[k], c[k] = cc[k];
-			nextRefit = mo.n + mo.n / 2;
-		}
-	}
-	if (queue.size() < 30)
+//! final plane of a member set: fit, then (rigid planes only) drop residuals above 3 x RMS and refit
+Plane finalizePlane(const float* X, std::vector<uint32_t>&& members, const double nRef[3], bool followShape)
+{
+	Plane out;
+	if (members.size() < 30)
 	{
 		out.error = "plane too small";
-		out.members = std::move(queue);
+		out.members = std::move(members);
 		return out;
 	}
-
-	// final robust fit: drop residuals above 3 x RMS once, refit
-	double nn[3], cc[3];
-	if (mo.fit(nn, cc, n))
-		for (int k = 0; k < 3; ++k)
-			n[k] = nn[k], c[k] = cc[k];
-	double ss = 0;
-	for (uint32_t j : queue)
+	double n[3] = {nRef[0], nRef[1], nRef[2]}, c[3];
 	{
-		const float* Q = X + 3 * size_t(j);
-		const double r = (Q[0] - c[0]) * n[0] + (Q[1] - c[1]) * n[1] + (Q[2] - c[2]) * n[2];
-		ss += r * r;
+		Moments m;
+		const float* O = X + 3 * size_t(members[0]);
+		m.o[0] = O[0], m.o[1] = O[1], m.o[2] = O[2];
+		for (uint32_t j : members)
+			m.add(X + 3 * size_t(j));
+		if (!m.fit(n, c, nRef))
+		{
+			out.error = "plane too small";
+			return out;
+		}
 	}
-	const double rms0 = std::sqrt(ss / double(queue.size()));
-	if (p.followShape)
+	auto rmsOf = [&](const std::vector<uint32_t>& v) {
+		double ss = 0;
+		for (uint32_t j : v)
+		{
+			const float* Q = X + 3 * size_t(j);
+			const double r = (Q[0] - c[0]) * n[0] + (Q[1] - c[1]) * n[1] + (Q[2] - c[2]) * n[2];
+			ss += r * r;
+		}
+		return v.empty() ? 0.0 : std::sqrt(ss / double(v.size()));
+	};
+	const double rms0 = rmsOf(members);
+	if (followShape)
 	{
 		// a bent surface is kept whole (the trace needs it); the plane is just its best fit
 		out.rms = rms0;
 		for (int k = 0; k < 3; ++k)
 			out.n[k] = n[k], out.c[k] = c[k];
-		out.members = std::move(queue);
+		out.members = std::move(members);
 		out.ok = true;
 		return out;
 	}
 	Moments m2;
 	m2.o[0] = c[0], m2.o[1] = c[1], m2.o[2] = c[2];
 	std::vector<uint32_t> inl;
-	inl.reserve(queue.size());
-	for (uint32_t j : queue)
+	inl.reserve(members.size());
+	for (uint32_t j : members)
 	{
 		const float* Q = X + 3 * size_t(j);
 		const double r = (Q[0] - c[0]) * n[0] + (Q[1] - c[1]) * n[1] + (Q[2] - c[2]) * n[2];
@@ -362,22 +386,174 @@ Plane growPlane(const Index& index, const float seedXYZ[3], const GrowParams& p)
 			m2.add(Q);
 		}
 	}
+	double nn[3], cc[3];
 	if (m2.fit(nn, cc, n))
 		for (int k = 0; k < 3; ++k)
 			n[k] = nn[k], c[k] = cc[k];
-	ss = 0;
-	for (uint32_t j : inl)
-	{
-		const float* Q = X + 3 * size_t(j);
-		const double r = (Q[0] - c[0]) * n[0] + (Q[1] - c[1]) * n[1] + (Q[2] - c[2]) * n[2];
-		ss += r * r;
-	}
-	out.rms = inl.empty() ? 0 : std::sqrt(ss / double(inl.size()));
+	out.rms = rmsOf(inl);
 	for (int k = 0; k < 3; ++k)
 		out.n[k] = n[k], out.c[k] = c[k];
 	out.members = std::move(inl);
 	out.ok = true;
 	return out;
+}
+
+} // namespace
+
+Plane growPlane(const Index& index, const float seedXYZ[3], const GrowParams& p)
+{
+	if (index.size() < 3)
+	{
+		Plane out;
+		out.error = "empty index";
+		return out;
+	}
+	Grower g(index, *index.d->tree, p);
+	const uint32_t seed = g.dominantSeed(seedXYZ);
+	std::vector<uint8_t> taken(index.size(), 0);
+	double n[3], c[3];
+	std::vector<uint32_t> members = g.grow(seed, taken, n, c);
+	if (members.empty())
+	{
+		Plane out;
+		out.error = "seed has no normal";
+		return out;
+	}
+	return finalizePlane(index.xyz(), std::move(members), n, p.followShape);
+}
+
+// ===================================================================================== segmentation
+bool Segmentation::valid() const
+{
+	return !label.empty();
+}
+
+size_t Segmentation::regionCount() const
+{
+	return offsets.empty() ? 0 : offsets.size() - 1;
+}
+
+bool segment(const Index& index, const GrowParams& p, Segmentation& seg, const std::function<bool(double)>& progress)
+{
+	seg = Segmentation{};
+	const size_t m = index.size();
+	if (m < 3)
+		return false;
+	GrowParams gp = p;
+	gp.maxRange = 0; // a region is the whole surface; the range is applied per click
+	Grower g(index, *index.d->tree, gp);
+	const float* Nn = index.normals();
+	std::vector<uint8_t> taken(m, 0), tried(m, 0);
+	std::vector<int32_t> label(m, -1);
+	std::vector<std::vector<uint32_t>> regions;
+	std::vector<uint32_t> idx(12);
+	std::vector<float> d2(12);
+	size_t done = 0;
+	auto lastReport = std::chrono::steady_clock::now();
+	for (size_t i = 0; i < m; ++i)
+	{
+		if (taken[i] || tried[i])
+			continue;
+		tried[i] = 1;
+		// a good seed: most of its nearest neighbours share its normal
+		const size_t f = index.d->tree->knnSearch(index.xyz() + 3 * i, 12, idx.data(), d2.data());
+		const double ni[3] = {Nn[3 * i], Nn[3 * i + 1], Nn[3 * i + 2]};
+		size_t agree = 0;
+		for (size_t a = 0; a < f; ++a)
+			agree += g.normalOk(idx[a], ni) ? 1 : 0;
+		if (agree * 10 < f * 8)
+			continue;
+		double n[3], c[3];
+		std::vector<uint32_t> mem = g.grow(uint32_t(i), taken, n, c);
+		if (mem.size() < 30)
+		{
+			for (uint32_t j : mem)
+			{
+				taken[j] = 0; // let a real surface take these points later
+				tried[j] = 1;
+			}
+			continue;
+		}
+		const int32_t id = int32_t(regions.size());
+		for (uint32_t j : mem)
+			label[j] = id;
+		done += mem.size();
+		regions.push_back(std::move(mem));
+		if (progress && std::chrono::steady_clock::now() - lastReport > std::chrono::milliseconds(200))
+		{
+			lastReport = std::chrono::steady_clock::now();
+			if (!progress(double(i) / double(m)))
+				return false;
+		}
+	}
+	seg.params = p;
+	seg.label = std::move(label);
+	seg.offsets.reserve(regions.size() + 1);
+	seg.offsets.push_back(0);
+	seg.members.reserve(done);
+	for (auto& r : regions)
+	{
+		seg.members.insert(seg.members.end(), r.begin(), r.end());
+		seg.offsets.push_back(uint32_t(seg.members.size()));
+		std::vector<uint32_t>().swap(r);
+	}
+	if (progress)
+		progress(1.0);
+	return true;
+}
+
+int32_t regionAt(const Index& index, const Segmentation& seg, const float P[3])
+{
+	if (!seg.valid())
+		return -1;
+	Grower g(index, *index.d->tree, seg.params);
+	return seg.label[g.dominantSeed(P)];
+}
+
+Plane planeFromRegion(const Index& index, const Segmentation& seg, int32_t region, const float click[3], float maxRange)
+{
+	Plane out;
+	if (region < 0 || size_t(region) >= seg.regionCount())
+	{
+		out.error = "plane too small";
+		return out;
+	}
+	const float* X = index.xyz();
+	const float* Nn = index.normals();
+	std::vector<uint32_t> mem;
+	const uint32_t b = seg.offsets[size_t(region)], e = seg.offsets[size_t(region) + 1];
+	const double r2 = maxRange > 0 ? double(maxRange) * maxRange : std::numeric_limits<double>::infinity();
+	double nRef[3] = {0, 0, 0};
+	mem.reserve(e - b);
+	for (uint32_t k = b; k < e; ++k)
+	{
+		const uint32_t j = seg.members[k];
+		const float* Q = X + 3 * size_t(j);
+		const double dx = Q[0] - click[0], dy = Q[1] - click[1], dz = Q[2] - click[2];
+		if (dx * dx + dy * dy + dz * dz > r2)
+			continue;
+		mem.push_back(j);
+		for (int d = 0; d < 3; ++d)
+			nRef[d] += Nn[3 * size_t(j) + d];
+	}
+	const double l = std::sqrt(dot3(nRef, nRef));
+	if (!(l > 0))
+	{
+		out.error = "plane too small";
+		return out;
+	}
+	for (double& v : nRef)
+		v /= l;
+	return finalizePlane(X, std::move(mem), nRef, seg.params.followShape);
+}
+
+bool planesAdjacent(const Index& index, const Plane& A, const Plane& B, float band)
+{
+	EdgeParams ep;
+	ep.band = band;
+	ep.split = false;
+	ep.minLength = 0.05f;
+	return intersect(index, A, B, ep).ok;
 }
 
 // ===================================================================================== tracing

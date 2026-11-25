@@ -46,7 +46,12 @@ Typ hrany:
   (*Krok merania*, 25 cm) z lokálnych rovín pri hrane a zjednoduší sa (Douglas–Peucker): vrchol pribudne tam,
   kde sa skutočná hrana odchýli viac ako o *Toleranciu zlomu* (2 cm; 0 = vrchol v každom kroku).
 
-*3D kurzor* sa prichytáva na mračno, ukazuje normálu bodu (oranžová čiarka) a jeho súradnice.
+Pri spustení nástroja sa mračno raz rozdelí na rovinné plochy (pri ~1,8 M bodoch ~2 s), potom je každý klik
+okamžitý a plocha pod kurzorom sa zvýrazní ešte pred kliknutím. Po zmene uhla / vzdialenosti sa plochy
+prepočítajú pri ďalšom kliknutí.
+
+*3D kurzor* sa prichytáva na mračno: šípka ukazuje normálu (zelená = k tebe, červená = od teba, ⊙ / ⊗ pri
+pohľade v osi normály), pod ním sú súradnice bodu a typ plochy.
 
 Nastavenia: uhol normál (10°), vzdialenosť od roviny (2 cm), max. dosah rastu od kliknutého bodu, premostenie
 medzier (0,3 m), *Späť* odstráni poslednú hranu, Esc začne novú. Prvé spustenie na mračne pripraví pracovné
@@ -58,7 +63,9 @@ referenčného priesečníka, s rozsahom zhodným s referenciou; jeden klik trv�
 ## Útvar z viacerých rovín
 
 V tom istom paneli prepínač *Útvar z viacerých rovín*: klikni podlahu (prípadne aj strop) a bočné roviny okolo
-objektu (napr. 4 steny stĺpa), potom **Enter**. Rohy sú priesečníky susedných bočných rovín s podlahou / stropom:
+objektu (napr. 4 steny stĺpa), potom **Enter**. Naraz sa dá spracovať aj viac objektov: bočné roviny sa zoskupia
+automaticky podľa toho, ktoré sa dotýkajú, alebo ručne tlačidlom *Ďalší objekt*; podlaha a strop sa k objektu
+priradia podľa orientácie normály a výšky. Vybrané roviny sú v zozname (Delete = odobrať označenú). Rohy sú priesečníky susedných bočných rovín s podlahou / stropom:
 vznikne uzavretý obrys, so stropom hranol (obrys dole, obrys hore, zvislé hrany). Bočné roviny sa zoradia
 automaticky dookola (stĺpy, konvexné miestnosti); pri tvare L zapni *Poradie strán podľa klikania*.
 Backspace odoberie poslednú rovinu. S voľbou *Ponechať … podlahu a strop* stačí pri ďalšom stĺpe klikať len

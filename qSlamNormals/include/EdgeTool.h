@@ -7,20 +7,27 @@
 #include <ccOverlayDialog.h>
 
 // std
+#include <array>
 #include <memory>
 #include <vector>
 
 class ccMainAppInterface;
 class ccPointCloud;
-class ccHObject;
 class ccPolyline;
+class ccHObject;
 class QCheckBox;
 class QDoubleSpinBox;
 class QLabel;
+class QListWidget;
+class QPushButton;
 class QRadioButton;
 class QTimer;
+class QWidget;
 
-//! Interactive tool: click a point of one plane, then of another -> their intersection as a polyline
+//! Interactive tool in the 3D view:
+//!  - edge: click a point of one plane, then of another -> their intersection (straight or traced)
+//!  - shape: click floor / ceiling + side planes of one or more objects -> closed outlines / prisms
+//! Planar surfaces are segmented once when the tool starts, so a click only looks its surface up.
 class EdgeTool : public ccOverlayDialog
 {
 	Q_OBJECT
@@ -37,29 +44,64 @@ public:
 	void stop(bool accepted) override;
 
 private:
+	struct ShapePlane
+	{
+		edgecore::Plane plane;
+		int group = 0; //!< manual object number (sides only)
+	};
+
+	// picking
 	void onItemPicked(ccHObject* entity, unsigned subEntityID, int x, int y, const CCVector3& P, const CCVector3d& uvw);
 	void onShortcut(int key);
-	void onMouseMoved(int x, int y, Qt::MouseButtons buttons);
-	void updateCursor();
-	void hideCursor(bool redraw = true);
-	bool traced() const;
+	bool pickPlane(const float click[3], edgecore::Plane& out);
 
+	// segmentation
+	int segSlot() const; //!< 0 = rigid planes, 1 = shape-following (traced edges)
+	bool segmentationCurrent(int slot) const;
+	bool ensureSegmentation();
+
+	// parameters / modes
 	edgecore::GrowParams growParams() const;
 	edgecore::EdgeParams edgeParams() const;
+	bool traced() const;
+	bool shapeMode() const;
+	bool manualObjects() const;
+	void onToolChanged();
+
+	// edge
 	void resetPicks(bool keepFirst);
-	void showPreview(int which, const edgecore::Plane* plane); //!< which: 0 = A, 1 = B
-	void clearPreviews();
 	void addEdge(const edgecore::Edge& e, const edgecore::Plane& A, const edgecore::Plane& B);
-	void undoLast();
+
+	// shape
+	void addShapePlane(edgecore::Plane&& pl);
+	void removeShapePlane(int index);
+	void removeLastShapePlane();
+	void removeSelectedShapePlane();
+	void nextObject();
+	void closeShape();
+	bool makeShape(const std::vector<int>& sideIdx, QString& summary, QString& error);
+	void updateShapeInfo(const QString& extra = QString());
+	void refreshPlaneList();
+	void rebuildShapePreviews();
+	QString planeLabel(int index) const;
+
+	// previews / hover
+	void showPreview(int which, const edgecore::Plane* plane);
+	void clearPreviews();
+	void highlightPreview(int which);
+	void setHoverRegion(int region);
+
+	// results
 	ccHObject* resultGroup(bool& isNew);
 	void addResult(ccHObject* obj, bool groupIsNew, ccHObject* group);
+	void undoLast();
 
-	// closed shape from several planes
-	bool shapeMode() const;
-	void onToolChanged();
-	void removeLastShapePlane();
-	void closeShape();
-	void updateShapeInfo(const QString& extra = QString());
+	// cursor
+	void onMouseMoved(int x, int y, Qt::MouseButtons buttons);
+	void updateCursor();
+	void updateHover();
+	void hideCursor(bool redraw = true);
+
 	void setInfo(const QString& text);
 	void refresh();
 	void loadSettings();
@@ -69,14 +111,27 @@ private:
 	ccPointCloud* m_cloud = nullptr;
 	std::shared_ptr<edgecore::Index> m_index;
 
+	edgecore::Segmentation m_seg[2];
+	std::vector<std::array<float, 3>> m_regionNormal[2]; //!< mean normal of every region
+
+	// edge state
 	int m_step = 0; //!< 0 = waiting for plane A, 1 = waiting for plane B
 	edgecore::Plane m_A;
-	std::vector<ccPointCloud*> m_preview; //!< plane previews (edge: A, B; shape: one per plane)
 
-	unsigned m_groupID = 0;                       //!< results group in the DB (looked up by id: the user may delete it)
-	std::vector<std::vector<unsigned>> m_edges;   //!< ids of every created result (for undo)
-	std::vector<bool> m_edgeIsShape;              //!< parallel to m_edges
+	// shape state
+	std::vector<ShapePlane> m_planes;
+	int m_currentGroup = 1;
+
+	std::vector<ccPointCloud*> m_preview; //!< plane previews (edge: A, B; shape: one per plane)
+	ccPointCloud* m_hover = nullptr;      //!< surface under the cursor
+	int m_hoverRegion = -1;
+	int m_pendingHover = -1;
+
+	unsigned m_groupID = 0;                     //!< results group in the DB (looked up by id: the user may delete it)
+	std::vector<std::vector<unsigned>> m_edges; //!< ids of every created result (for undo)
+	std::vector<bool> m_edgeIsShape;            //!< parallel to m_edges
 	int m_counter = 0;
+	int m_shapeCounter = 0;
 
 	// UI
 	QLabel* m_info = nullptr;
@@ -92,18 +147,35 @@ private:
 	QDoubleSpinBox* m_tol = nullptr;
 	QDoubleSpinBox* m_stepLen = nullptr;
 	QCheckBox* m_cursorOn = nullptr;
+	QCheckBox* m_hoverOn = nullptr;
+	QLabel* m_cursorLine1 = nullptr;
+	QLabel* m_cursorLine2 = nullptr;
 	QRadioButton* m_toolEdge = nullptr;
 	QRadioButton* m_toolShape = nullptr;
 	QWidget* m_edgePanel = nullptr;
 	QWidget* m_shapePanel = nullptr;
 	QCheckBox* m_clickOrder = nullptr;
-	std::vector<edgecore::Plane> m_shapePlanes;
-	int m_shapeCounter = 0;
-	QLabel* m_cursorInfo = nullptr;
+	QRadioButton* m_objAuto = nullptr;
+	QRadioButton* m_objManual = nullptr;
+	QPushButton* m_btnNextObj = nullptr;
+	QListWidget* m_list = nullptr;
 
-	// 3D cursor (2D overlay: cross + normal tick at the snapped point)
+	// cursor (2D overlay at the snapped point): cross, arrow shaft + head, ring + inner mark
+	enum CursorPart
+	{
+		C_CROSS_H,
+		C_CROSS_V,
+		C_SHAFT,
+		C_HEAD,
+		C_RING,
+		C_DOT,
+		C_X1,
+		C_X2,
+		C_COUNT
+	};
 	QTimer* m_cursorTimer = nullptr;
+	QTimer* m_hoverTimer = nullptr;
 	int m_mouseX = 0, m_mouseY = 0;
-	ccPolyline* m_cursor[3] = {nullptr, nullptr, nullptr};
+	ccPolyline* m_cursor[C_COUNT] = {};
 	bool m_cursorShown = false;
 };
