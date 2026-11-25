@@ -26,8 +26,6 @@ if( PLUGIN_STANDARD_QSLAMNORMALS )
 			${CMAKE_CURRENT_SOURCE_DIR}/src/SlamNormalsDialog.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/include/EdgeTool.h
 			${CMAKE_CURRENT_SOURCE_DIR}/src/EdgeTool.cpp
-			${CMAKE_CURRENT_SOURCE_DIR}/include/XRayView.h
-			${CMAKE_CURRENT_SOURCE_DIR}/src/XRayView.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/include/EdgeExport.h
 			${CMAKE_CURRENT_SOURCE_DIR}/src/EdgeExport.cpp
 			${SLAMNRM_CORE_DIR}/SlamNormalsCore.h

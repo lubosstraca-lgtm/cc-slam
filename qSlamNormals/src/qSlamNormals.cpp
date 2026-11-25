@@ -5,7 +5,6 @@
 #include "EdgeTool.h"
 #include "SlamNormalsCore.h"
 #include "SlamNormalsDialog.h"
-#include "XRayView.h"
 
 // CloudCompare
 #include <ccGLWindowInterface.h>
@@ -86,15 +85,7 @@ QList<QAction*> qSlamNormals::getActions()
 			edgeexport::exportDxfDialog(m_app->getMainWindow(), m_app, roots);
 		});
 	}
-	if (!m_xrayAction)
-	{
-		m_xrayAction = new QAction("X-ray pohľad", this);
-		m_xrayAction->setToolTip("Každý bod pridá svetlo, nič nič nezakrýva – steny videné zboku sa zložia do svetlých čiar.\n"
-		                         "S normálami sa dajú zvýrazniť len plochy videné zboku (pôdorys stien).");
-		m_xrayAction->setIcon(getIcon());
-		connect(m_xrayAction, &QAction::triggered, this, &qSlamNormals::doXRay);
-	}
-	return {m_action, m_edgeAction, m_dxfAction, m_xrayAction};
+	return {m_action, m_edgeAction, m_dxfAction};
 }
 
 namespace
@@ -482,23 +473,4 @@ void qSlamNormals::doEdgeTool()
 		return;
 	}
 	m_app->updateOverlayDialogsPlacement();
-}
-
-void qSlamNormals::doXRay()
-{
-	if (!m_app)
-		return;
-	const std::vector<ccPointCloud*> clouds = selectedClouds(m_app);
-	if (clouds.empty())
-	{
-		m_app->dispToConsole(kTag() + "Vyber mračno bodov pre X-ray pohľad", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
-		return;
-	}
-	if (!m_xray)
-		m_xray = new XRayPanel(m_app, m_app->getMainWindow());
-	if (m_xray->startFor(clouds))
-	{
-		m_xray->show();
-		m_xray->raise();
-	}
 }

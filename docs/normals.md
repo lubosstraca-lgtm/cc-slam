@@ -135,12 +135,22 @@ v `test/run_core.cpp` (jadro je čisté C++ bez CloudCompare, výsledky sa zhodu
 GitHub Actions (`.github/workflows/build-windows.yml`) zostaví DLL oproti CloudCompare `99d4ad28`
 (2.14.beta, Qt 6.8.3, MSVC 2022) a zverejní ho ako release `plugin-beta`.
 
-## X-ray pohľad
+## X-ray pohľad (samostatný plugin `QXRAY_PLUGIN.dll`)
 
-*Plugins → qSlamNormals → X-ray pohľad* na vybraných mračnách. Každý bod pridá trochu svetla a nič nič nezakrýva, takže miesta, kde sa body „skladajú“ (steny videné zboku, hrany), svietia. S pohľadom sa dá normálne otáčať, posúvať aj zoomovať. Pôvodné mračná sa počas X-ray skryjú; tlačidlo *Vypnúť* alebo zatvorenie okna ich zase zobrazí.
+Je to samostatná DLL, nezávislá od pluginu normál. Stačí ju skopírovať do priečinka `plugins` vedľa `QSLAMNORMALS_PLUGIN.dll`.
 
-- **Intenzita**: koľko svetla pridá jeden bod.
-- **Režim**: *Hustota bodov*, alebo *Zvýrazniť plochy videné zboku* (potrebuje normály). V pôdoryse tak vyniknú steny a podlahy so stropmi takmer zmiznú.
-- **Ostrosť**: ako prísne sa vyberajú plochy videné zboku.
-- **Farby mračna**, **veľkosť bodu**, **čierne pozadie**.
-- **Max. bodov**: koľko bodov ide do grafiky (rovnomerne zriedené, približne 20 B na bod).
+*Plugins → X-ray view → X-ray pohľad* na vybraných mračnách. Funguje na rovnakom princípe ako EDL, teda najprv kreslí do pomocného obrazu a potom urobí jeden prechod cez obrazovku:
+
+1. Každý bod pripočíta svoju váhu do 32-bitového desatinného obrazu. Nič nič nezakrýva a nič sa „neprepáli“.
+2. Jas sa zmeria podľa najhustejších miest na obrazovke (automatická expozícia), takže pri zoome ani otáčaní netreba nič doťahovať.
+3. Hustota sa zobrazí logaritmicky a zatieni sa ako pri EDL: pixel stmavne, keď sú susedia hustejší. Steny, hrany a schody tak dostanú ostrý obrys.
+
+Nastavenia:
+
+- **Váha bodu**: všetky body rovnako (hustota), alebo *plochy videné zboku* (potrebuje normály). V pôdoryse tak ostanú steny a podlahy so stropmi zmiznú.
+- **Farba**: biela, RGB mračna, alebo *podľa výšky* (priemerná výška bodov v pixeli, takže v pôdoryse sa dajú rozlíšiť podlažia).
+- **Pozadie**: čierne, biele (vyzerá ako výkres), alebo cez scénu CloudCompare.
+- **Jas**, **automatický jas** (vypnutím sa jas zamkne), **kompresia jasu** (od lineárnej po logaritmickú).
+- **Tieňovanie (EDL)** a jeho **polomer**, **veľkosť bodu**, **max. počet bodov** v grafike.
+
+S pohľadom sa dá normálne otáčať, posúvať aj zoomovať. Pôvodné mračná sa počas X-ray skryjú; *Vypnúť* alebo zatvorenie okna ich zase zobrazí.
