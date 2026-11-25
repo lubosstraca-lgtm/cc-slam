@@ -52,6 +52,17 @@ mračno (voxel 2 cm), ďalšie spustenia ho použijú znova.
 Na výreze presovx_1: 22 z 24 susedných dvojíc rovín dalo hranu so smerom do 0,06° a odchýlkou do 3 mm od
 referenčného priesečníka, s rozsahom zhodným s referenciou; jeden klik trvá 0,1–1 s.
 
+## Útvar z viacerých rovín
+
+V tom istom paneli prepínač *Útvar z viacerých rovín*: klikni podlahu (prípadne aj strop) a bočné roviny okolo
+objektu (napr. 4 steny stĺpa), potom **Enter**. Rohy sú priesečníky susedných bočných rovín s podlahou / stropom:
+vznikne uzavretý obrys, so stropom hranol (obrys dole, obrys hore, zvislé hrany). Bočné roviny sa zoradia
+automaticky dookola (stĺpy, konvexné miestnosti); pri tvare L zapni *Poradie strán podľa klikania*.
+Backspace odoberie poslednú rovinu. S voľbou *Ponechať … podlahu a strop* stačí pri ďalšom stĺpe klikať len
+jeho steny. V konzole sú dĺžky strán, uhly v rohoch, obvod, plocha a výška.
+
+Na stĺpe z presovx_1: 0,708 × 0,698 × 0,708 × 0,701 m, uhly 89,6–90,5°.
+
 ## Ako to počíta
 
 1. **Pracovné mračno** – jeden bod na voxel (predvolene 1 cm). Normály sa počítajú na ňom a na všetky body

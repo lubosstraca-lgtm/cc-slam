@@ -112,4 +112,21 @@ Plane growPlane(const Index& idx, const float seedXYZ[3], const GrowParams& p);
 //! with `trace` enabled the pieces are re-measured along the line and returned as polylines
 Edge intersect(const Index& idx, const Plane& A, const Plane& B, const EdgeParams& p, const TraceParams& trace = TraceParams{});
 
+//! closed outline from a base plane and side planes (+ optional top plane): corners are the
+//! intersections of neighbouring sides with the base (and the top) -> e.g. a column as a prism
+struct Shape
+{
+	bool ok = false;
+	std::string error;
+	int badA = -1, badB = -1;      //!< offending side indices (input order) for some errors
+	std::vector<int> order;        //!< side indices (input order) around the outline
+	std::vector<Vertex> bottom;    //!< closed loop on the base plane (first vertex not repeated)
+	std::vector<Vertex> top;       //!< same on the top plane (empty without a top)
+	std::vector<double> sideLengths;     //!< along the bottom loop
+	std::vector<double> cornerAnglesDeg; //!< interior angles of the bottom loop
+	double area = 0, perimeter = 0;      //!< of the bottom loop
+};
+
+Shape closedShape(const std::vector<const Plane*>& sides, const Plane& base, const Plane* top, bool autoOrder, double minAngleDeg = 10.0);
+
 } // namespace edgecore

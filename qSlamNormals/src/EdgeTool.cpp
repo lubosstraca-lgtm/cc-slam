@@ -22,6 +22,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <cmath>
 
 namespace
@@ -88,7 +89,7 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	                                       "dlhšie (napr. dvere) hranu rozdelia");
 	m_split = new QCheckBox("Rozdeliť hranu pri otvoroch");
 	m_split->setChecked(true);
-	m_keepFirst = new QCheckBox("Ponechať prvú rovinu (napr. podlaha + postupne steny)");
+	m_keepFirst = new QCheckBox("Ponechať prvú rovinu (hrana) / podlahu a strop (útvar)");
 	m_showPlanes = new QCheckBox("Zobraziť roviny");
 	m_showPlanes->setChecked(true);
 
@@ -133,6 +134,36 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 			hideCursor();
 	});
 
+	m_toolEdge = new QRadioButton("Hrana z 2 rovín");
+	m_toolEdge->setToolTip("Klik na prvú a druhú rovinu → ich priesečník");
+	m_toolShape = new QRadioButton("Útvar z viacerých rovín");
+	m_toolShape->setToolTip("Klikni podlahu (a strop) a bočné roviny okolo objektu (napr. 4 steny stĺpa), potom Enter:\n"
+	                        "rohy = priesečníky susedných bočných rovín s podlahou/stropom → uzavretý obrys, so stropom hranol.");
+	auto* toolGroup = new QButtonGroup(this);
+	toolGroup->addButton(m_toolEdge);
+	toolGroup->addButton(m_toolShape);
+	m_toolEdge->setChecked(true);
+	connect(m_toolShape, &QRadioButton::toggled, this, [this](bool) { onToolChanged(); });
+
+	m_clickOrder = new QCheckBox("Poradie strán podľa klikania (nekonvexný tvar)");
+	m_clickOrder->setToolTip("Inak sa bočné roviny zoradia automaticky dookola stredu (stačí pre stĺpy a konvexné miestnosti).\n"
+	                         "Pri tvare L a pod. klikaj steny postupne dookola a zapni túto voľbu.");
+	auto* btnClose = new QPushButton("Uzavrieť útvar (Enter)");
+	auto* btnRemove = new QPushButton("Odobrať rovinu");
+	btnRemove->setToolTip("Odobrať naposledy pridanú rovinu (Backspace)");
+	connect(btnClose, &QPushButton::clicked, this, &EdgeTool::closeShape);
+	connect(btnRemove, &QPushButton::clicked, this, &EdgeTool::removeLastShapePlane);
+	m_shapePanel = new QWidget;
+	{
+		auto* sv = new QVBoxLayout(m_shapePanel);
+		sv->setContentsMargins(0, 0, 0, 0);
+		sv->addWidget(m_clickOrder);
+		auto* sb = new QHBoxLayout;
+		sb->addWidget(btnClose);
+		sb->addWidget(btnRemove);
+		sv->addLayout(sb);
+	}
+
 	auto* modeBox = new QVBoxLayout;
 	modeBox->setSpacing(2);
 	modeBox->addWidget(m_modeStraight);
@@ -168,9 +199,17 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	auto* v = new QVBoxLayout(this);
 	v->setContentsMargins(8, 8, 8, 8);
 	v->setSpacing(5);
+	auto* toolRow = new QHBoxLayout;
+	toolRow->addWidget(m_toolEdge);
+	toolRow->addWidget(m_toolShape);
+	v->addLayout(toolRow);
 	v->addWidget(m_info);
 	v->addWidget(line);
-	v->addLayout(modeBox);
+	m_edgePanel = new QWidget;
+	modeBox->setContentsMargins(0, 0, 0, 0);
+	m_edgePanel->setLayout(modeBox);
+	v->addWidget(m_edgePanel);
+	v->addWidget(m_shapePanel);
 	auto* line2 = new QFrame;
 	line2->setFrameShape(QFrame::HLine);
 	line2->setFrameShadow(QFrame::Sunken);
@@ -199,6 +238,9 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	});
 
 	addOverriddenShortcut(Qt::Key_Escape);
+	addOverriddenShortcut(Qt::Key_Return);
+	addOverriddenShortcut(Qt::Key_Enter);
+	addOverriddenShortcut(Qt::Key_Backspace);
 	connect(this, &ccOverlayDialog::shortcutTriggered, this, &EdgeTool::onShortcut);
 
 	for (int k = 0; k < 3; ++k)
@@ -222,6 +264,8 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	}
 	loadSettings();
 	updateMode();
+	m_shapePanel->setVisible(shapeMode());
+	m_edgePanel->setVisible(!shapeMode());
 }
 
 EdgeTool::~EdgeTool()
@@ -237,7 +281,9 @@ void EdgeTool::setCloud(ccPointCloud* pc, std::shared_ptr<edgecore::Index> index
 	m_index = std::move(index);
 	m_groupID = 0;
 	m_edges.clear();
+	m_edgeIsShape.clear();
 	m_counter = 0;
+	m_shapeCounter = 0;
 }
 
 bool EdgeTool::linkWith(ccGLWindowInterface* win)
@@ -259,9 +305,8 @@ bool EdgeTool::start()
 	for (ccPolyline* pl : m_cursor)
 		m_associatedWin->addToOwnDB(pl);
 	m_associatedWin->setPickingMode(ccGLWindowInterface::POINT_PICKING);
-	m_associatedWin->displayNewMessage("Hrana z dvoch rovín: klikni na bod prvej roviny, potom druhej", ccGLWindowInterface::UPPER_CENTER_MESSAGE, false, 3600,
-	                                   ccGLWindowInterface::MANUAL_SEGMENTATION_MESSAGE);
 	resetPicks(false);
+	onToolChanged();
 	return ccOverlayDialog::start();
 }
 
@@ -291,6 +336,10 @@ void EdgeTool::onShortcut(int key)
 {
 	if (key == Qt::Key_Escape)
 		resetPicks(false);
+	else if (shapeMode() && (key == Qt::Key_Return || key == Qt::Key_Enter))
+		closeShape();
+	else if (shapeMode() && key == Qt::Key_Backspace)
+		removeLastShapePlane();
 }
 
 edgecore::GrowParams EdgeTool::growParams() const
@@ -330,10 +379,18 @@ void EdgeTool::refresh()
 
 void EdgeTool::resetPicks(bool keepFirst)
 {
+	if (shapeMode())
+	{
+		m_shapePlanes.clear();
+		clearPreviews();
+		updateShapeInfo();
+		refresh();
+		return;
+	}
 	if (keepFirst && m_A.ok)
 	{
 		m_step = 1;
-		if (m_preview[1])
+		if (m_preview.size() > 1)
 			showPreview(1, nullptr);
 		setInfo("Prvá rovina zostáva. Klikni na bod <b>ďalšej</b> roviny (Esc = nová hrana).");
 	}
@@ -357,11 +414,16 @@ void EdgeTool::clearPreviews()
 			delete p;
 			p = nullptr;
 		}
+	m_preview.clear();
 }
 
 void EdgeTool::showPreview(int which, const edgecore::Plane* plane)
 {
-	ccPointCloud*& slot = m_preview[which];
+	if (which < 0)
+		return;
+	if (size_t(which) >= m_preview.size())
+		m_preview.resize(size_t(which) + 1, nullptr);
+	ccPointCloud*& slot = m_preview[size_t(which)];
 	if (slot)
 	{
 		if (m_associatedWin)
@@ -371,7 +433,7 @@ void EdgeTool::showPreview(int which, const edgecore::Plane* plane)
 	}
 	if (!plane || plane->members.empty() || !m_associatedWin)
 		return;
-	auto* pc = new ccPointCloud(which == 0 ? "Rovina A" : "Rovina B");
+	auto* pc = new ccPointCloud(QString("Rovina %1").arg(which + 1));
 	if (!pc->reserve(unsigned(plane->members.size())))
 	{
 		delete pc;
@@ -381,7 +443,10 @@ void EdgeTool::showPreview(int which, const edgecore::Plane* plane)
 	for (uint32_t j : plane->members)
 		pc->addPoint(CCVector3(X[3 * j], X[3 * j + 1], X[3 * j + 2]));
 	pc->copyGlobalShiftAndScale(*m_cloud);
-	pc->setColor(which == 0 ? ccColor::Rgba(40, 110, 255, 255) : ccColor::Rgba(40, 200, 80, 255));
+	static const ccColor::Rgba palette[] = {ccColor::Rgba(40, 110, 255, 255), ccColor::Rgba(40, 200, 80, 255), ccColor::Rgba(230, 60, 200, 255),
+	                                        ccColor::Rgba(0, 200, 220, 255),  ccColor::Rgba(240, 150, 30, 255), ccColor::Rgba(150, 90, 230, 255),
+	                                        ccColor::Rgba(120, 200, 40, 255), ccColor::Rgba(230, 70, 70, 255)};
+	pc->setColor(palette[size_t(which) % 8]);
 	pc->showColors(true);
 	pc->setPointSize(2);
 	pc->setVisible(m_showPlanes->isChecked());
@@ -393,17 +458,31 @@ void EdgeTool::onItemPicked(ccHObject* entity, unsigned subEntityID, int, int, c
 {
 	if (!entity || !m_index)
 		return;
-	if (entity != m_cloud && entity != m_preview[0] && entity != m_preview[1])
+	if (entity != m_cloud && std::find(m_preview.begin(), m_preview.end(), entity) == m_preview.end())
 		return;
 	(void)subEntityID;
 	const float seed[3] = {P.x, P.y, P.z};
 
+	edgecore::GrowParams gp = growParams();
+	if (shapeMode())
+		gp.followShape = false; // a closed shape is built from whole planes
 	QApplication::setOverrideCursor(Qt::WaitCursor);
-	edgecore::Plane pl = edgecore::growPlane(*m_index, seed, growParams());
+	edgecore::Plane pl = edgecore::growPlane(*m_index, seed, gp);
 	QApplication::restoreOverrideCursor();
 	if (!pl.ok)
 	{
-		setInfo(errorSk(pl.error));
+		if (shapeMode())
+			updateShapeInfo(QString("<font color='#c03030'>%1</font>").arg(errorSk(pl.error)));
+		else
+			setInfo(errorSk(pl.error));
+		return;
+	}
+	if (shapeMode())
+	{
+		m_shapePlanes.push_back(std::move(pl));
+		showPreview(int(m_shapePlanes.size()) - 1, &m_shapePlanes.back());
+		updateShapeInfo();
+		refresh();
 		return;
 	}
 	const QString planeTxt = QString("%1 bodov, RMS %2 mm").arg(pl.members.size()).arg(pl.rms * 1000.0, 0, 'f', 1);
@@ -444,14 +523,8 @@ void EdgeTool::onItemPicked(ccHObject* entity, unsigned subEntityID, int, int, c
 
 void EdgeTool::addEdge(const edgecore::Edge& e, const edgecore::Plane& A, const edgecore::Plane& B)
 {
-	ccHObject* root = m_app->dbRootObject();
-	ccHObject* group = (m_groupID && root) ? root->find(m_groupID) : nullptr;
-	const bool newGroup = !group;
-	if (newGroup)
-	{
-		group = new ccHObject(QString("Hrany – %1").arg(m_cloud->getName()));
-		m_groupID = group->getUniqueID();
-	}
+	bool newGroup = false;
+	ccHObject* group = resultGroup(newGroup);
 	++m_counter;
 	double total = 0;
 	std::vector<unsigned> ids;
@@ -516,6 +589,7 @@ void EdgeTool::addEdge(const edgecore::Edge& e, const edgecore::Plane& A, const 
 		for (ccPolyline* pl : created)
 			m_app->addToDB(pl, false, true, false, false);
 	m_edges.push_back(ids);
+	m_edgeIsShape.push_back(false);
 
 	QString msg = QString("Hrana %1: %2 m, %3 %4, uhol rovín %5°")
 	                  .arg(m_counter)
@@ -535,6 +609,27 @@ void EdgeTool::addEdge(const edgecore::Edge& e, const edgecore::Plane& A, const 
 	setInfo(msg + "<br>" + (m_keepFirst->isChecked() ? QString() : QString("Klikni na bod <b>prvej</b> roviny ďalšej hrany.")));
 }
 
+ccHObject* EdgeTool::resultGroup(bool& isNew)
+{
+	ccHObject* root = m_app->dbRootObject();
+	ccHObject* group = (m_groupID && root) ? root->find(m_groupID) : nullptr;
+	isNew = !group;
+	if (isNew)
+	{
+		group = new ccHObject(QString("Hrany – %1").arg(m_cloud->getName()));
+		m_groupID = group->getUniqueID();
+	}
+	return group;
+}
+
+void EdgeTool::addResult(ccHObject* obj, bool groupIsNew, ccHObject* group)
+{
+	if (groupIsNew)
+		m_app->addToDB(group, false, true, false, false);
+	else
+		m_app->addToDB(obj, false, true, false, false);
+}
+
 void EdgeTool::undoLast()
 {
 	if (m_edges.empty())
@@ -544,8 +639,16 @@ void EdgeTool::undoLast()
 		if (ccHObject* o = root ? root->find(id) : nullptr)
 			m_app->removeFromDB(o, true);
 	m_edges.pop_back();
-	--m_counter;
-	setInfo(QString("Posledná hrana odstránená. Klikni na bod %1 roviny.").arg(m_step == 0 ? "prvej" : "druhej"));
+	const bool wasShape = m_edgeIsShape.back();
+	m_edgeIsShape.pop_back();
+	if (wasShape)
+		--m_shapeCounter;
+	else
+		--m_counter;
+	if (shapeMode())
+		updateShapeInfo(wasShape ? "Posledný útvar odstránený." : "Posledná hrana odstránená.");
+	else
+		setInfo(QString("%1 Klikni na bod %2 roviny.").arg(wasShape ? "Posledný útvar odstránený." : "Posledná hrana odstránená.", m_step == 0 ? "prvej" : "druhej"));
 	refresh();
 }
 
@@ -564,6 +667,8 @@ void EdgeTool::loadSettings()
 	m_tol->setValue(st.value("tolCm", m_tol->value()).toDouble());
 	m_stepLen->setValue(st.value("stepCm", m_stepLen->value()).toDouble());
 	m_cursorOn->setChecked(st.value("cursor", m_cursorOn->isChecked()).toBool());
+	(st.value("shapeTool", false).toBool() ? m_toolShape : m_toolEdge)->setChecked(true);
+	m_clickOrder->setChecked(st.value("clickOrder", false).toBool());
 	st.endGroup();
 	m_gap->setEnabled(m_split->isChecked());
 }
@@ -583,6 +688,8 @@ void EdgeTool::saveSettings() const
 	st.setValue("tolCm", m_tol->value());
 	st.setValue("stepCm", m_stepLen->value());
 	st.setValue("cursor", m_cursorOn->isChecked());
+	st.setValue("shapeTool", m_toolShape->isChecked());
+	st.setValue("clickOrder", m_clickOrder->isChecked());
 	st.endGroup();
 }
 
@@ -681,4 +788,196 @@ void EdgeTool::updateCursor()
 	const QString kind = nz > 0.9 ? (Nn[2] > 0 ? "vodorovná, hore" : "vodorovná, dole") : (nz < 0.2 ? "zvislá" : "šikmá");
 	m_cursorInfo->setText(QString("Kurzor: %1  %2  %3  (%4)").arg(G.x, 0, 'f', 3).arg(G.y, 0, 'f', 3).arg(G.z, 0, 'f', 3).arg(kind));
 	m_associatedWin->redraw(true, false);
+}
+
+// ------------------------------------------------------------------ closed shape
+
+bool EdgeTool::shapeMode() const
+{
+	return m_toolShape && m_toolShape->isChecked();
+}
+
+void EdgeTool::onToolChanged()
+{
+	if (!m_shapePanel)
+		return;
+	m_shapePanel->setVisible(shapeMode());
+	m_edgePanel->setVisible(!shapeMode());
+	m_shapePlanes.clear();
+	m_step = 0;
+	m_A = edgecore::Plane{};
+	clearPreviews();
+	if (shapeMode())
+		updateShapeInfo();
+	else
+		setInfo("Klikni na bod <b>prvej</b> roviny.");
+	if (m_associatedWin)
+	{
+		m_associatedWin->displayNewMessage(shapeMode() ? "Útvar: klikaj podlahu/strop a bočné roviny, Enter = uzavrieť" : "Hrana z dvoch rovín: klikni na prvú, potom na druhú rovinu",
+		                                   ccGLWindowInterface::UPPER_CENTER_MESSAGE, false, 3600, ccGLWindowInterface::MANUAL_SEGMENTATION_MESSAGE);
+		refresh();
+	}
+	adjustSize();
+}
+
+void EdgeTool::updateShapeInfo(const QString& extra)
+{
+	int nh = 0, ns = 0;
+	for (const auto& P : m_shapePlanes)
+		(std::fabs(P.n[2]) > 0.866 ? nh : ns)++;
+	QString t = QString("Roviny: %1 vodorovné (podlaha/strop), %2 bočné.<br>").arg(nh).arg(ns);
+	if (nh == 0)
+		t += "Klikni na <b>podlahu</b> (prípadne aj strop) a na bočné roviny okolo objektu.";
+	else if (ns < 3)
+		t += QString("Klikni ešte aspoň %1 bočné roviny.").arg(3 - ns);
+	else
+		t += "Pridaj ďalšie roviny alebo <b>Enter</b> = uzavrieť útvar.";
+	if (!extra.isEmpty())
+		t += "<br>" + extra;
+	setInfo(t);
+}
+
+void EdgeTool::removeLastShapePlane()
+{
+	if (!shapeMode() || m_shapePlanes.empty())
+		return;
+	m_shapePlanes.pop_back();
+	showPreview(int(m_shapePlanes.size()), nullptr);
+	updateShapeInfo();
+	refresh();
+}
+
+void EdgeTool::closeShape()
+{
+	if (!shapeMode())
+		return;
+	// classify: horizontal planes = base (lower) / top, the others are the sides
+	std::vector<int> horiz, sideIdx;
+	for (size_t i = 0; i < m_shapePlanes.size(); ++i)
+		(std::fabs(m_shapePlanes[i].n[2]) > 0.866 ? horiz : sideIdx).push_back(int(i));
+	if (horiz.empty())
+	{
+		updateShapeInfo("<font color='#c03030'>Chýba vodorovná rovina (podlaha alebo strop).</font>");
+		return;
+	}
+	if (horiz.size() > 2)
+	{
+		updateShapeInfo("<font color='#c03030'>Viac ako 2 vodorovné roviny – odober nadbytočnú (Backspace).</font>");
+		return;
+	}
+	if (sideIdx.size() < 3)
+	{
+		updateShapeInfo("<font color='#c03030'>Treba aspoň 3 bočné roviny.</font>");
+		return;
+	}
+	const edgecore::Plane* base = &m_shapePlanes[size_t(horiz[0])];
+	const edgecore::Plane* top = horiz.size() > 1 ? &m_shapePlanes[size_t(horiz[1])] : nullptr;
+	if (top && top->c[2] < base->c[2])
+		std::swap(base, top);
+	std::vector<const edgecore::Plane*> sides;
+	for (int i : sideIdx)
+		sides.push_back(&m_shapePlanes[size_t(i)]);
+
+	const edgecore::Shape S = edgecore::closedShape(sides, *base, top, !m_clickOrder->isChecked());
+	if (!S.ok)
+	{
+		QString why;
+		const int a = S.badA >= 0 ? sideIdx[size_t(S.badA)] + 1 : 0, b = S.badB >= 0 ? sideIdx[size_t(S.badB)] + 1 : 0;
+		if (S.error == "side parallel to base")
+			why = QString("Rovina č. %1 je takmer rovnobežná s podlahou/stropom.").arg(a);
+		else if (S.error == "neighbouring sides parallel")
+			why = QString("Susedné roviny č. %1 a %2 sú takmer rovnobežné – chýba medzi nimi rovina, alebo skús poradie podľa klikania.").arg(a).arg(b);
+		else if (S.error == "outline crosses itself")
+			why = "Obrys sa kríži – pri nekonvexnom tvare zapni „Poradie strán podľa klikania“ a klikaj steny postupne dookola.";
+		else
+			why = QString::fromStdString(S.error);
+		updateShapeInfo(QString("<font color='#c03030'>%1</font>").arg(why));
+		return;
+	}
+
+	bool newGroup = false;
+	ccHObject* group = resultGroup(newGroup);
+	++m_shapeCounter;
+	auto makeLine = [this](const std::vector<edgecore::Vertex>& L, bool closed, const QString& name) -> ccPolyline* {
+		auto* vert = new ccPointCloud("vertices");
+		if (!vert->reserve(unsigned(L.size())))
+		{
+			delete vert;
+			return nullptr;
+		}
+		for (const auto& p : L)
+			vert->addPoint(CCVector3(PointCoordinateType(p[0]), PointCoordinateType(p[1]), PointCoordinateType(p[2])));
+		vert->copyGlobalShiftAndScale(*m_cloud);
+		vert->setEnabled(false);
+		auto* pl = new ccPolyline(vert);
+		if (!pl->reserve(unsigned(L.size())))
+		{
+			delete pl;
+			delete vert;
+			return nullptr;
+		}
+		pl->addPointIndex(0, unsigned(L.size()));
+		pl->setClosed(closed);
+		pl->addChild(vert);
+		pl->copyGlobalShiftAndScale(*m_cloud);
+		pl->setColor(ccColor::Rgba(255, 60, 200, 255));
+		pl->showColors(true);
+		pl->setWidth(2);
+		pl->setName(name);
+		return pl;
+	};
+	QString lens;
+	for (double L : S.sideLengths)
+		lens += QString("%1 × ").arg(L, 0, 'f', 3);
+	lens.chop(3);
+	double height = 0;
+	if (top)
+	{
+		const double* c0 = base->c;
+		height = std::fabs((top->c[0] - c0[0]) * base->n[0] + (top->c[1] - c0[1]) * base->n[1] + (top->c[2] - c0[2]) * base->n[2]);
+	}
+	auto* shape = new ccHObject(top ? QString("Útvar %1 (%2 m, výška %3 m)").arg(m_shapeCounter).arg(lens).arg(height, 0, 'f', 3)
+	                                : QString("Útvar %1 (%2 m)").arg(m_shapeCounter).arg(lens));
+	if (ccPolyline* b = makeLine(S.bottom, true, "Obrys dole"))
+		shape->addChild(b);
+	if (top)
+	{
+		if (ccPolyline* t = makeLine(S.top, true, "Obrys hore"))
+			shape->addChild(t);
+		for (size_t i = 0; i < S.bottom.size(); ++i)
+			if (ccPolyline* e = makeLine({S.bottom[i], S.top[i]}, false, QString("Zvislá hrana %1").arg(i + 1)))
+				shape->addChild(e);
+	}
+	group->addChild(shape);
+	addResult(shape, newGroup, group);
+	m_edges.push_back({shape->getUniqueID()});
+	m_edgeIsShape.push_back(true);
+
+	QString angles;
+	for (double a : S.cornerAnglesDeg)
+		angles += QString("%1°, ").arg(a, 0, 'f', 1);
+	angles.chop(2);
+	const QString msg = QString("Útvar %1: strany %2 m, uhly %3, obvod %4 m, plocha %5 m²%6")
+	                        .arg(m_shapeCounter)
+	                        .arg(lens, angles)
+	                        .arg(S.perimeter, 0, 'f', 3)
+	                        .arg(S.area, 0, 'f', 3)
+	                        .arg(top ? QString(", výška %1 m").arg(height, 0, 'f', 3) : QString());
+	m_app->dispToConsole(tag() + msg);
+
+	// next object: keep the horizontal planes when asked (floor + ceiling + next column)
+	if (m_keepFirst->isChecked())
+	{
+		std::vector<edgecore::Plane> keep;
+		for (int i : horiz)
+			keep.push_back(std::move(m_shapePlanes[size_t(i)]));
+		m_shapePlanes = std::move(keep);
+	}
+	else
+		m_shapePlanes.clear();
+	clearPreviews();
+	for (size_t i = 0; i < m_shapePlanes.size(); ++i)
+		showPreview(int(i), &m_shapePlanes[i]);
+	updateShapeInfo(msg);
+	refresh();
 }

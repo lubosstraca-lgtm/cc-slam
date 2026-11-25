@@ -51,6 +51,15 @@ private:
 	void clearPreviews();
 	void addEdge(const edgecore::Edge& e, const edgecore::Plane& A, const edgecore::Plane& B);
 	void undoLast();
+	ccHObject* resultGroup(bool& isNew);
+	void addResult(ccHObject* obj, bool groupIsNew, ccHObject* group);
+
+	// closed shape from several planes
+	bool shapeMode() const;
+	void onToolChanged();
+	void removeLastShapePlane();
+	void closeShape();
+	void updateShapeInfo(const QString& extra = QString());
 	void setInfo(const QString& text);
 	void refresh();
 	void loadSettings();
@@ -62,10 +71,11 @@ private:
 
 	int m_step = 0; //!< 0 = waiting for plane A, 1 = waiting for plane B
 	edgecore::Plane m_A;
-	ccPointCloud* m_preview[2] = {nullptr, nullptr};
+	std::vector<ccPointCloud*> m_preview; //!< plane previews (edge: A, B; shape: one per plane)
 
 	unsigned m_groupID = 0;                       //!< results group in the DB (looked up by id: the user may delete it)
-	std::vector<std::vector<unsigned>> m_edges;   //!< polyline ids of every created edge (for undo)
+	std::vector<std::vector<unsigned>> m_edges;   //!< ids of every created result (for undo)
+	std::vector<bool> m_edgeIsShape;              //!< parallel to m_edges
 	int m_counter = 0;
 
 	// UI
@@ -82,6 +92,13 @@ private:
 	QDoubleSpinBox* m_tol = nullptr;
 	QDoubleSpinBox* m_stepLen = nullptr;
 	QCheckBox* m_cursorOn = nullptr;
+	QRadioButton* m_toolEdge = nullptr;
+	QRadioButton* m_toolShape = nullptr;
+	QWidget* m_edgePanel = nullptr;
+	QWidget* m_shapePanel = nullptr;
+	QCheckBox* m_clickOrder = nullptr;
+	std::vector<edgecore::Plane> m_shapePlanes;
+	int m_shapeCounter = 0;
 	QLabel* m_cursorInfo = nullptr;
 
 	// 3D cursor (2D overlay: cross + normal tick at the snapped point)

@@ -694,4 +694,117 @@ Edge intersect(const Index& index, const Plane& A, const Plane& B, const EdgePar
 	return e;
 }
 
+// ===================================================================================== closed shapes
+Shape closedShape(const std::vector<const Plane*>& sides, const Plane& base, const Plane* top, bool autoOrder, double minAngleDeg)
+{
+	Shape s;
+	const size_t k = sides.size();
+	if (k < 3)
+	{
+		s.error = "need at least 3 sides";
+		return s;
+	}
+	const double cosMin = std::cos(minAngleDeg * kPi / 180.0);
+	// 2D frame on the base plane
+	double e1[3], e2[3];
+	{
+		const double* nb = base.n;
+		const double a[3] = {std::fabs(nb[0]) < 0.9 ? 1.0 : 0.0, std::fabs(nb[0]) < 0.9 ? 0.0 : 1.0, 0.0};
+		e1[0] = a[1] * nb[2] - a[2] * nb[1], e1[1] = a[2] * nb[0] - a[0] * nb[2], e1[2] = a[0] * nb[1] - a[1] * nb[0];
+		const double l = std::sqrt(dot3(e1, e1));
+		for (double& v : e1)
+			v /= l;
+		e2[0] = nb[1] * e1[2] - nb[2] * e1[1], e2[1] = nb[2] * e1[0] - nb[0] * e1[2], e2[2] = nb[0] * e1[1] - nb[1] * e1[0];
+	}
+	for (size_t i = 0; i < k; ++i)
+		if (std::fabs(dot3(sides[i]->n, base.n)) > cosMin || (top && std::fabs(dot3(sides[i]->n, top->n)) > cosMin))
+		{
+			s.error = "side parallel to base";
+			s.badA = int(i);
+			return s;
+		}
+	// order around the outline
+	s.order.resize(k);
+	for (size_t i = 0; i < k; ++i)
+		s.order[i] = int(i);
+	if (autoOrder)
+	{
+		double m[2] = {0, 0};
+		std::vector<std::array<double, 2>> p(k);
+		for (size_t i = 0; i < k; ++i)
+		{
+			p[i] = {dot3(sides[i]->c, e1), dot3(sides[i]->c, e2)};
+			m[0] += p[i][0] / double(k), m[1] += p[i][1] / double(k);
+		}
+		std::sort(s.order.begin(), s.order.end(), [&](int a, int b) {
+			return std::atan2(p[size_t(a)][1] - m[1], p[size_t(a)][0] - m[0]) < std::atan2(p[size_t(b)][1] - m[1], p[size_t(b)][0] - m[0]);
+		});
+	}
+	auto loop = [&](const Plane& P, std::vector<Vertex>& out) {
+		for (size_t i = 0; i < k; ++i)
+		{
+			const Plane& A = *sides[size_t(s.order[i])];
+			const Plane& B = *sides[size_t(s.order[(i + 1) % k])];
+			if (std::fabs(dot3(A.n, B.n)) > cosMin)
+			{
+				s.error = "neighbouring sides parallel";
+				s.badA = s.order[i], s.badB = s.order[(i + 1) % k];
+				return false;
+			}
+			double x[3];
+			if (!solve3(A.n, dot3(A.n, A.c), B.n, dot3(B.n, B.c), P.n, dot3(P.n, P.c), x))
+			{
+				s.error = "neighbouring sides parallel";
+				s.badA = s.order[i], s.badB = s.order[(i + 1) % k];
+				return false;
+			}
+			out.push_back(Vertex{x[0], x[1], x[2]});
+		}
+		return true;
+	};
+	if (!loop(base, s.bottom) || (top && !loop(*top, s.top)))
+		return s;
+	// 2D checks: simple polygon, area, angles
+	std::vector<std::array<double, 2>> q(k);
+	for (size_t i = 0; i < k; ++i)
+		q[i] = {dot3(s.bottom[i].data(), e1), dot3(s.bottom[i].data(), e2)};
+	auto cross2 = [](const std::array<double, 2>& o, const std::array<double, 2>& a, const std::array<double, 2>& b) {
+		return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+	};
+	for (size_t i = 0; i < k; ++i)
+		for (size_t j = i + 1; j < k; ++j)
+		{
+			if (j == i + 1 || (i == 0 && j == k - 1))
+				continue; // adjacent edges
+			const auto &a = q[i], &b = q[(i + 1) % k], &c = q[j], &d = q[(j + 1) % k];
+			const double d1 = cross2(a, b, c), d2 = cross2(a, b, d), d3 = cross2(c, d, a), d4 = cross2(c, d, b);
+			if (((d1 > 0) != (d2 > 0)) && ((d3 > 0) != (d4 > 0)))
+			{
+				s.error = "outline crosses itself";
+				return s;
+			}
+		}
+	double area2 = 0;
+	for (size_t i = 0; i < k; ++i)
+	{
+		const auto &a = q[i], &b = q[(i + 1) % k];
+		area2 += a[0] * b[1] - a[1] * b[0];
+		const double L = std::hypot(b[0] - a[0], b[1] - a[1]);
+		s.sideLengths.push_back(L);
+		s.perimeter += L;
+	}
+	s.area = std::fabs(area2) / 2.0;
+	const double orient = area2 >= 0 ? 1.0 : -1.0;
+	for (size_t i = 0; i < k; ++i)
+	{
+		const auto &p0 = q[(i + k - 1) % k], &p1 = q[i], &p2 = q[(i + 1) % k];
+		const double ax = p0[0] - p1[0], ay = p0[1] - p1[1], bx = p2[0] - p1[0], by = p2[1] - p1[1];
+		double ang = std::atan2(ax * by - ay * bx, ax * bx + ay * by) * 180.0 / kPi; // signed angle from a to b
+		ang = orient > 0 ? (ang < 0 ? -ang : 360.0 - ang) : (ang > 0 ? ang : 360.0 + ang);
+		s.cornerAnglesDeg.push_back(ang);
+	}
+	s.ok = true;
+	return s;
+}
+
 } // namespace edgecore
