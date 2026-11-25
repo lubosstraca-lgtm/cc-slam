@@ -1101,4 +1101,80 @@ JoinResult joinEdges(const std::vector<std::vector<Vertex>>& linesIn, const Join
 	return out;
 }
 
+// ===================================================================================== deviation map
+Deviation deviationFromPlane(const Index& index, const std::vector<uint32_t>& members, const double nRef[3], Reference ref)
+{
+	Deviation D;
+	if (members.size() < 30)
+	{
+		D.error = "plane too small";
+		return D;
+	}
+	const float* X = index.xyz();
+	Moments m;
+	const float* O = X + 3 * size_t(members[0]);
+	m.o[0] = O[0], m.o[1] = O[1], m.o[2] = O[2];
+	for (uint32_t j : members)
+		m.add(X + 3 * size_t(j));
+	double n[3], c[3];
+	if (!m.fit(n, c, nRef))
+	{
+		D.error = "plane too small";
+		return D;
+	}
+	for (int k = 0; k < 3; ++k)
+		D.fitN[k] = n[k];
+	D.horizontal = std::fabs(n[2]) > 0.7;
+	const double hz = std::sqrt(n[0] * n[0] + n[1] * n[1]);
+	D.tiltMmPerM = D.horizontal ? 1000.0 * hz / std::max(1e-12, std::fabs(n[2])) : 1000.0 * std::fabs(n[2]) / std::max(1e-12, hz);
+	if (ref == Reference::LevelOrPlumb)
+	{
+		if (D.horizontal)
+			n[0] = 0, n[1] = 0, n[2] = n[2] > 0 ? 1.0 : -1.0;
+		else
+			n[0] /= hz, n[1] /= hz, n[2] = 0;
+	}
+	for (int k = 0; k < 3; ++k)
+		D.n[k] = n[k], D.c[k] = c[k];
+	D.d.resize(members.size());
+	double s = 0, ss = 0;
+	D.minv = std::numeric_limits<double>::max();
+	D.maxv = -D.minv;
+	size_t cnt[5] = {0, 0, 0, 0, 0};
+	for (size_t i = 0; i < members.size(); ++i)
+	{
+		const float* Q = X + 3 * size_t(members[i]);
+		const double r = (Q[0] - c[0]) * n[0] + (Q[1] - c[1]) * n[1] + (Q[2] - c[2]) * n[2];
+		D.d[i] = float(r);
+		s += r;
+		ss += r * r;
+		if (r < D.minv)
+			D.minv = r, D.argMin = uint32_t(i);
+		if (r > D.maxv)
+			D.maxv = r, D.argMax = uint32_t(i);
+		const double a = std::fabs(r);
+		++cnt[a <= 0.002 ? 0 : a <= 0.005 ? 1 : a <= 0.010 ? 2 : a <= 0.020 ? 3 : 4];
+	}
+	const double N = double(members.size());
+	D.mean = s / N;
+	D.rms = std::sqrt(ss / N);
+	double acc = 0;
+	for (int k = 0; k < 5; ++k)
+	{
+		acc += double(cnt[k]) / N;
+		D.share[k] = k < 4 ? acc : double(cnt[4]) / N; // cumulative up to 20 mm, then the rest
+	}
+	std::vector<float> sorted(D.d);
+	auto pct = [&](double q) {
+		const size_t k = std::min(sorted.size() - 1, size_t(q * double(sorted.size() - 1) + 0.5));
+		std::nth_element(sorted.begin(), sorted.begin() + long(k), sorted.end());
+		return double(sorted[k]);
+	};
+	D.p5 = pct(0.05);
+	D.p50 = pct(0.50);
+	D.p95 = pct(0.95);
+	D.ok = true;
+	return D;
+}
+
 } // namespace edgecore

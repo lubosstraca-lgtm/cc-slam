@@ -65,6 +65,7 @@ private:
 	edgecore::EdgeParams edgeParams() const;
 	bool traced() const;
 	bool shapeMode() const;
+	bool devMode() const;
 	bool manualObjects() const;
 	void onToolChanged();
 
@@ -96,6 +97,8 @@ private:
 	void addResult(ccHObject* obj, bool groupIsNew, ccHObject* group);
 	void undoLast();
 	void joinCorners();
+	void makeDeviation(const edgecore::Plane& pl);
+	void saveReport();
 	void exportDxf();
 	void pushResult(std::vector<unsigned> ids, int kind, std::vector<unsigned> hidden = {});
 
@@ -156,6 +159,12 @@ private:
 	QLabel* m_cursorLine2 = nullptr;
 	QRadioButton* m_toolEdge = nullptr;
 	QRadioButton* m_toolShape = nullptr;
+	QRadioButton* m_toolDev = nullptr;
+	QWidget* m_devPanel = nullptr;
+	QRadioButton* m_refFit = nullptr;
+	QRadioButton* m_refLevel = nullptr;
+	QString m_lastReport;
+	int m_devCounter = 0;
 	QWidget* m_edgePanel = nullptr;
 	QWidget* m_shapePanel = nullptr;
 	QCheckBox* m_clickOrder = nullptr;

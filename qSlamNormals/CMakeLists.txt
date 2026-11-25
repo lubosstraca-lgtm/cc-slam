@@ -20,6 +20,7 @@ if( PLUGIN_STANDARD_QSLAMNORMALS )
 	target_sources( ${PROJECT_NAME}
 		PRIVATE
 			${CMAKE_CURRENT_SOURCE_DIR}/include/qSlamNormals.h
+			${CMAKE_CURRENT_SOURCE_DIR}/include/CCCompat.h
 			${CMAKE_CURRENT_SOURCE_DIR}/src/qSlamNormals.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/include/SlamNormalsDialog.h
 			${CMAKE_CURRENT_SOURCE_DIR}/src/SlamNormalsDialog.cpp

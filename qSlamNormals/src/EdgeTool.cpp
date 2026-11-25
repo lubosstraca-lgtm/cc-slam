@@ -1,15 +1,22 @@
 #include "EdgeTool.h"
 #include "EdgeExport.h"
+#include "CCCompat.h"
 
 // CloudCompare
 #include <ccGLWindowInterface.h>
 #include <ccGLWindowSignalEmitter.h>
 #include <ccMainAppInterface.h>
 #include <ccPointCloud.h>
+#include <ccColorScalesManager.h>
 #include <ccPolyline.h>
+#include <ccScalarField.h>
 
 // Qt
 #include <QApplication>
+#include <QDateTime>
+#include <QFile>
+#include <QFileDialog>
+#include <QTextStream>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QDoubleSpinBox>
@@ -177,9 +184,13 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	m_toolShape->setToolTip("Klikni podlahu (a strop) a bočné roviny okolo objektu (napr. 4 steny stĺpa), potom Enter:\n"
 	                        "rohy = priesečníky susedných bočných rovín s podlahou/stropom → uzavretý obrys, so stropom hranol.\n"
 	                        "Naraz sa dá vybrať aj viac objektov.");
+	m_toolDev = new QRadioButton("Odchýlky od roviny");
+	m_toolDev->setToolTip("Klik na stenu / podlahu → farebná mapa odchýlok jej bodov od vyrovnanej (alebo vodorovnej / zvislej) roviny\n"
+	                      "a protokol: RMS, min/max, percentily, podiely v toleranciách, sklon / odklon od zvislice.");
 	auto* toolGroup = new QButtonGroup(this);
 	toolGroup->addButton(m_toolEdge);
 	toolGroup->addButton(m_toolShape);
+	toolGroup->addButton(m_toolDev);
 	m_toolEdge->setChecked(true);
 
 	// ---- edge panel
@@ -248,6 +259,34 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		sv->addLayout(sb);
 	}
 
+	// ---- deviation panel
+	m_refFit = new QRadioButton("vyrovnaná rovina (rovinnosť)");
+	m_refFit->setToolTip("Odchýlky od roviny vyrovnanej metódou najmenších štvorcov");
+	m_refLevel = new QRadioButton("vodorovná / zvislá");
+	m_refLevel->setToolTip("Podlaha / strop: odchýlky od vodorovnej roviny v priemernej výške.\n"
+	                       "Stena: odchýlky od zvislej roviny (smer steny z vyrovnania).");
+	auto* refGroup = new QButtonGroup(this);
+	refGroup->addButton(m_refFit);
+	refGroup->addButton(m_refLevel);
+	m_refFit->setChecked(true);
+	auto* btnReport = new QPushButton("Uložiť protokol…");
+	connect(btnReport, &QPushButton::clicked, this, &EdgeTool::saveReport);
+	m_devPanel = new QWidget;
+	{
+		auto* dv = new QVBoxLayout(m_devPanel);
+		dv->setContentsMargins(0, 0, 0, 0);
+		dv->setSpacing(2);
+		dv->addWidget(new QLabel("Referenčná rovina:"));
+		auto* rr = new QHBoxLayout;
+		rr->addWidget(m_refFit);
+		rr->addWidget(m_refLevel);
+		dv->addLayout(rr);
+		auto* br = new QHBoxLayout;
+		br->addStretch();
+		br->addWidget(btnReport);
+		dv->addLayout(br);
+	}
+
 	// ---- common settings
 	auto* form = new QFormLayout;
 	form->addRow("Uhol normál:", m_angle);
@@ -299,11 +338,13 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	auto* toolRow = new QHBoxLayout;
 	toolRow->addWidget(m_toolEdge);
 	toolRow->addWidget(m_toolShape);
+	toolRow->addWidget(m_toolDev);
 	v->addLayout(toolRow);
 	v->addWidget(m_info);
 	v->addWidget(hline());
 	v->addWidget(m_edgePanel);
 	v->addWidget(m_shapePanel);
+	v->addWidget(m_devPanel);
 	v->addWidget(hline());
 	v->addLayout(form);
 	v->addWidget(m_split);
@@ -329,7 +370,18 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	v->addLayout(buttons);
 
 	// ---- signals
-	connect(m_toolShape, &QRadioButton::toggled, this, [this](bool) { onToolChanged(); });
+	connect(m_toolShape, &QRadioButton::toggled, this, [this](bool on) {
+		if (on)
+			onToolChanged();
+	});
+	connect(m_toolEdge, &QRadioButton::toggled, this, [this](bool on) {
+		if (on)
+			onToolChanged();
+	});
+	connect(m_toolDev, &QRadioButton::toggled, this, [this](bool on) {
+		if (on)
+			onToolChanged();
+	});
 	auto updateMode = [this]() {
 		m_tol->setEnabled(m_modeTraced->isChecked());
 		m_stepLen->setEnabled(m_modeTraced->isChecked());
@@ -419,7 +471,8 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	updateMode();
 	m_btnNextObj->setEnabled(m_objManual->isChecked());
 	m_shapePanel->setVisible(shapeMode());
-	m_edgePanel->setVisible(!shapeMode());
+	m_devPanel->setVisible(devMode());
+	m_edgePanel->setVisible(!shapeMode() && !devMode());
 }
 
 EdgeTool::~EdgeTool()
@@ -510,7 +563,8 @@ edgecore::GrowParams EdgeTool::growParams() const
 	g.distTol = float(m_dist->value() / 100.0);
 	g.maxRange = float(m_range->value());
 	g.signedNormals = true;
-	g.followShape = !shapeMode() && traced(); // a closed shape is built from whole planes
+	// a closed shape is built from whole planes; a deviation map needs the whole (bent) surface
+	g.followShape = devMode() || (!shapeMode() && traced());
 	return g;
 }
 
@@ -530,6 +584,11 @@ bool EdgeTool::traced() const
 bool EdgeTool::shapeMode() const
 {
 	return m_toolShape && m_toolShape->isChecked();
+}
+
+bool EdgeTool::devMode() const
+{
+	return m_toolDev && m_toolDev->isChecked();
 }
 
 bool EdgeTool::manualObjects() const
@@ -686,6 +745,11 @@ void EdgeTool::onItemPicked(ccHObject* entity, unsigned, int, int, const CCVecto
 		addShapePlane(std::move(pl));
 		return;
 	}
+	if (devMode())
+	{
+		makeDeviation(pl);
+		return;
+	}
 
 	const QString planeTxt = QString("%1 bodov, RMS %2 mm").arg(pl.members.size()).arg(pl.rms * 1000.0, 0, 'f', 1);
 	if (m_step == 0)
@@ -726,7 +790,8 @@ void EdgeTool::onToolChanged()
 	if (!m_shapePanel)
 		return;
 	m_shapePanel->setVisible(shapeMode());
-	m_edgePanel->setVisible(!shapeMode());
+	m_devPanel->setVisible(devMode());
+	m_edgePanel->setVisible(!shapeMode() && !devMode());
 	m_planes.clear();
 	m_currentGroup = 1;
 	m_step = 0;
@@ -736,11 +801,15 @@ void EdgeTool::onToolChanged()
 	refreshPlaneList();
 	if (shapeMode())
 		updateShapeInfo();
+	else if (devMode())
+		setInfo("Klikni na stenu, podlahu alebo strop – vznikne mapa odchýlok od roviny.");
 	else
 		setInfo("Klikni na bod <b>prvej</b> roviny.");
 	if (m_associatedWin)
 	{
-		m_associatedWin->displayNewMessage(shapeMode() ? "Útvar: klikaj podlahu/strop a bočné roviny, Enter = uzavrieť" : "Hrana: klikni na prvú, potom na druhú rovinu",
+		m_associatedWin->displayNewMessage(shapeMode()  ? "Útvar: klikaj podlahu/strop a bočné roviny, Enter = uzavrieť"
+		                                   : devMode() ? "Odchýlky: klikni na plochu"
+		                                               : "Hrana: klikni na prvú, potom na druhú rovinu",
 		                                   ccGLWindowInterface::UPPER_CENTER_MESSAGE, false, 3600, ccGLWindowInterface::MANUAL_SEGMENTATION_MESSAGE);
 		refresh();
 	}
@@ -994,13 +1063,131 @@ void EdgeTool::undoLast()
 		--m_shapeCounter;
 	else if (kind == 0)
 		--m_counter;
-	const QString what = kind == 1 ? "Posledný útvar odstránený." : (kind == 2 ? "Spojenie rohov zrušené." : "Posledná hrana odstránená.");
+	if (kind == 3)
+		--m_devCounter;
+	const QString what = kind == 1   ? "Posledný útvar odstránený."
+	                     : kind == 2 ? "Spojenie rohov zrušené."
+	                     : kind == 3 ? "Posledná mapa odchýlok odstránená."
+	                                 : "Posledná hrana odstránená.";
 	if (shapeMode())
 		updateShapeInfo(what);
 	else
 		setInfo(QString("%1 Klikni na bod %2 roviny.").arg(what, m_step == 0 ? "prvej" : "druhej"));
 	m_app->updateUI();
 	refresh();
+}
+
+void EdgeTool::makeDeviation(const edgecore::Plane& pl)
+{
+	const edgecore::Reference ref = m_refLevel->isChecked() ? edgecore::Reference::LevelOrPlumb : edgecore::Reference::BestFit;
+	const edgecore::Deviation D = edgecore::deviationFromPlane(*m_index, pl.members, pl.n, ref);
+	if (!D.ok)
+	{
+		setInfo(errorSk(D.error));
+		return;
+	}
+	++m_devCounter;
+	// cloud of the surface's working points with the signed deviation in mm
+	auto* pc = new ccPointCloud(QString("Odchýlky %1 (RMS %2 mm)").arg(m_devCounter).arg(D.rms * 1000.0, 0, 'f', 1));
+	if (!pc->reserve(unsigned(pl.members.size())))
+	{
+		delete pc;
+		setInfo("Nedostatok pamäte.");
+		return;
+	}
+	const float* X = m_index->xyz();
+	for (uint32_t j : pl.members)
+		pc->addPoint(CCVector3(X[3 * j], X[3 * j + 1], X[3 * j + 2]));
+	pc->copyGlobalShiftAndScale(*m_cloud);
+	std::vector<float> mm(D.d.size());
+	for (size_t i = 0; i < mm.size(); ++i)
+		mm[i] = D.d[i] * 1000.0f;
+	ccScalarField* sf = nullptr;
+	const int idx = cccompat::setScalarField(pc, "Odchylka [mm]", mm, &sf);
+	if (idx >= 0 && sf)
+	{
+		sf->setColorScale(ccColorScalesManager::GetDefaultScale(ccColorScalesManager::BWR));
+		sf->setSymmetricalScale(true);
+		pc->setCurrentDisplayedScalarField(idx);
+		pc->showSF(true);
+		pc->showColors(false);
+		pc->showSFColorsScale(true);
+	}
+	pc->setPointSize(3);
+	bool newGroup = false;
+	ccHObject* group = resultGroup(newGroup);
+	group->addChild(pc);
+	addResult(pc, newGroup, group);
+	pushResult({pc->getUniqueID()}, 3);
+
+	// protocol
+	auto G = [this](const double p[3]) { return m_cloud->toGlobal3d(CCVector3d(p[0], p[1], p[2])); };
+	auto Gm = [&](uint32_t pos) {
+		const float* q = X + 3 * size_t(pl.members[pos]);
+		return m_cloud->toGlobal3d(CCVector3(q[0], q[1], q[2]));
+	};
+	const CCVector3d c = G(D.c), pmin = Gm(D.argMin), pmax = Gm(D.argMax);
+	const QString kind = D.horizontal ? (D.fitN[2] > 0 ? "vodorovná (podlaha)" : "vodorovná (strop)") : "zvislá / šikmá (stena)";
+	const QString refTxt = ref == edgecore::Reference::BestFit ? "vyrovnaná (najmenšie štvorce)" : (D.horizontal ? "vodorovná" : "zvislá");
+	QString r;
+	QTextStream t(&r);
+	t << "PROTOKOL ODCHÝLOK OD ROVINY\n";
+	t << "Mračno: " << m_cloud->getName() << "\n";
+	t << "Dátum: " << QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm") << "\n";
+	t << "Plocha č. " << m_devCounter << ": " << kind << ", " << pl.members.size() << " bodov (pracovné mračno, voxel " << QString::number(m_index->spacing() * 100.0, 'f', 0) << " cm)\n";
+	t << "Referenčná rovina: " << refTxt << "\n";
+	t << QString("  normála: %1 %2 %3\n").arg(D.n[0], 0, 'f', 5).arg(D.n[1], 0, 'f', 5).arg(D.n[2], 0, 'f', 5);
+	t << QString("  bod (ťažisko): %1 %2 %3\n").arg(c.x, 0, 'f', 3).arg(c.y, 0, 'f', 3).arg(c.z, 0, 'f', 3);
+	t << QString("Sklon vyrovnanej roviny: %1 mm/m %2\n").arg(D.tiltMmPerM, 0, 'f', 2).arg(D.horizontal ? "(od vodorovnej)" : "(odklon od zvislice)");
+	t << "Odchýlky (+ = smerom von z plochy: nad podlahu, pod strop, do miestnosti):\n";
+	t << QString("  priemer %1 mm, RMS %2 mm\n").arg(D.mean * 1000, 0, 'f', 1).arg(D.rms * 1000, 0, 'f', 1);
+	t << QString("  min %1 mm v bode %2 %3 %4\n").arg(D.minv * 1000, 0, 'f', 1).arg(pmin.x, 0, 'f', 3).arg(pmin.y, 0, 'f', 3).arg(pmin.z, 0, 'f', 3);
+	t << QString("  max %1 mm v bode %2 %3 %4\n").arg(D.maxv * 1000, 0, 'f', 1).arg(pmax.x, 0, 'f', 3).arg(pmax.y, 0, 'f', 3).arg(pmax.z, 0, 'f', 3);
+	t << QString("  rozpätie %1 mm, P5 %2 mm, medián %3 mm, P95 %4 mm\n")
+	         .arg((D.maxv - D.minv) * 1000, 0, 'f', 1)
+	         .arg(D.p5 * 1000, 0, 'f', 1)
+	         .arg(D.p50 * 1000, 0, 'f', 1)
+	         .arg(D.p95 * 1000, 0, 'f', 1);
+	t << QString("  podiel bodov s |odchýlkou| ≤ 2 mm: %1 %, ≤ 5 mm: %2 %, ≤ 10 mm: %3 %, ≤ 20 mm: %4 %, > 20 mm: %5 %\n")
+	         .arg(D.share[0] * 100, 0, 'f', 1)
+	         .arg(D.share[1] * 100, 0, 'f', 1)
+	         .arg(D.share[2] * 100, 0, 'f', 1)
+	         .arg(D.share[3] * 100, 0, 'f', 1)
+	         .arg(D.share[4] * 100, 0, 'f', 1);
+	t.flush();
+	m_lastReport += (m_lastReport.isEmpty() ? QString() : QString("\n")) + r;
+	for (const QString& line : r.split('\n', Qt::SkipEmptyParts))
+		m_app->dispToConsole(tag() + line);
+	setInfo(QString("Odchýlky %1: RMS %2 mm, min %3 / max %4 mm, sklon %5 mm/m (protokol v konzole)")
+	            .arg(m_devCounter)
+	            .arg(D.rms * 1000, 0, 'f', 1)
+	            .arg(D.minv * 1000, 0, 'f', 1)
+	            .arg(D.maxv * 1000, 0, 'f', 1)
+	            .arg(D.tiltMmPerM, 0, 'f', 2));
+	refresh();
+}
+
+void EdgeTool::saveReport()
+{
+	if (m_lastReport.isEmpty())
+	{
+		setInfo("Zatiaľ nie je žiadny protokol – klikni na plochu.");
+		return;
+	}
+	const QString f = QFileDialog::getSaveFileName(m_app->getMainWindow(), "Protokol odchýlok", QString(), "Text (*.txt)");
+	if (f.isEmpty())
+		return;
+	QFile file(f);
+	if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
+	{
+		setInfo("Súbor sa nedá zapísať.");
+		return;
+	}
+	const QByteArray utf8 = m_lastReport.toUtf8();
+	file.write("\xEF\xBB\xBF"); // BOM: Windows editors detect UTF-8
+	file.write(utf8);
+	file.close();
+	m_app->dispToConsole(tag() + "Protokol: " + f);
 }
 
 void EdgeTool::joinCorners()
@@ -1582,7 +1769,11 @@ void EdgeTool::loadSettings()
 	m_stepLen->setValue(st.value("stepCm", m_stepLen->value()).toDouble());
 	m_cursorOn->setChecked(st.value("cursor", m_cursorOn->isChecked()).toBool());
 	m_hoverOn->setChecked(st.value("hover", m_hoverOn->isChecked()).toBool());
-	(st.value("shapeTool", false).toBool() ? m_toolShape : m_toolEdge)->setChecked(true);
+	{
+		const int tool = st.value("tool", 0).toInt();
+		(tool == 1 ? m_toolShape : tool == 2 ? m_toolDev : m_toolEdge)->setChecked(true);
+	}
+	(st.value("refLevel", false).toBool() ? m_refLevel : m_refFit)->setChecked(true);
 	m_clickOrder->setChecked(st.value("clickOrder", false).toBool());
 	(st.value("manualObjects", false).toBool() ? m_objManual : m_objAuto)->setChecked(true);
 	st.endGroup();
@@ -1606,7 +1797,8 @@ void EdgeTool::saveSettings() const
 	st.setValue("stepCm", m_stepLen->value());
 	st.setValue("cursor", m_cursorOn->isChecked());
 	st.setValue("hover", m_hoverOn->isChecked());
-	st.setValue("shapeTool", m_toolShape->isChecked());
+	st.setValue("tool", m_toolShape->isChecked() ? 1 : m_toolDev->isChecked() ? 2 : 0);
+	st.setValue("refLevel", m_refLevel->isChecked());
 	st.setValue("clickOrder", m_clickOrder->isChecked());
 	st.setValue("manualObjects", m_objManual->isChecked());
 	st.endGroup();

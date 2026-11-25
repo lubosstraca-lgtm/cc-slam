@@ -173,4 +173,29 @@ struct JoinResult
 
 JoinResult joinEdges(const std::vector<std::vector<Vertex>>& lines, const JoinParams& p);
 
+//! deviation map of a surface from a reference plane
+enum class Reference
+{
+	BestFit,     //!< least-squares plane (flatness)
+	LevelOrPlumb //!< horizontal plane for floors / ceilings, vertical (best-fit azimuth) for walls
+};
+
+struct Deviation
+{
+	bool ok = false;
+	std::string error;
+	bool horizontal = false;     //!< surface type (|n_z| > 0.7)
+	double n[3] = {0, 0, 1};     //!< reference plane normal (oriented like the surface normal)
+	double c[3] = {0, 0, 0};     //!< reference plane point (centroid)
+	double fitN[3] = {0, 0, 1};  //!< least-squares normal (for the tilt)
+	double tiltMmPerM = 0;       //!< least-squares plane: slope from level (floors) / lean from plumb (walls)
+	std::vector<float> d;        //!< signed distance per member (m), + along n (toward the room / up)
+	double mean = 0, rms = 0, minv = 0, maxv = 0;
+	double p5 = 0, p50 = 0, p95 = 0;
+	uint32_t argMin = 0, argMax = 0; //!< member positions of the extremes
+	double share[5] = {0, 0, 0, 0, 0}; //!< fraction with |d| <= 2, 5, 10, 20 mm, and above 20 mm
+};
+
+Deviation deviationFromPlane(const Index& idx, const std::vector<uint32_t>& members, const double nRef[3], Reference ref);
+
 } // namespace edgecore

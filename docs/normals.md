@@ -73,6 +73,14 @@ jeho steny. V konzole sú dĺžky strán, uhly v rohoch, obvod, plocha a výška
 
 Na stĺpe z presovx_1: 0,708 × 0,698 × 0,708 × 0,701 m, uhly 89,6–90,5°.
 
+## Odchýlky od roviny
+
+Prepínač *Odchýlky od roviny*: klik na stenu, podlahu alebo strop → nové mračno bodov plochy so scalar fieldom
+*Odchylka [mm]* (modro-bielo-červená, symetrická) a protokol v konzole (*Uložiť protokol…* do TXT):
+referenčná rovina (vyrovnaná = rovinnosť, alebo vodorovná / zvislá), priemer, RMS, min / max aj s polohou,
+rozpätie, P5 / medián / P95, podiely bodov s odchýlkou do 2 / 5 / 10 / 20 mm a sklon vyrovnanej roviny
+(mm/m od vodorovnej, pri stene odklon od zvislice). Plocha sa berie celá aj s prehnutím (sleduje tvar).
+
 ## Spojenie rohov a export DXF
 
 - **Spojiť rohy** (v paneli nástroja): konce susedných hrán sa predĺžia / skrátia do spoločného rohu

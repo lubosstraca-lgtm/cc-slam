@@ -1,4 +1,5 @@
 #include "qSlamNormals.h"
+#include "CCCompat.h"
 #include "EdgeCore.h"
 #include "EdgeExport.h"
 #include "EdgeTool.h"
@@ -128,50 +129,15 @@ std::vector<ccPointCloud*> trajectoryCandidates(ccMainAppInterface* app, const s
 	return out;
 }
 
-// CloudCompare 2.14.beta holds scalar fields in shared pointers, 2.14.alpha in raw pointers
-inline CCCoreLib::ScalarField* rawPtr(CCCoreLib::ScalarField* p)
-{
-	return p;
-}
-template <class T> inline T* rawPtr(const std::shared_ptr<T>& p)
-{
-	return p.get();
-}
-
 CCCoreLib::ScalarField* sfByName(ccPointCloud* pc, const QString& name)
 {
 	const int idx = pc->getScalarFieldIndexByName(name.toStdString());
-	return idx >= 0 ? rawPtr(pc->getScalarField(idx)) : nullptr;
+	return idx >= 0 ? cccompat::rawPtr(pc->getScalarField(idx)) : nullptr;
 }
 
 int setSF(ccPointCloud* pc, const char* name, const std::vector<float>& values)
 {
-	int old = pc->getScalarFieldIndexByName(name);
-	if (old >= 0)
-		pc->deleteScalarField(old);
-#ifdef SLAMNRM_CC_SHARED_SF
-	auto sf = std::make_shared<ccScalarField>(name); // CloudCompare 2.14.beta and newer
-	if (!sf->resizeSafe(values.size()))
-		return -1;
-	for (size_t i = 0; i < values.size(); ++i)
-		sf->setValue(i, ScalarType(values[i]));
-	sf->computeMinAndMax();
-	return pc->addScalarField(sf);
-#else
-	auto* sf = new ccScalarField(name);
-	if (!sf->resizeSafe(values.size()))
-	{
-		sf->release();
-		return -1;
-	}
-	for (size_t i = 0; i < values.size(); ++i)
-		sf->setValue(i, ScalarType(values[i]));
-	sf->computeMinAndMax();
-	const int idx = pc->addScalarField(sf);
-	if (idx < 0)
-		sf->release();
-	return idx;
-#endif
+	return cccompat::setScalarField(pc, name, values);
 }
 
 //! runs `job` in a worker thread behind a modal progress dialog; false if cancelled
