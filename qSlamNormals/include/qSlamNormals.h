@@ -30,6 +30,7 @@ private:
 
 	QAction* m_action = nullptr;
 	QAction* m_edgeAction = nullptr;
+	QAction* m_dxfAction = nullptr;
 	EdgeTool* m_edgeTool = nullptr;
 	//! working index of the edge tool (2 cm voxels + normals), reused while the cloud does not change
 	std::shared_ptr<edgecore::Index> m_edgeIndex;

@@ -154,4 +154,23 @@ struct Shape
 
 Shape closedShape(const std::vector<const Plane*>& sides, const Plane& base, const Plane* top, bool autoOrder, double minAngleDeg = 10.0);
 
+//! joining edges at corners: neighbouring ends are extended / trimmed to the intersection of
+//! their end segments, then (optionally) chained into continuous polylines
+struct JoinParams
+{
+	double maxExtend = 0.5;    //!< (m) an end may move at most this far along its own direction
+	double maxSkew = 0.05;     //!< (m) the two end lines must pass this close to each other (3D)
+	double minAngleDeg = 20.0; //!< ends closer to parallel are not a corner (e.g. a wall split by a door)
+	bool chain = true;
+};
+
+struct JoinResult
+{
+	std::vector<std::vector<Vertex>> lines;
+	std::vector<bool> closed;
+	size_t corners = 0;
+};
+
+JoinResult joinEdges(const std::vector<std::vector<Vertex>>& lines, const JoinParams& p);
+
 } // namespace edgecore

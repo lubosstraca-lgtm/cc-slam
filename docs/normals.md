@@ -73,6 +73,16 @@ jeho steny. V konzole sú dĺžky strán, uhly v rohoch, obvod, plocha a výška
 
 Na stĺpe z presovx_1: 0,708 × 0,698 × 0,708 × 0,701 m, uhly 89,6–90,5°.
 
+## Spojenie rohov a export DXF
+
+- **Spojiť rohy** (v paneli nástroja): konce susedných hrán sa predĺžia / skrátia do spoločného rohu
+  (priesečník ich koncových úsekov, do zadanej vzdialenosti, predvolene 0,5 m) a spoja sa do súvislých
+  polylínií – uzavretý obrys miestnosti, alebo lomená čiara prerušená dverami. Výsledok je nový objekt
+  *Spojené hrany*, pôvodné hrany sa skryjú (Späť ich vráti).
+- **Export DXF…** (v paneli alebo *Plugins → Export hrán do DXF…*): DXF R12 s vrstvami HRANY (červená),
+  OBRYS_DOLE (fialová), OBRYS_HORE (modrá), ZVISLE_HRANY (zelená), v globálnych súradniciach; 3D alebo 2D
+  pôdorys (Z = 0, zvislé hrany sa vynechajú). Skryté objekty sa neexportujú.
+
 ## Ako to počíta
 
 1. **Pracovné mračno** – jeden bod na voxel (predvolene 1 cm). Normály sa počítajú na ňom a na všetky body

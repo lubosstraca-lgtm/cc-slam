@@ -1,4 +1,5 @@
 #include "EdgeTool.h"
+#include "EdgeExport.h"
 
 // CloudCompare
 #include <ccGLWindowInterface.h>
@@ -270,6 +271,15 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		l->setFixedHeight(QFontMetrics(f).lineSpacing() + 2);
 	}
 
+	m_joinDist = spin(0.05, 5, 0.5, 2, 0.1, " m", "Konce hrán sa predĺžia / skrátia do spoločného rohu, ak sú od neho najviac takto ďaleko");
+	auto* btnJoin = new QPushButton("Spojiť rohy");
+	btnJoin->setToolTip("Predĺži / skráti susedné hrany do spoločných rohov a spojí ich do súvislých polylínií\n"
+	                    "(nový objekt; pôvodné hrany sa skryjú, Späť ich vráti)");
+	auto* btnDxf = new QPushButton("Export DXF…");
+	btnDxf->setToolTip("Hrany a útvary do DXF s vrstvami, 3D alebo 2D pôdorys");
+	connect(btnJoin, &QPushButton::clicked, this, &EdgeTool::joinCorners);
+	connect(btnDxf, &QPushButton::clicked, this, &EdgeTool::exportDxf);
+
 	auto* btnNew = new QPushButton("Znova");
 	btnNew->setToolTip("Zabudnúť vybrané roviny a začať od začiatku (Esc)");
 	auto* btnUndo = new QPushButton("Späť");
@@ -303,6 +313,14 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	v->addWidget(m_hoverOn);
 	v->addWidget(m_cursorLine1);
 	v->addWidget(m_cursorLine2);
+	v->addWidget(hline());
+	auto* outRow = new QHBoxLayout;
+	outRow->addWidget(btnJoin);
+	outRow->addWidget(new QLabel("do"));
+	outRow->addWidget(m_joinDist);
+	outRow->addStretch();
+	outRow->addWidget(btnDxf);
+	v->addLayout(outRow);
 	auto* buttons = new QHBoxLayout;
 	buttons->addWidget(btnNew);
 	buttons->addWidget(btnUndo);
@@ -425,7 +443,8 @@ void EdgeTool::setCloud(ccPointCloud* pc, std::shared_ptr<edgecore::Index> index
 	m_index = std::move(index);
 	m_groupID = 0;
 	m_edges.clear();
-	m_edgeIsShape.clear();
+	m_resultKind.clear();
+	m_hiddenBy.clear();
 	m_counter = 0;
 	m_shapeCounter = 0;
 	m_planes.clear();
@@ -907,8 +926,7 @@ void EdgeTool::addEdge(const edgecore::Edge& e, const edgecore::Plane& A, const 
 	else
 		for (ccPolyline* pl : created)
 			m_app->addToDB(pl, false, true, false, false);
-	m_edges.push_back(ids);
-	m_edgeIsShape.push_back(false);
+	pushResult(ids, 0);
 
 	QString msg = QString("Hrana %1: %2 m, %3 %4, uhol rovín %5°")
 	                  .arg(m_counter)
@@ -950,6 +968,13 @@ void EdgeTool::addResult(ccHObject* obj, bool groupIsNew, ccHObject* group)
 		m_app->addToDB(obj, false, true, false, false);
 }
 
+void EdgeTool::pushResult(std::vector<unsigned> ids, int kind, std::vector<unsigned> hidden)
+{
+	m_edges.push_back(std::move(ids));
+	m_resultKind.push_back(kind);
+	m_hiddenBy.push_back(std::move(hidden));
+}
+
 void EdgeTool::undoLast()
 {
 	if (m_edges.empty())
@@ -958,18 +983,103 @@ void EdgeTool::undoLast()
 	for (unsigned id : m_edges.back())
 		if (ccHObject* o = root ? root->find(id) : nullptr)
 			m_app->removeFromDB(o, true);
+	for (unsigned id : m_hiddenBy.back())
+		if (ccHObject* o = root ? root->find(id) : nullptr)
+			o->setEnabled(true);
+	const int kind = m_resultKind.back();
 	m_edges.pop_back();
-	const bool wasShape = m_edgeIsShape.back();
-	m_edgeIsShape.pop_back();
-	if (wasShape)
+	m_resultKind.pop_back();
+	m_hiddenBy.pop_back();
+	if (kind == 1)
 		--m_shapeCounter;
-	else
+	else if (kind == 0)
 		--m_counter;
+	const QString what = kind == 1 ? "Posledný útvar odstránený." : (kind == 2 ? "Spojenie rohov zrušené." : "Posledná hrana odstránená.");
 	if (shapeMode())
-		updateShapeInfo(wasShape ? "Posledný útvar odstránený." : "Posledná hrana odstránená.");
+		updateShapeInfo(what);
 	else
-		setInfo(QString("%1 Klikni na bod %2 roviny.").arg(wasShape ? "Posledný útvar odstránený." : "Posledná hrana odstránená.", m_step == 0 ? "prvej" : "druhej"));
+		setInfo(QString("%1 Klikni na bod %2 roviny.").arg(what, m_step == 0 ? "prvej" : "druhej"));
+	m_app->updateUI();
 	refresh();
+}
+
+void EdgeTool::joinCorners()
+{
+	ccHObject* root = m_app->dbRootObject();
+	ccHObject* group = (m_groupID && root) ? root->find(m_groupID) : nullptr;
+	if (!group)
+	{
+		setInfo("Zatiaľ nie sú žiadne hrany na spojenie.");
+		return;
+	}
+	// visible straight / traced edges of this session (layer HRANY)
+	ccHObject::Container polys;
+	group->filterChildren(polys, true, CC_TYPES::POLY_LINE, true);
+	std::vector<std::vector<edgecore::Vertex>> lines;
+	std::vector<unsigned> source;
+	for (ccHObject* o : polys)
+	{
+		if (!o->isEnabled() || o->getMetaData("SN_layer").toString() != "HRANY")
+			continue;
+		auto* pl = static_cast<ccPolyline*>(o);
+		std::vector<edgecore::Vertex> L;
+		for (unsigned i = 0; i < pl->size(); ++i)
+		{
+			const CCVector3d loc = m_cloud->toLocal3d(pl->toGlobal3d(*pl->getPoint(i)));
+			L.push_back({loc.x, loc.y, loc.z});
+		}
+		if (L.size() >= 2)
+		{
+			lines.push_back(std::move(L));
+			source.push_back(o->getUniqueID());
+		}
+	}
+	if (lines.size() < 2)
+	{
+		setInfo("Na spojenie treba aspoň 2 viditeľné hrany.");
+		return;
+	}
+	edgecore::JoinParams jp;
+	jp.maxExtend = m_joinDist->value();
+	const edgecore::JoinResult R = edgecore::joinEdges(lines, jp);
+	if (R.corners == 0)
+	{
+		setInfo(QString("Žiadne hrany nekončia do %1 m od spoločného rohu.").arg(jp.maxExtend, 0, 'f', 2));
+		return;
+	}
+	auto* joined = new ccHObject(QString("Spojené hrany (%1 rohov)").arg(R.corners));
+	const ccColor::Rgba orange(255, 150, 0, 255);
+	for (size_t i = 0; i < R.lines.size(); ++i)
+	{
+		const double len = lengthOf(R.lines[i], R.closed[i]);
+		if (ccPolyline* pl = makePolyline(R.lines[i], R.closed[i],
+		                                  QString("%1 %2 (%3 m)").arg(R.closed[i] ? "Uzavretý obrys" : "Lomená").arg(i + 1).arg(len, 0, 'f', 3), orange,
+		                                  "HRANY", *m_cloud))
+			joined->addChild(pl);
+	}
+	group->addChild(joined);
+	m_app->addToDB(joined, false, true, false, false);
+	// the originals are hidden (not deleted): undo shows them again, the DXF export skips them
+	for (unsigned id : source)
+		if (ccHObject* o = root->find(id))
+			o->setEnabled(false);
+	pushResult({joined->getUniqueID()}, 2, source);
+	const QString msg = QString("Spojené rohy: %1, z %2 hrán vzniklo %3 polylínií").arg(R.corners).arg(lines.size()).arg(R.lines.size());
+	m_app->dispToConsole(tag() + msg);
+	setInfo(msg + " (pôvodné hrany sú skryté).");
+	m_app->updateUI();
+	refresh();
+}
+
+void EdgeTool::exportDxf()
+{
+	std::vector<ccHObject*> roots;
+	ccHObject* root = m_app->dbRootObject();
+	if (ccHObject* g = (m_groupID && root) ? root->find(m_groupID) : nullptr)
+		roots.push_back(g);
+	else
+		roots = edgeexport::resultGroups(m_app);
+	edgeexport::exportDxfDialog(m_app->getMainWindow(), m_app, roots);
 }
 
 // =====================================================================================
@@ -1271,8 +1381,7 @@ bool EdgeTool::makeShape(const std::vector<int>& sideIdx, QString& summary, QStr
 	}
 	group->addChild(shape);
 	addResult(shape, newGroup, group);
-	m_edges.push_back({shape->getUniqueID()});
-	m_edgeIsShape.push_back(true);
+	pushResult({shape->getUniqueID()}, 1);
 
 	QString angles;
 	for (double a : S.cornerAnglesDeg)
@@ -1464,6 +1573,7 @@ void EdgeTool::loadSettings()
 	m_dist->setValue(st.value("distCm", m_dist->value()).toDouble());
 	m_range->setValue(st.value("range", m_range->value()).toDouble());
 	m_gap->setValue(st.value("gap", m_gap->value()).toDouble());
+	m_joinDist->setValue(st.value("joinDist", m_joinDist->value()).toDouble());
 	m_split->setChecked(st.value("split", m_split->isChecked()).toBool());
 	m_keepFirst->setChecked(st.value("keepFirst", m_keepFirst->isChecked()).toBool());
 	m_showPlanes->setChecked(st.value("showPlanes", m_showPlanes->isChecked()).toBool());
@@ -1487,6 +1597,7 @@ void EdgeTool::saveSettings() const
 	st.setValue("distCm", m_dist->value());
 	st.setValue("range", m_range->value());
 	st.setValue("gap", m_gap->value());
+	st.setValue("joinDist", m_joinDist->value());
 	st.setValue("split", m_split->isChecked());
 	st.setValue("keepFirst", m_keepFirst->isChecked());
 	st.setValue("showPlanes", m_showPlanes->isChecked());

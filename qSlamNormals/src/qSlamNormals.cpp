@@ -1,5 +1,6 @@
 #include "qSlamNormals.h"
 #include "EdgeCore.h"
+#include "EdgeExport.h"
 #include "EdgeTool.h"
 #include "SlamNormalsCore.h"
 #include "SlamNormalsDialog.h"
@@ -69,8 +70,21 @@ QList<QAction*> qSlamNormals::getActions()
 		                         "Mračno musí mať normály (napr. zo SLAM normál).");
 		m_edgeAction->setIcon(getIcon());
 		connect(m_edgeAction, &QAction::triggered, this, &qSlamNormals::doEdgeTool);
+
+		m_dxfAction = new QAction("Export hrán do DXF…", this);
+		m_dxfAction->setToolTip("Hrany a útvary (vybrané objekty, inak všetky skupiny „Hrany – …“) do DXF s vrstvami");
+		m_dxfAction->setIcon(getIcon());
+		connect(m_dxfAction, &QAction::triggered, this, [this]() {
+			std::vector<ccHObject*> roots;
+			for (ccHObject* e : m_app->getSelectedEntities())
+				if (e && !e->isA(CC_TYPES::POINT_CLOUD))
+					roots.push_back(e);
+			if (roots.empty())
+				roots = edgeexport::resultGroups(m_app);
+			edgeexport::exportDxfDialog(m_app->getMainWindow(), m_app, roots);
+		});
 	}
-	return {m_action, m_edgeAction};
+	return {m_action, m_edgeAction, m_dxfAction};
 }
 
 namespace

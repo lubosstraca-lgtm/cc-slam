@@ -25,11 +25,15 @@ if( PLUGIN_STANDARD_QSLAMNORMALS )
 			${CMAKE_CURRENT_SOURCE_DIR}/src/SlamNormalsDialog.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/include/EdgeTool.h
 			${CMAKE_CURRENT_SOURCE_DIR}/src/EdgeTool.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/include/EdgeExport.h
+			${CMAKE_CURRENT_SOURCE_DIR}/src/EdgeExport.cpp
 			${SLAMNRM_CORE_DIR}/SlamNormalsCore.h
 			${SLAMNRM_CORE_DIR}/SlamNormalsCore.cpp
 			${SLAMNRM_CORE_DIR}/SymEigen3.h
 			${SLAMNRM_CORE_DIR}/EdgeCore.h
 			${SLAMNRM_CORE_DIR}/EdgeCore.cpp
+			${SLAMNRM_CORE_DIR}/EdgeDxf.h
+			${SLAMNRM_CORE_DIR}/EdgeDxf.cpp
 	)
 	target_include_directories( ${PROJECT_NAME}
 		PRIVATE

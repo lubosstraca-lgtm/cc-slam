@@ -95,6 +95,9 @@ private:
 	ccHObject* resultGroup(bool& isNew);
 	void addResult(ccHObject* obj, bool groupIsNew, ccHObject* group);
 	void undoLast();
+	void joinCorners();
+	void exportDxf();
+	void pushResult(std::vector<unsigned> ids, int kind, std::vector<unsigned> hidden = {});
 
 	// cursor
 	void onMouseMoved(int x, int y, Qt::MouseButtons buttons);
@@ -129,7 +132,8 @@ private:
 
 	unsigned m_groupID = 0;                     //!< results group in the DB (looked up by id: the user may delete it)
 	std::vector<std::vector<unsigned>> m_edges; //!< ids of every created result (for undo)
-	std::vector<bool> m_edgeIsShape;            //!< parallel to m_edges
+	std::vector<int> m_resultKind;              //!< parallel to m_edges: 0 edge, 1 shape, 2 joined corners
+	std::vector<std::vector<unsigned>> m_hiddenBy; //!< parallel to m_edges: objects hidden by that result
 	int m_counter = 0;
 	int m_shapeCounter = 0;
 
@@ -159,6 +163,7 @@ private:
 	QRadioButton* m_objManual = nullptr;
 	QPushButton* m_btnNextObj = nullptr;
 	QListWidget* m_list = nullptr;
+	QDoubleSpinBox* m_joinDist = nullptr;
 
 	// cursor (2D overlay at the snapped point): cross, arrow shaft + head, ring + inner mark
 	enum CursorPart

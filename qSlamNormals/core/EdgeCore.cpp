@@ -983,4 +983,122 @@ Shape closedShape(const std::vector<const Plane*>& sides, const Plane& base, con
 	return s;
 }
 
+// ===================================================================================== joining
+JoinResult joinEdges(const std::vector<std::vector<Vertex>>& linesIn, const JoinParams& p)
+{
+	JoinResult out;
+	std::vector<std::vector<Vertex>> L;
+	for (const auto& l : linesIn)
+		if (l.size() >= 2)
+			L.push_back(l);
+	const size_t nE = 2 * L.size();
+	struct EndInfo
+	{
+		Vertex P;
+		double d[3];
+		double segLen;
+	};
+	std::vector<EndInfo> E(nE);
+	for (size_t i = 0; i < L.size(); ++i)
+		for (int e = 0; e < 2; ++e)
+		{
+			const Vertex& P = e == 0 ? L[i].front() : L[i].back();
+			const Vertex& Q = e == 0 ? L[i][1] : L[i][L[i].size() - 2];
+			double d[3] = {P[0] - Q[0], P[1] - Q[1], P[2] - Q[2]};
+			const double len = std::sqrt(dot3(d, d));
+			EndInfo& ei = E[2 * i + size_t(e)];
+			ei.P = P;
+			ei.segLen = len;
+			for (int k = 0; k < 3; ++k)
+				ei.d[k] = len > 0 ? d[k] / len : 0.0;
+		}
+	struct Cand
+	{
+		double cost;
+		size_t a, b;
+		Vertex C;
+	};
+	std::vector<Cand> cands;
+	const double cosMin = std::cos(p.minAngleDeg * kPi / 180.0);
+	for (size_t a = 0; a < nE; ++a)
+		for (size_t b = a + 1; b < nE; ++b)
+		{
+			if (a / 2 == b / 2)
+				continue; // two ends of the same line
+			const EndInfo &A = E[a], &B = E[b];
+			const double dd = dot3(A.d, B.d);
+			if (std::fabs(dd) > cosMin || A.segLen <= 0 || B.segLen <= 0)
+				continue;
+			const double w[3] = {A.P[0] - B.P[0], A.P[1] - B.P[1], A.P[2] - B.P[2]};
+			if (std::sqrt(dot3(w, w)) > 2.0 * p.maxExtend + p.maxSkew)
+				continue;
+			// closest points of the lines A.P + t A.d and B.P + s B.d
+			const double den = 1.0 - dd * dd;
+			const double t = (dd * dot3(w, B.d) - dot3(w, A.d)) / den;
+			const double s = (dot3(w, B.d) - dd * dot3(w, A.d)) / den;
+			if (t > p.maxExtend || s > p.maxExtend || t < -0.9 * A.segLen || s < -0.9 * B.segLen)
+				continue;
+			Vertex pa, pb;
+			for (int k = 0; k < 3; ++k)
+				pa[k] = A.P[k] + t * A.d[k], pb[k] = B.P[k] + s * B.d[k];
+			const double g[3] = {pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]};
+			if (std::sqrt(dot3(g, g)) > p.maxSkew)
+				continue;
+			cands.push_back({std::fabs(t) + std::fabs(s), a, b, Vertex{(pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2, (pa[2] + pb[2]) / 2}});
+		}
+	std::sort(cands.begin(), cands.end(), [](const Cand& x, const Cand& y) { return x.cost < y.cost; });
+	std::vector<long> partner(nE, -1);
+	for (const Cand& c : cands)
+	{
+		if (partner[c.a] >= 0 || partner[c.b] >= 0)
+			continue;
+		partner[c.a] = long(c.b);
+		partner[c.b] = long(c.a);
+		for (size_t end : {c.a, c.b})
+		{
+			auto& line = L[end / 2];
+			(end % 2 == 0 ? line.front() : line.back()) = c.C;
+		}
+		++out.corners;
+	}
+	if (!p.chain)
+	{
+		out.lines = std::move(L);
+		out.closed.assign(out.lines.size(), false);
+		return out;
+	}
+	// chains: follow partner links from a free end (open chains), then the remaining loops
+	std::vector<bool> used(L.size(), false);
+	auto walk = [&](size_t startEnd, bool loop) {
+		std::vector<Vertex> chain;
+		size_t end = startEnd;
+		for (;;)
+		{
+			const size_t li = end / 2;
+			if (used[li])
+				break;
+			used[li] = true;
+			std::vector<Vertex> seg = L[li];
+			if (end % 2 == 1) // entering through its end: walk it backwards
+				std::reverse(seg.begin(), seg.end());
+			chain.insert(chain.end(), chain.empty() ? seg.begin() : seg.begin() + 1, seg.end());
+			const size_t exitEnd = (end % 2 == 0) ? end + 1 : end - 1;
+			if (partner[exitEnd] < 0)
+				break;
+			end = size_t(partner[exitEnd]);
+		}
+		if (loop && chain.size() > 2)
+			chain.pop_back(); // the first vertex repeated at the end
+		out.lines.push_back(std::move(chain));
+		out.closed.push_back(loop);
+	};
+	for (size_t e = 0; e < nE; ++e)
+		if (!used[e / 2] && partner[e] < 0)
+			walk(e, false);
+	for (size_t i = 0; i < L.size(); ++i)
+		if (!used[i])
+			walk(2 * i, true);
+	return out;
+}
+
 } // namespace edgecore
