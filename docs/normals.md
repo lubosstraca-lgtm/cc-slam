@@ -1,0 +1,58 @@
+# SLAM normály – plugin pre CloudCompare
+
+Normály pre SLAM mračná: ostré na hranách a v rohoch, orientované k polohe skenera v čase merania
+(trajektória + GPS čas), so zjednotením znamienka medzi susedmi na tej istej rovine.
+
+Plugin je pre **CloudCompare 2.14.beta (build z 21. 11. 2026, Qt 6), Windows 64-bit**.
+
+## Inštalácia
+
+1. Stiahni `QSLAMNORMALS_PLUGIN.dll` z [Releases → plugin-beta](../../releases/tag/plugin-beta).
+2. Skopíruj ho do priečinka `plugins` v adresári CloudCompare.
+3. Spusti CloudCompare – v menu *Plugins* pribudne **SLAM normály (trajektória)**.
+
+Nič iné sa neinštaluje.
+
+## Použitie
+
+1. Otvor mračno (LAS/LAZ so scalar fieldom GPS času, v CC sa volá `Gps Time`) aj trajektóriu (napr. `*_traj.las`).
+2. Vyber mračno (alebo viac dlaždíc – spracujú sa po jednej) a spusti nástroj.
+3. V dialógu skontroluj trajektóriu a polia GPS času (vyberú sa automaticky).
+
+Pred výpočtom sa overí časová báza: časy bodov musia ležať v rozsahu trajektórie a vzdialenosti bod–skener
+musia byť reálne. Ak nie (iné jednotky času, iný globálny posun trajektórie), plugin to povie a nič nezmení.
+
+Výstup:
+- normály v mračne (existujúce sa prepíšu),
+- `SN Curvature` – krivosť okolia (λ0/Σλ); vysoké hodnoty = hrany a rohy,
+- `SN View Cos` (voliteľne) – |cos| uhla medzi normálou a lúčom skenera.
+
+## Ako to počíta
+
+1. **Pracovné mračno** – jeden bod na voxel (predvolene 1 cm). Normály sa počítajú na ňom a na všetky body
+   sa prenesú z toho pracovného bodu, ktorého rovina na bod najlepšie sedí (nie z najbližšieho) – hrana tak
+   zostane ostrá aj pri natívnej hustote.
+2. **PCA** na k najbližších bodoch (predvolene 50) → normála, krivosť, šum.
+3. **Posunuté okolie** pre hranové body (krivosť > 0,005, rozšírené o 10 susedov): bod prevezme normálu
+   suseda (zo 100 kandidátov), ktorého okolie je najplochšie a ktorého rovina prechádza bodom.
+4. **Orientácia** k polohe skenera interpolovanej z trajektórie v GPS čase bodu.
+5. **Konsenzus znamienka** – každý bod porovná znamienko so susedmi na tej istej rovine (vážené istotou
+   pohľadu); opraví ojedinelé zle orientované body (zmiešané odrazy na hranách, šikmé pohľady).
+
+## Overenie
+
+Na výreze presovx_1 (7 × 8 m, 12 M bodov, 17 rovín s referenčnými normálami z lokálnych vyrovnaní):
+
+| Variant | medián | 99. perc. | do 1 cm od hrany (medián / >10°) | zlé znamienko |
+|---|---|---|---|---|
+| pcpipe (PCA + bilateral + majority) | 0,16° | 33,8° | 40,6° / 99 % | 0,03 % |
+| pcpipe „full“ (robust IRLS) | 0,68° | 23,7° | 31,8° / 98 % | 0,16 % |
+| **tento plugin** | 0,49° | **3,8°** | **2,5° / 10 %** | **0,09 %** |
+
+Referenčná implementácia v Pythone a skripty na meranie sú v `test/reference`, testovací driver jadra
+v `test/run_core.cpp` (jadro je čisté C++ bez CloudCompare, výsledky sa zhodujú s referenciou).
+
+## Build
+
+GitHub Actions (`.github/workflows/build-windows.yml`) zostaví DLL oproti CloudCompare `99d4ad28`
+(2.14.beta, Qt 6.8.3, MSVC 2022) a zverejní ho ako release `plugin-beta`.

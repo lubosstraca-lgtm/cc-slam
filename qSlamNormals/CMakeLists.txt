@@ -1,0 +1,34 @@
+# SLAM normals - edge-preserving normals oriented by the scanner trajectory (GPS time)
+option( PLUGIN_STANDARD_QSLAMNORMALS "Install qSlamNormals plugin" ON )
+
+if( PLUGIN_STANDARD_QSLAMNORMALS )
+	project( QSLAMNORMALS_PLUGIN )
+
+	# CloudCompare 2.14.beta builds with QStringBuilder; plain QString concatenation is used here
+	remove_definitions( -DQT_USE_QSTRINGBUILDER )
+
+	AddPlugin( NAME ${PROJECT_NAME} )
+
+	set( SLAMNRM_CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/core" )
+
+	target_sources( ${PROJECT_NAME}
+		PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR}/include/qSlamNormals.h
+			${CMAKE_CURRENT_SOURCE_DIR}/src/qSlamNormals.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/include/SlamNormalsDialog.h
+			${CMAKE_CURRENT_SOURCE_DIR}/src/SlamNormalsDialog.cpp
+			${SLAMNRM_CORE_DIR}/SlamNormalsCore.h
+			${SLAMNRM_CORE_DIR}/SlamNormalsCore.cpp
+	)
+	target_include_directories( ${PROJECT_NAME}
+		PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR}/include
+			${SLAMNRM_CORE_DIR}
+	)
+	set_target_properties( ${PROJECT_NAME} PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON )
+	if( MSVC )
+		target_compile_options( ${PROJECT_NAME} PRIVATE /bigobj /O2 /utf-8 )
+		# CloudCompare ships an older msvcp140.dll: avoid the constexpr std::mutex crash (VS 2022 17.10+)
+		target_compile_definitions( ${PROJECT_NAME} PRIVATE _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR )
+	endif()
+endif()
