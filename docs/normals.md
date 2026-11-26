@@ -134,7 +134,7 @@ Klikni 2 body na línii, napríklad na pätu alebo hranu obrubníka, pätu steny
 
 - **Klik za koniec:** bod sa prichytí na líniu a zistí sa smer línie v ňom. Úsek medzi koncom a klikom sa dosleduje odzadu. Ak sa smer ostro zmenil, vloží sa roh (priesečník oboch úsekov). Potom sa línia sleduje ďalej.
 - **Klik na čiaru:** „odtiaľto znova“. Zvyšok línie sa oreže (časť ďalej od dvoch pôvodných bodov) a ďalší klik určí, kam pokračovať.
-- **Enter** uloží polylíniu (vrstva LINIE, zjednodušená s tolerenciou 1 cm), **Backspace** vráti posledný krok, **Esc** líniu zahodí.
+- **Enter** uloží polylíniu (vrstva LINIE, zjednodušená s toleranciou 1 cm), **Backspace** vráti posledný krok, **Esc** líniu zahodí.
 
 ## Potrubie / valec
 
