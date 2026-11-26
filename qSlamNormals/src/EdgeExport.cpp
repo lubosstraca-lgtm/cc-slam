@@ -4,12 +4,14 @@
 // CloudCompare
 #include <ccHObjectCaster.h>
 #include <ccMainAppInterface.h>
+#include <ccPointCloud.h>
 #include <ccPolyline.h>
 
 // Qt
 #include <QCheckBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -46,6 +48,9 @@ const LayerDef kLayers[] = {{"HRANY", "Hrany (priesečníky rovín)", 1},
                             {"OTVORY", "Otvory (dvere, okná)", 4},
                             {"LINIE", "Sledované línie (obrubníky…)", 30},
                             {"POTRUBIA", "Osi potrubí / valcov", 140},
+                            {"PODORYS", "Pôdorys podlažia", 2},
+                            {"REZY", "Rezy (digitalizované v profile)", 210},
+                            {"KOTY", "Výškové kóty (body s textom)", 7},
                             {"INE", "Ostatné polylínie", 7}};
 
 QString layerOf(const ccHObject* o)
@@ -54,11 +59,31 @@ QString layerOf(const ccHObject* o)
 	return l.isEmpty() ? QString("INE") : l;
 }
 
-void collect(ccHObject* obj, std::vector<edgedxf::Polyline>& out, const std::set<QString>& layers, std::set<unsigned>& seen)
+void collect(ccHObject* obj, std::vector<edgedxf::Polyline>& out, const std::set<QString>& layers, std::set<unsigned>& seen,
+             std::vector<edgedxf::Point>* points = nullptr)
 {
 	if (!obj || !obj->isEnabled() || seen.count(obj->getUniqueID()))
 		return;
 	seen.insert(obj->getUniqueID());
+	// spot heights: clouds tagged with a layer, every point with its height as the label
+	if (points && obj->isA(CC_TYPES::POINT_CLOUD) && !obj->getMetaData("SN_layer").toString().isEmpty())
+	{
+		auto* pc = ccHObjectCaster::ToPointCloud(obj);
+		const QString layer = layerOf(obj);
+		if (pc && layers.count(layer))
+		{
+			const int dec = obj->getMetaData("SN_decimals").isValid() ? obj->getMetaData("SN_decimals").toInt() : 2;
+			for (unsigned i = 0; i < pc->size(); ++i)
+			{
+				const CCVector3d G = pc->toGlobal3d(*pc->getPoint(i));
+				edgedxf::Point P;
+				P.layer = layer.toStdString();
+				P.p = {G.x, G.y, G.z};
+				P.text = QString::number(G.z, 'f', dec).toStdString();
+				points->push_back(std::move(P));
+			}
+		}
+	}
 	if (obj->isA(CC_TYPES::POLY_LINE))
 	{
 		auto* pl = ccHObjectCaster::ToPolyline(obj);
@@ -77,7 +102,7 @@ void collect(ccHObject* obj, std::vector<edgedxf::Polyline>& out, const std::set
 		}
 	}
 	for (unsigned i = 0; i < obj->getChildrenNumber(); ++i)
-		collect(obj->getChild(i), out, layers, seen);
+		collect(obj->getChild(i), out, layers, seen, points);
 }
 
 } // namespace
@@ -103,18 +128,21 @@ bool exportDxfDialog(QWidget* parent, ccMainAppInterface* app, const std::vector
 	for (const auto& L : kLayers)
 		allLayers.insert(L.name);
 	std::vector<edgedxf::Polyline> probe;
+	std::vector<edgedxf::Point> probePts;
 	{
 		std::set<unsigned> seen;
 		for (ccHObject* r : roots)
-			collect(r, probe, allLayers, seen);
+			collect(r, probe, allLayers, seen, &probePts);
 	}
-	if (probe.empty())
+	if (probe.empty() && probePts.empty())
 	{
-		QMessageBox::information(parent, "Export DXF", "Nie je čo exportovať – vo výbere nie sú žiadne viditeľné hrany ani obrysy.");
+		QMessageBox::information(parent, "Export DXF", "Nie je čo exportovať – vo výbere nie sú žiadne viditeľné hrany, obrysy ani kóty.");
 		return false;
 	}
 	std::map<QString, int> count;
 	for (const auto& P : probe)
+		++count[QString::fromStdString(P.layer)];
+	for (const auto& P : probePts)
 		++count[QString::fromStdString(P.layer)];
 
 	QSettings st;
@@ -143,6 +171,23 @@ bool exportDxfDialog(QWidget* parent, ccMainAppInterface* app, const std::vector
 	(st.value("flat", false).toBool() ? r2d : r3d)->setChecked(true);
 	vg->addWidget(r3d);
 	vg->addWidget(r2d);
+	auto* snapRow = new QHBoxLayout;
+	auto* snapOn = new QCheckBox("Čistá topológia: spojiť konce čiar bližšie ako");
+	snapOn->setToolTip("Konce polylínií, ktoré sú blízko seba, sa zlúčia do jedného bodu a konce ležiace blízko inej čiary\n"
+	                   "sa na ňu presunú (T-spoj) – výkres je potom bez medzier a presahov.");
+	snapOn->setChecked(st.value("snap", true).toBool());
+	auto* snapTol = new QDoubleSpinBox;
+	snapTol->setRange(0.001, 1.0);
+	snapTol->setDecimals(3);
+	snapTol->setSingleStep(0.005);
+	snapTol->setSuffix(" m");
+	snapTol->setValue(st.value("snapTol", 0.03).toDouble());
+	snapRow->addWidget(snapOn);
+	snapRow->addWidget(snapTol);
+	snapRow->addStretch();
+	vg->addLayout(snapRow);
+	QObject::connect(snapOn, &QCheckBox::toggled, snapTol, &QWidget::setEnabled);
+	snapTol->setEnabled(snapOn->isChecked());
 	v->addWidget(gGeom);
 
 	auto* gLay = new QGroupBox("Vrstvy");
@@ -177,6 +222,8 @@ bool exportDxfDialog(QWidget* parent, ccMainAppInterface* app, const std::vector
 		file += ".dxf";
 	st.setValue("path", file);
 	st.setValue("flat", r2d->isChecked());
+	st.setValue("snap", snapOn->isChecked());
+	st.setValue("snapTol", snapTol->value());
 	std::set<QString> chosen;
 	for (auto& kv : layerBox)
 	{
@@ -187,10 +234,11 @@ bool exportDxfDialog(QWidget* parent, ccMainAppInterface* app, const std::vector
 	st.endGroup();
 
 	std::vector<edgedxf::Polyline> lines;
+	std::vector<edgedxf::Point> points;
 	{
 		std::set<unsigned> seen;
 		for (ccHObject* r : roots)
-			collect(r, lines, chosen, seen);
+			collect(r, lines, chosen, seen, &points);
 	}
 	std::vector<edgedxf::Layer> layers;
 	for (const auto& L : kLayers)
@@ -198,7 +246,8 @@ bool exportDxfDialog(QWidget* parent, ccMainAppInterface* app, const std::vector
 			layers.push_back({L.name, L.color});
 	edgedxf::Options opt;
 	opt.flat = r2d->isChecked();
-	const std::string text = edgedxf::build(lines, layers, opt);
+	opt.snap = snapOn->isChecked() ? snapTol->value() : 0.0;
+	const std::string text = edgedxf::build(lines, layers, opt, points);
 	QFile f(file);
 	if (!f.open(QIODevice::WriteOnly) || f.write(text.data(), qint64(text.size())) != qint64(text.size()))
 	{
@@ -207,7 +256,12 @@ bool exportDxfDialog(QWidget* parent, ccMainAppInterface* app, const std::vector
 	}
 	f.close();
 	if (app)
-		app->dispToConsole(QString("[Hrany] DXF: %1 – %2 polylínií (%3)").arg(file).arg(lines.size()).arg(opt.flat ? "2D pôdorys" : "3D"));
+		app->dispToConsole(QString("[Hrany] DXF: %1 – %2 polylínií, %3 kót (%4%5)")
+		                       .arg(file)
+		                       .arg(lines.size())
+		                       .arg(points.size())
+		                       .arg(opt.flat ? "2D pôdorys" : "3D")
+		                       .arg(opt.snap > 0 ? QString(", konce spojené do %1 m").arg(opt.snap, 0, 'f', 3) : QString()));
 	return true;
 }
 

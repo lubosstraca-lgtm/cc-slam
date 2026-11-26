@@ -1,168 +1,243 @@
 # SLAM normály – plugin pre CloudCompare
 
 Normály pre SLAM mračná: ostré na hranách a v rohoch, orientované k polohe skenera v čase merania
-(trajektória + GPS čas), so zjednotením znamienka medzi susedmi na tej istej rovine.
+(trajektória + GPS čas), so zjednotením znamienka medzi susedmi na tej istej rovine. K tomu nástroje na
+vektorizáciu (hrany, útvary, miestnosti, otvory, pôdorys, línie, rezy, kóty, potrubia) s exportom do DXF.
 
-Plugin je pre Windows 64-bit, v dvoch verziách:
+Pluginy sú pre Windows 64-bit:
 - **CloudCompare 2.14.beta** (build z 21. 11. 2026, Qt 6) → release [plugin-beta](../../releases/tag/plugin-beta)
 - **CloudCompare 2.14.alpha** (build z 11. 5. 2025, Qt 5) → release [plugin-latest](../../releases/tag/plugin-latest)
+  (staršia verzia nástrojov; nové nástroje sa dorobia neskôr)
 
 ## Inštalácia
 
-1. Stiahni `QSLAMNORMALS_PLUGIN.dll` z release pre svoju verziu CloudCompare.
-2. Skopíruj ho do priečinka `plugins` v adresári CloudCompare, alebo bez admin práv do
+1. Stiahni `QSLAMNORMALS_PLUGIN.dll` (a voliteľne `QXRAY_PLUGIN.dll`) z release pre svoju verziu CloudCompare.
+2. Skopíruj ich do priečinka `plugins` v adresári CloudCompare, alebo bez admin práv do
    `%APPDATA%\CCCorp\CloudCompare\plugins` (CC odtiaľ načítava pluginy tiež; drž len jednu kópiu).
-3. Spusti CloudCompare – v menu *Plugins* pribudne **SLAM normály (trajektória)**.
+3. Spusti CloudCompare.
 
 Nič iné sa neinštaluje.
 
-## Použitie
+V menu *Plugins → SLAM normály* sú:
 
-1. Otvor mračno (LAS/LAZ so scalar fieldom GPS času, v CC sa volá `Gps Time`) aj trajektóriu (napr. `*_traj.las`).
+| Položka | Čo robí |
+|---|---|
+| **SLAM normály** | výpočet normál (s trajektóriou alebo bez nej) |
+| **Klasifikácia terénu** | polia *SN Ground* a *SN HAG*, aj s viacerými úrovňami terénu |
+| **Roviny a útvary** | hrana z 2 rovín, útvar, miestnosť jedným klikom, otvory, pôdorys podlažia |
+| **Sledovanie línie, rezy, kóty** | automatické / ručné línie, rez s profilom, výškové kóty |
+| **Potrubia a valce** | os valca s priemerom |
+| **Odchýlky od roviny** | farebná mapa odchýlok + protokol |
+| **Export do DXF…** | všetky výsledky do DXF s vrstvami |
+
+## SLAM normály
+
+1. Otvor mračno (LAS/LAZ) a ak ju máš, aj trajektóriu (napr. `*_traj.las`).
 2. Vyber mračno (alebo viac dlaždíc – spracujú sa po jednej) a spusti nástroj.
-3. V dialógu skontroluj trajektóriu a polia GPS času (vyberú sa automaticky).
+3. V dialógu vyber trajektóriu a polia GPS času (vyberú sa automaticky), alebo **„— bez trajektórie —“**.
 
-Pred výpočtom sa overí časová báza: časy bodov musia ležať v rozsahu trajektórie a vzdialenosti bod–skener
-musia byť reálne. Ak nie (iné jednotky času, iný globálny posun trajektórie), plugin to povie a nič nezmení.
+S trajektóriou sa pred výpočtom overí časová báza (časy bodov v rozsahu trajektórie, reálne vzdialenosti
+bod–skener). Bez trajektórie sa normály orientujú takto:
+- **mračno má GPS čas**: z bodov sa poskladá náhradná trajektória (ťažisko bodov každých 0,5 s). Na teste
+  dalo rovnaké znamienko ako skutočná trajektória pri 97,4 % bodov;
+- **bez času**: podľa voľného priestoru (na ktorej strane plochy je prázdno), pri nerozhodnosti podľa ťažiska
+  okolia, inak hore. Toto je menej spoľahlivé – znamienko môže byť miestami opačné.
 
 Výstup:
 - normály v mračne (existujúce sa prepíšu),
 - `SN Curvature` – krivosť okolia (λ0/Σλ); vysoké hodnoty = hrany a rohy,
-- `SN View Cos` (voliteľne) – |cos| uhla medzi normálou a lúčom skenera.
+- `SN View Cos` (voliteľne, len s trajektóriou) – |cos| uhla medzi normálou a lúčom skenera.
 
-## Hrana z dvoch rovín
+## Spoločné ovládanie nástrojov
 
-*Plugins → Hrana z dvoch rovín* (mračno musí mať normály, napr. zo SLAM normál):
-
-1. Klikni na bod prvej roviny (napr. podlaha) – rovina sa od bodu rozrastie po bodoch s rovnakou normálou
-   (modrá).
-2. Klikni na bod druhej roviny (napr. stena) – zelená. Ich priesečník sa pridá ako polyline do skupiny
-   *Hrany – názov mračna*, orezaný na úseky, kde majú body obe roviny (dvere hranu rozdelia).
-3. *Ponechať prvú rovinu*: podlahu stačí kliknúť raz a potom postupne steny.
-
-Typ hrany:
-- **Priamka – priesečník celých rovín**: každá plocha = jedna rovina, hrana = ich priesečník (úsečky).
-- **Lomená – sleduje skutočný tvar hrany**: plochy sa rozrastú aj po prehnutej časti, hrana sa zmeria v krokoch
-  (*Krok merania*, 25 cm) z lokálnych rovín pri hrane a zjednoduší sa (Douglas–Peucker): vrchol pribudne tam,
-  kde sa skutočná hrana odchýli viac ako o *Toleranciu zlomu* (2 cm; 0 = vrchol v každom kroku).
-
-Pri spustení nástroja sa mračno raz rozdelí na rovinné plochy (pri ~1,8 M bodoch ~2 s), potom je každý klik
-okamžitý a plocha pod kurzorom sa zvýrazní ešte pred kliknutím. Po zmene uhla / vzdialenosti sa plochy
-prepočítajú pri ďalšom kliknutí.
+Každý nástroj je panel v rohu 3D okna. Hore je výber nástroja a **⚙** (nastavenia: roviny, zobrazenie,
+parametre sledovania línie). Pod ním:
+- **Vybrané** – roviny / steny, ktoré si klikol (Delete = odobrať označenú),
+- **Výsledky** – všetko, čo nástroj v tejto relácii vytvoril; ktorýkoľvek výsledok sa dá označiť a
+  **Odstrániť** (zmaže sa aj z DB). *Späť* (Backspace) odstráni posledný.
 
 *3D kurzor* sa prichytáva na mračno: šípka ukazuje normálu (zelená = k tebe, červená = od teba, ⊙ / ⊗ pri
-pohľade v osi normály), pod ním sú súradnice bodu a typ plochy.
+pohľade v osi normály), pod panelom sú súradnice bodu a typ plochy. Plocha pod kurzorom sa zvýrazní ešte
+pred kliknutím.
 
-Nastavenia: uhol normál (10°), vzdialenosť od roviny (2 cm), max. dosah rastu od kliknutého bodu, premostenie
-medzier (0,3 m), *Späť* odstráni poslednú hranu, Esc začne novú. Prvé spustenie na mračne pripraví pracovné
-mračno (voxel 2 cm), ďalšie spustenia ho použijú znova.
+Pri spustení sa mračno raz rozdelí na rovinné plochy (pri ~1,8 M bodoch ~2 s), potom je každý klik
+okamžitý. Prvé spustenie na mračne pripraví pracovné mračno (voxel 2 cm).
 
-Na výreze presovx_1: 22 z 24 susedných dvojíc rovín dalo hranu so smerom do 0,06° a odchýlkou do 3 mm od
-referenčného priesečníka, s rozsahom zhodným s referenciou; jeden klik trvá 0,1–1 s.
+**Koplanárne časti:** stena rozdelená dverami, stĺpom alebo zárubňou je pre segmentáciu viac plôch.
+**Shift + klik** (alebo zaškrtnutie „Ďalší klik pridať k označenej rovine“) pridá kliknutú plochu k označenej
+rovine – prepočíta sa z bodov všetkých častí, v zozname má „(N častí)“. V ⚙ sa dá zapnúť aj automatické
+pripájanie všetkých koplanárnych častí (uhol do 2°, posun do 2 cm, do 2 m od roviny).
 
-## Útvar z viacerých rovín
+## Roviny a útvary
 
-Nástroj *Útvar z viacerých rovín* (výber nástroja hore v paneli): klikni podlahu (prípadne aj strop) a bočné roviny okolo
-objektu (napr. 4 steny stĺpa), potom **Enter**. Naraz sa dá spracovať aj viac objektov: bočné roviny sa zoskupia
-automaticky podľa toho, ktoré sa dotýkajú, alebo ručne tlačidlom *Ďalší objekt*; podlaha a strop sa k objektu
-priradia podľa orientácie normály a výšky. Vybrané roviny sú v zozname (Delete = odobrať označenú). Rohy sú priesečníky susedných bočných rovín s podlahou / stropom:
-vznikne uzavretý obrys, so stropom hranol (obrys dole, obrys hore, zvislé hrany). Bočné roviny sa zoradia
-automaticky dookola (stĺpy, konvexné miestnosti); pri tvare L zapni *Poradie strán podľa klikania*.
-Backspace odoberie poslednú rovinu. S voľbou *Ponechať … podlahu a strop* stačí pri ďalšom stĺpe klikať len
-jeho steny. V konzole sú dĺžky strán, uhly v rohoch, obvod, plocha a výška.
+Režim **Interiér / Exteriér** v hlavičke vyberá nástroje: v interiéri hrana, útvar, miestnosť, otvory,
+pôdorys; v exteriéri hrana a útvar s terénom.
 
-Na stĺpe z presovx_1: 0,708 × 0,698 × 0,708 × 0,701 m, uhly 89,6–90,5°.
+### Hrana z 2 rovín
 
-## Miestnosť jedným klikom
+1. Klikni na bod prvej roviny (napr. podlaha), potom na druhú (napr. stena). Ich priesečník sa pridá ako
+   polyline (vrstva HRANY), orezaný na úseky, kde majú body obe roviny (dvere hranu rozdelia).
+2. *Ponechať prvú rovinu* (⚙): podlahu stačí kliknúť raz a potom postupne steny.
 
-Nástroj *Miestnosť jedným klikom*: klik na podlahu vnútri miestnosti. Plugin vezme zvislé plochy otočené ku
-kliknutiu, siahajúce od podlahy až pod strop (skrine a priečky, ktoré nesiahajú po strop, sa vynechajú),
-dlhšie ako *Min. dĺžka steny* (stĺpy sa vynechajú), zlúči časti tej istej steny (prechod, dvere s nadpražím)
-a z kliknutého bodu do všetkých smerov hľadá najbližšiu stenu. Z nájdených stien poskladá obrys na úrovni
-podlahy, so stropom hranol (výška miestnosti).
+Typ hrany:
+- **Priamka** – každá plocha = jedna rovina, hrana = ich priesečník (úsečky).
+- **Lomená** – plochy sa rozrastú aj po prehnutej časti, hrana sa zmeria v krokoch (*Krok merania*, 25 cm)
+  a zjednoduší sa: vrchol pribudne tam, kde sa skutočná hrana odchýli viac ako o *Toleranciu zlomu* (2 cm).
 
-## Otvory v stene
+### Útvar z viacerých rovín
 
-Nástroj *Otvory v stene*: klik na stenu → dvere a okná ako obdĺžniky v rovine steny (vrstva OTVORY), s
-rozmermi a výškou parapetu. Otvor je diera v bodoch steny, cez ktorú skener videl za stenu; tiene nábytku pred
-stenou sa vynechajú. Ak za otvorom nič nevidno, otvor sa označí otáznikom.
+Klikni podlahu (prípadne aj strop) a bočné roviny objektu, potom **Enter**. Bočné roviny sa zoskupia do
+objektov automaticky (ktoré sa dotýkajú) alebo ručne (*Ďalší objekt*). Strany sa zoradia podľa toho, ktoré
+susedia – funguje aj **tvar L, U, T** a uskočené steny (dve rovnobežné susedné steny dostanú medzi sebou
+krátky spoj). Ak automatické poradie zlyhá, zapni *Poradie strán podľa klikania*. Vznikne uzavretý obrys,
+so stropom hranol (OBRYS_DOLE, OBRYS_HORE, ZVISLE_HRANY). V konzole sú dĺžky strán, uhly, obvod, plocha a výška.
+
+### Miestnosť jedným klikom
+
+Klik na **podlahu** vnútri miestnosti. Plugin vezme zvislé plochy otočené ku kliknutiu, siahajúce od podlahy
+pod strop, dlhšie ako *Min. dĺžka steny*, zlúči časti tej istej steny a z kliknutého bodu do všetkých smerov
+hľadá najbližšiu stenu. Z nich poskladá obrys (so stropom hranol).
+
+Steny miestnosti sú v zozname **Vybrané** a dajú sa upraviť – obrys sa hneď prepočíta a nahradí predošlý:
+- **klik na stenu** v 3D = pridať stenu (kus už zaradenej steny sa k nej pripojí),
+- **Delete** = odobrať označenú stenu,
+- **Enter** = hotovo, **klik na podlahu** = ďalšia miestnosť.
+
+Ak sa obrys nepodarí (málo stien, chýbajúca stena), panel ukáže, koľko stien sa našlo a koľko smerov
+z miesta kliknutia nemá stenu – chýbajúce steny sa dajú doklikať.
+
+### Otvory v stene
+
+Klik na stenu → dvere a okná ako obdĺžniky v rovine steny (vrstva OTVORY), s rozmermi a výškou parapetu.
+Otvor je diera v bodoch steny, cez ktorú skener videl za stenu; tiene nábytku pred stenou sa vynechajú.
+Koplanárne časti steny (napr. kusy vedľa dverí) sa pridajú automaticky – bez nich by otvor ležal mimo
+kliknutej plochy. Panel ukáže, koľko dier sa v stene našlo a prečo boli zamietnuté (malé, pri okraji, tvar,
+tieň). Ak chýba kus steny, pridaj ho Shift + klikom.
+
+### Pôdorys podlažia jedným klikom
+
+Klik na podlahu → všetky steny podlažia preťaté vodorovným rezom (predvolene 1 m nad podlahou) ako úseky,
+prerušené pri dverách a prechodoch (medzera nad 0,3 m), spojené v rohoch do polylínií (vrstva PODORYS).
+
+## Sledovanie línie, rezy, kóty
+
+### Sledovanie línie
+
+Prepínač **Automaticky / Ručne**:
+- **Ručne:** každý klik = vrchol polylínie, Backspace odoberie posledný, Enter uloží.
+- **Automaticky:** línia sa sleduje sama. Výber línie:
+  - **v mračne** – 2 kliky priamo na línii (napr. na päte obrubníka),
+  - **v reze** – 2 hrubé kliky pozdĺž línie, otvorí sa okno s priečnym rezom. V ňom sa presne kliknú
+    sledované body (prichytávajú sa na roh profilu do 3 cm). **Viac bodov = viac línií naraz** (napr. päta
+    aj vrch obrubníka).
+
+**Sledovať podľa:** tvaru (obrubník, päta steny, schod), **intenzity** alebo **farby** (vodorovné značenie,
+hrana asfaltu a dlažby, okraj trávnika), alebo kombinácie. Body sa berú z plného mračna (dlaždice 1 cm
+podľa potreby), nie z pracovného 2 cm mračna.
+
+Ako sa sleduje: každých 10 cm sa mračno prereže kolmo na líniu a hľadá sa posun, pri ktorom rez najlepšie
+sedí s naučeným profilom (normalizovaná krížová korelácia, presnosť pod 1 cm). Najviac váži okolie
+kliknutých bodov, takže iný povrch ďalej od línie nevadí. Profil sa prispôsobuje postupným zmenám (napr.
+znížený obrubník pri vjazde), oblúky sú povolené. Roh = prudká zmena smeru spolu s poklesom zhody.
+
+**Prečo línia skončila** – panel ukazuje pri každom konci dôvod (profil sa zmenil / prudká zmena smeru /
+chýbajú body / max. dĺžka) so zhodou v %. Body línie sú zafarbené podľa istoty (zelená = istá, žltá =
+slabšia, červená = premostená). Červený bod = koniec, kde sa sledovanie zastavilo. Tlačidlo
+**Pokračovať napriek tomu** potlačí líniu ďalej o nastavenú dĺžku (2 m) aj pri slabej zhode.
+
+Ďalej:
+- **Klik za koniec:** bod sa prichytí na líniu, úsek ku koncu sa dosleduje odzadu, pri ostrej zmene smeru
+  sa vloží roh, potom sa pokračuje.
+- **Klik na čiaru:** „odtiaľto znova“ – zvyšok sa oreže a ďalší klik určí, kam pokračovať.
+- **Enter** uloží (vrstva LINIE), **Backspace** vráti krok, **Esc** zahodí.
+
+### Rez (profil)
+
+2 kliky = os rezu. Otvorí sa okno profilu (body do ±5 cm od roviny rezu, hrúbka sa dá meniť):
+- **Merať:** 2 kliky → vodorovná vzdialenosť, prevýšenie, šikmá dĺžka, sklon v %.
+- **Kresliť polylíniu:** kliky = vrcholy (prichytávajú sa na body), pravý klik odoberie posledný,
+  *Nová polylínia* začne ďalšiu.
+- **Uložiť** → polylínie do 3D (vrstva REZY), voliteľne aj os rezu.
+
+### Výškové kóty
+
+- **Klik** = kóta: bod s popisom výšky v 3D. Výška = medián terénu v okruhu 0,3 m (ak je mračno
+  klasifikované), inak kliknutý bod.
+- **Mriežka kót** na celom teréne po zvolenom rozostupe (uzly na násobkoch rozostupu).
+- Export do DXF: vrstva KOTY, bod + text s výškou.
+
+## Potrubia a valce
+
+Klik na rúru, stĺp alebo zábradlie: z normál okolia sa nájde os, priečny rez sa preloží kružnicou a valec
+sa sleduje pozdĺž osi aj cez kolená. Končí sa pri konci rúry, pri zmene priemeru o viac ako 20 % alebo pri
+zakrytom úseku dlhšom ako *premostiť do*. Výsledok: os (vrstva POTRUBIA) s priemerom v názve a valce na
+kontrolu. Rúry tenšie ako ~5 cm sú na hranici možností (pracovné mračno 2 cm).
 
 ## Odchýlky od roviny
 
-Prepínač *Odchýlky od roviny*: klik na stenu, podlahu alebo strop → nové mračno bodov plochy so scalar fieldom
-*Odchylka [mm]* (modro-bielo-červená, symetrická) a protokol v konzole (*Uložiť protokol…* do TXT):
-referenčná rovina (vyrovnaná = rovinnosť, alebo vodorovná / zvislá), priemer, RMS, min / max aj s polohou,
-rozpätie, P5 / medián / P95, podiely bodov s odchýlkou do 2 / 5 / 10 / 20 mm a sklon vyrovnanej roviny
-(mm/m od vodorovnej, pri stene odklon od zvislice). Plocha sa berie celá aj s prehnutím (sleduje tvar).
+Klik na stenu, podlahu alebo strop → mračno bodov plochy so scalar fieldom *Odchylka [mm]* a protokol
+v konzole (*Uložiť protokol…*): referenčná rovina (vyrovnaná = rovinnosť, alebo vodorovná / zvislá),
+priemer, RMS, min / max s polohou, P5 / medián / P95, podiely do 2 / 5 / 10 / 20 mm a sklon (mm/m).
+Shift + klik pridá ďalší kus tej istej plochy a mapa sa prepočíta.
 
-## Klasifikácia terénu a terén v nástroji hrán
+## Klasifikácia terénu
 
-*Plugins → SLAM normály → Klasifikácia terénu* pridá mračnu dve skalárne polia: **SN Ground** (1 = terén) a **SN HAG** (výška nad terénom). Postup je rovnaký ako v TreeSeg, ale nastavený na budovy a doplnený o normály:
+*Plugins → SLAM normály → Klasifikácia terénu* pridá polia **SN Ground** (1 = terén) a **SN HAG** (výška nad
+terénom):
 
-1. Model terénu (bunka 0,25 m) vzniká z druhého najnižšieho bodu bunky. Osamelý šum pod terénom ho nestiahne dole a bunky s menej ako 3 bodmi sa ignorujú. Strmé body (steny, čelá obrubníkov, päty fasád) sa nepočítajú.
-2. V okne filtra (6 m) sa preloží kvadratická plocha, takže svah ani zvlnenie terénu nevadia. Bunka, ktorá z nej vyčnieva o viac ako *max. schod* (0,30 m), nie je terén. Tak sa odstránia autá, lavičky aj sokle.
-3. Terén sú body do 8 cm nad modelom a do 20 cm pod ním, a len tie, ktoré nie sú strmšie ako 40°.
+1. Model terénu (bunka 0,25 m) z druhého najnižšieho bodu bunky; bunky s menej ako 3 bodmi a strmé body
+   (steny, čelá obrubníkov) sa nepočítajú.
+2. **Viac úrovní terénu** (oporné múry, terasy, kaskády): model sa rozdelí na súvislé plochy (schod medzi
+   susednými bunkami do *max. schodu*). Plocha je terén, ak je najväčšia, má aspoň *Min. plochu úrovne*
+   (25 m²) alebo leží **pod trajektóriou** (voliteľná – po čom sa chodilo, je terén vždy). Menšie vyvýšené
+   plochy (strechy áut, stánky) terén nie sú.
+3. V okne filtra (6 m) sa v rámci tej istej plochy preloží kvadratická plocha; bunka, ktorá z nej vyčnieva
+   o viac ako *max. schod*, nie je terén (autá, lavičky, sokle).
+4. Terén sú body do 8 cm nad modelom a do 20 cm pod ním, nie strmšie ako 40°.
 
-Terén sa dá vziať aj z iného mračna, napríklad z leteckého lidaru (body triedy 2). Výška sa dorovná na SLAM terén.
+Terén sa dá vziať aj z iného mračna (napr. letecký lidar, trieda 2) s dorovnaním výšky.
 
-V nástroji **Hrany a útvary** (režim **Exteriér**) sa potom kliknutie na bod terénu nevyberie ako rovina, ale ako **terén** (prepínač „Klik na terén = terén“):
+V nástroji **Roviny a útvary** (režim Exteriér) je klik na terén **terén**, nie rovina:
+- **hrana stena + terén** = päta steny, lomená čiara v rovine steny, ktorá kopíruje terén,
+- **útvar steny + terén** = obrys budovy položený na teréne (rohy vo výške terénu).
 
-- **Hrana: stena + terén** = päta steny. Pozdĺž steny sa v pásiku terénu pred ňou (0,8 m) preloží profil, ktorý sa vytiahne až k stene. Výsledok je lomená čiara v rovine steny, ktorá kopíruje terén. Kde stena k terénu nesiaha (dvere, prejazd), sa čiara preruší.
-- **Útvar: steny + terén** (+ voliteľne strecha alebo strop) = obrys budovy položený na teréne. Rohy sú vo výške terénu a obrys dole medzi nimi sleduje terén. Či je terén zvonka alebo zvnútra obrysu, sa určí podľa kliknutia.
-- S „Ponechať prvú rovinu“ stačí kliknúť na terén raz a potom postupne na steny.
-
-Ak chceš z podlahy alebo terénu vybrať obyčajnú rovinu, prepínač vypni.
-
-Terén sa dá vziať z ľubovoľného poľa mračna: **SN Ground = 1** (Klasifikácia terénu) alebo **Classification = 2** (LAS klasifikácia, napríklad uložená z TreeSeg alebo z iného softvéru). Pole a hodnotu vyberieš v paneli nástroja.
-
-## Režim Interiér / Exteriér
-
-V hlavičke nástroja sa prepína režim a podľa neho sa ponúknu nástroje:
-
-- **Interiér:** hrana z 2 rovín, útvar, miestnosť jedným klikom, otvory v stene, odchýlky, sledovanie línie, potrubie.
-- **Exteriér:** hrana z 2 rovín a útvar (oba aj s terénom), sledovanie línie, potrubie / stĺp, odchýlky. Terén je len tu.
-
-## Sledovanie línie
-
-Klikni 2 body na línii, napríklad na pätu alebo hranu obrubníka, pätu steny alebo hranu schodu. Z okolia týchto bodov sa zoberie priečny profil mračna (obraz rezu cez líniu s bunkou 1 cm, ±25 cm). Línia sa potom sleduje oboma smermi:
-
-- Každých 10 cm sa mračno prereže kolmo na líniu a nájde sa posun, pri ktorom rez najlepšie sedí s naučeným profilom (normalizovaná krížová korelácia, presnosť pod 1 cm). Profil sa pomaly prispôsobuje, takže zvládne postupné zmeny.
-- Ostrejšia zmena smeru ako 12° na krok sa nezaobľuje, línia tam skončí.
-- Keď zhoda klesne pod *min. zhodu* na dlhšie ako *premostiť do*, línia skončí.
-
-Ďalšie kroky:
-
-- **Klik za koniec:** bod sa prichytí na líniu a zistí sa smer línie v ňom. Úsek medzi koncom a klikom sa dosleduje odzadu. Ak sa smer ostro zmenil, vloží sa roh (priesečník oboch úsekov). Potom sa línia sleduje ďalej.
-- **Klik na čiaru:** „odtiaľto znova“. Zvyšok línie sa oreže (časť ďalej od dvoch pôvodných bodov) a ďalší klik určí, kam pokračovať.
-- **Enter** uloží polylíniu (vrstva LINIE, zjednodušená s toleranciou 1 cm), **Backspace** vráti posledný krok, **Esc** líniu zahodí.
-
-## Potrubie / valec
-
-Klik na rúru, stĺp alebo zábradlie: z normál okolia sa nájde os, priečny rez sa preloží kružnicou a valec sa sleduje pozdĺž osi. Pri každom kroku sa znovu prepočíta, takže prejde aj kolenami. Končí sa pri konci rúry, pri zmene priemeru o viac ako 20 % (redukcia, odbočka) alebo keď je rúra zakrytá na dlhšom úseku ako *premostiť do*.
-
-Výsledok obsahuje os ako polylíniu (vrstva POTRUBIA) a priemer v názve. Na vizuálnu kontrolu sa pridajú aj valce. Pracovné mračno má 2 cm voxel, takže rúry tenšie ako asi 5 cm sú na hranici možností.
+Pole terénu sa vyberá v paneli: **SN Ground = 1** alebo **Classification = 2** (napr. z TreeSeg).
 
 ## Spojenie rohov a export DXF
 
-- **Spojiť rohy** (v paneli nástroja): konce susedných hrán sa predĺžia / skrátia do spoločného rohu
-  (priesečník ich koncových úsekov, do zadanej vzdialenosti, predvolene 0,5 m) a spoja sa do súvislých
-  polylínií – uzavretý obrys miestnosti, alebo lomená čiara prerušená dverami. Výsledok je nový objekt
-  *Spojené hrany*, pôvodné hrany sa skryjú (Späť ich vráti).
-- **Export DXF…** (v paneli alebo *Plugins → Export hrán do DXF…*): DXF R12 s vrstvami HRANY (červená),
-  OBRYS_DOLE (fialová), OBRYS_HORE (modrá), ZVISLE_HRANY (zelená), OTVORY (tyrkysová), v globálnych súradniciach; 3D alebo 2D
-  pôdorys (Z = 0, zvislé hrany sa vynechajú). Skryté objekty sa neexportujú.
+- **Spojiť rohy**: konce susedných hrán sa predĺžia / skrátia do spoločného rohu (do 0,5 m) a spoja sa do
+  súvislých polylínií. Pôvodné hrany sa skryjú (odstránenie výsledku ich vráti).
+- **Export DXF…**: DXF R12 v globálnych súradniciach, vrstvy HRANY, OBRYS_DOLE, OBRYS_HORE, ZVISLE_HRANY,
+  OTVORY, LINIE, POTRUBIA, PODORYS, REZY, KOTY; 3D alebo 2D pôdorys. **Čistá topológia**: konce čiar bližšie
+  ako tolerancia (3 cm) sa zlúčia do jedného bodu a konce pri inej čiare sa na ňu presunú (T-spoj) – výkres
+  bez medzier a presahov. Skryté objekty sa neexportujú.
 
-## Ako to počíta
+## X-ray (samostatný plugin `QXRAY_PLUGIN.dll`)
 
-1. **Pracovné mračno** – jeden bod na voxel (predvolene 1 cm). Normály sa počítajú na ňom a na všetky body
-   sa prenesú z toho pracovného bodu, ktorého rovina na bod najlepšie sedí (nie z najbližšieho) – hrana tak
-   zostane ostrá aj pri natívnej hustote.
-2. **PCA** na k najbližších bodoch (predvolene 50) → normála, krivosť, šum.
-3. **Posunuté okolie** pre hranové body (krivosť > 0,005, rozšírené o 10 susedov): bod prevezme normálu
-   suseda (zo 100 kandidátov), ktorého okolie je najplochšie a ktorého rovina prechádza bodom.
-4. **Orientácia** k polohe skenera interpolovanej z trajektórie v GPS čase bodu.
-5. **Konsenzus znamienka** – každý bod porovná znamienko so susedmi na tej istej rovine (vážené istotou
-   pohľadu); opraví ojedinelé zle orientované body (zmiešané odrazy na hranách, šikmé pohľady).
+X-ray je **shader ako EDL a SSAO**: zapína sa v *Display → Shaders → X-ray* a platí naraz pre všetky mračná
+v okne, kým sa nevypne. Pri zapnutí sa otvorí malé okno nastavení (dá sa zavrieť, nastavenia sa pamätajú).
+
+Ako to počíta (rovnaký princíp ako EDL):
+1. Každý bod pripočíta svoju váhu do 32-bitového desatinného obrazu – nič nič nezakrýva a nič sa „neprepáli“.
+2. Jas sa zmeria podľa najhustejších miest na obrazovke (automatická expozícia).
+3. Hustota sa zobrazí logaritmicky a zatieni ako EDL v troch mierkach (plné, ½ a ¼ rozlíšenie, zmiešané
+   s váhami A0 / A1 / A2 ako `edl_mix`): pixel stmavne, keď sú susedia hustejší – steny, hrany a schody dostanú
+   ostrý obrys.
+4. Polylínie (hrany, línie, obrysy) sa kreslia navrch.
+
+Nastavenia: váha bodu (hustota / *plochy videné zboku* podľa normál – v pôdoryse ostanú steny), farba (biela,
+RGB, podľa výšky), pozadie (čierne, biele ako výkres, scéna), jas a automatický jas, kompresia jasu, sila a
+polomer tieňovania, váhy mierok, veľkosť bodu, max. počet bodov v grafike.
+
+## Ako to počíta (normály)
+
+1. **Pracovné mračno** – jeden bod na voxel (predvolene 1 cm). Normály sa na všetky body prenesú z toho
+   pracovného bodu, ktorého rovina na bod najlepšie sedí – hrana zostane ostrá aj pri natívnej hustote.
+2. **PCA** na k najbližších bodoch (50) → normála, krivosť, šum.
+3. **Posunuté okolie** pre hranové body: bod prevezme normálu suseda, ktorého okolie je najplochšie a ktorého
+   rovina prechádza bodom.
+4. **Orientácia** k polohe skenera (trajektória v GPS čase, náhradná trajektória z času, alebo voľný priestor).
+5. **Konsenzus znamienka** so susedmi na tej istej rovine.
 
 ## Overenie
 
@@ -174,30 +249,11 @@ Na výreze presovx_1 (7 × 8 m, 12 M bodov, 17 rovín s referenčnými normálam
 | pcpipe „full“ (robust IRLS) | 0,68° | 23,7° | 31,8° / 98 % | 0,16 % |
 | **tento plugin** | 0,49° | **3,8°** | **2,5° / 10 %** | **0,09 %** |
 
-Referenčná implementácia v Pythone a skripty na meranie sú v `test/reference`, testovací driver jadra
-v `test/run_core.cpp` (jadro je čisté C++ bez CloudCompare, výsledky sa zhodujú s referenciou).
+Testy jadier (čisté C++ bez CloudCompare) sú v `test/` – spúšťajú sa v CI: hrany, útvary (aj L s uskočením,
+pôdorys), miestnosti, otvory, terén s terasami, sledovanie línie (obrubník s nájazdom: päta 3,9 mm, vrch
+5,0 mm; značenie podľa intenzity), potrubia, DXF.
 
 ## Build
 
-GitHub Actions (`.github/workflows/build-windows.yml`) zostaví DLL oproti CloudCompare `99d4ad28`
-(2.14.beta, Qt 6.8.3, MSVC 2022) a zverejní ho ako release `plugin-beta`.
-
-## X-ray pohľad (samostatný plugin `QXRAY_PLUGIN.dll`)
-
-Je to samostatná DLL, nezávislá od pluginu normál. Stačí ju skopírovať do priečinka `plugins` vedľa `QSLAMNORMALS_PLUGIN.dll`.
-
-*Plugins → X-ray view → X-ray pohľad* na vybraných mračnách. Funguje na rovnakom princípe ako EDL, teda najprv kreslí do pomocného obrazu a potom urobí jeden prechod cez obrazovku:
-
-1. Každý bod pripočíta svoju váhu do 32-bitového desatinného obrazu. Nič nič nezakrýva a nič sa „neprepáli“.
-2. Jas sa zmeria podľa najhustejších miest na obrazovke (automatická expozícia), takže pri zoome ani otáčaní netreba nič doťahovať.
-3. Hustota sa zobrazí logaritmicky a zatieni sa ako pri EDL: pixel stmavne, keď sú susedia hustejší. Steny, hrany a schody tak dostanú ostrý obrys.
-
-Nastavenia:
-
-- **Váha bodu**: všetky body rovnako (hustota), alebo *plochy videné zboku* (potrebuje normály). V pôdoryse tak ostanú steny a podlahy so stropmi zmiznú.
-- **Farba**: biela, RGB mračna, alebo *podľa výšky* (priemerná výška bodov v pixeli, takže v pôdoryse sa dajú rozlíšiť podlažia).
-- **Pozadie**: čierne, biele (vyzerá ako výkres), alebo cez scénu CloudCompare.
-- **Jas**, **automatický jas** (vypnutím sa jas zamkne), **kompresia jasu** (od lineárnej po logaritmickú).
-- **Tieňovanie (EDL)** a jeho **polomer**, **veľkosť bodu**, **max. počet bodov** v grafike.
-
-S pohľadom sa dá normálne otáčať, posúvať aj zoomovať. Pôvodné mračná sa počas X-ray skryjú; *Vypnúť* alebo zatvorenie okna ich zase zobrazí.
+GitHub Actions (`.github/workflows/build-windows.yml`) zostaví obe DLL oproti CloudCompare `99d4ad28`
+(2.14.beta, Qt 6.8.3, MSVC 2022) a zverejní ich ako release `plugin-beta`.

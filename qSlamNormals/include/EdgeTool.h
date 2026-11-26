@@ -1,6 +1,7 @@
 #pragma once
 
 #include "EdgeCore.h"
+#include "LineCore.h"
 #include "TraceCore.h"
 
 // CloudCompare
@@ -18,6 +19,8 @@ class ccPolyline;
 class ccHObject;
 class QCheckBox;
 class QComboBox;
+class QDialog;
+class QSpinBox;
 class QDoubleSpinBox;
 class QLabel;
 class QListWidget;
@@ -35,8 +38,23 @@ class EdgeTool : public ccOverlayDialog
 	Q_OBJECT
 
 public:
+	//! the tool families (separate menu entries)
+	enum Family
+	{
+		F_PLANES = 0, //!< edges, shapes, rooms, openings, floor plan
+		F_LINES,      //!< line tracing, sections, spot heights
+		F_PIPES,      //!< pipes / cylinders
+		F_DEV         //!< deviation from a plane
+	};
+
 	EdgeTool(ccMainAppInterface* app, QWidget* parent);
 	~EdgeTool() override;
+
+	//! which family of tools the panel offers (before start())
+	void setFamily(int family);
+	int family() const { return m_family; }
+	//! the family works without planar segmentation (no normals needed)
+	static bool familyNeedsNormals(int family) { return family != F_LINES; }
 
 	//! cloud to work on + its working index (built by the caller)
 	//! rep[j] = cloud point of working point j (for terrain flags from the cloud's scalar fields)
@@ -55,17 +73,26 @@ private:
 		T_OPEN,
 		T_DEV,
 		T_TRACE,
-		T_PIPE
+		T_PIPE,
+		T_PLAN,    //!< floor plan of a storey in one click
+		T_SECTION, //!< section: 2 clicks -> profile window (measure, digitise)
+		T_SPOT     //!< spot heights (click / grid)
 	};
 	struct TraceState
 	{
-		std::vector<edgecore::Vertex> pts; //!< current line, end to end
+		std::vector<edgecore::Vertex> pts;              //!< template origin per station, end to end
+		std::vector<std::vector<edgecore::Vertex>> lines; //!< per followed point (anchor), same stations
+		std::vector<float> score;                       //!< confidence per station
 		int seedA = 0, seedB = 0;          //!< the two clicked points in pts
 		int stage = 0;                     //!< 0 first click, 1 second click, 2 line active, 3 trimmed (waiting for a direction)
 		int waitEnd = 1;                   //!< 0 = front, 1 = back
+		bool manual = false;               //!< vertices clicked by hand
 		edgecore::LineTemplate tplF;       //!< template for travelling toward the back end
 		edgecore::LineTemplate tplB;       //!< ... toward the front end
 		edgecore::Vertex p1{{0, 0, 0}};
+		edgecore::Vertex q1{{0, 0, 0}};    //!< second rough click (section pick)
+		std::string stop[2];               //!< why each end stopped: [0] front, [1] back
+		float stopScore[2] = {0, 0}, stopTurn[2] = {0, 0};
 	};
 	struct ShapePlane
 	{
@@ -102,15 +129,32 @@ private:
 	void applyGroundSource();
 	// line tracing
 	edgecore::LineTraceParams traceParams() const;
+	edgecore::PointSource* traceSource();
+	bool traceAuto() const;
+	bool tracePickSection() const;
+	void fillTraceFields();
 	void traceClick(const float click[3]);
+	void traceStart(const edgecore::Vertex& a, const edgecore::Vertex& b, const std::vector<std::array<double, 2>>& anchors, double halfWidth);
+	void openSectionPicker();
 	void traceContinue(int end, const edgecore::Vertex& Q);
-	void traceTrim(size_t seg, const edgecore::Vertex& X);
+	void traceForce();
+	void traceTrim(size_t seg, double t);
 	void tracePushUndo();
 	bool traceUndo();
 	void traceFinish();
 	void traceDiscard();
 	void traceShow();
-	QString traceStopText(const std::string& s) const;
+	void traceInfo(const QString& head);
+	QString traceStopText(int end) const;
+	// sections, floor plan, spot heights
+	void sectionClick(const float click[3]);
+	void openProfile(const edgecore::Vertex& a, const edgecore::Vertex& b);
+	void makeFloorPlan(const float click[3]);
+	void spotClick(const float click[3]);
+	void spotGridRun();
+	// planes: merging of coplanar pieces
+	edgecore::Plane withCoplanarParts(edgecore::Plane P);
+	bool mergeRequested() const;
 	// pipes
 	void makePipe(const float click[3]);
 	void updatePanels();
@@ -131,11 +175,16 @@ private:
 	bool makeShape(const std::vector<int>& sideIdx, QString& summary, QString& error);
 	bool emitShape(const edgecore::Shape& S, const edgecore::Plane& base, const edgecore::Plane* top, const QString& kindName, QString& summary);
 	void makeRoom(const float click[3]);
+	void roomAddWall(edgecore::Plane&& wall);
+	void roomRemoveWall(int index);
+	void roomRecompute();
+	void roomEmit(const edgecore::Room& R);
 	void makeOpenings(const edgecore::Plane& wall);
 	void updateShapeInfo(const QString& extra = QString());
 	void refreshPlaneList();
 	void rebuildShapePreviews();
 	QString planeLabel(int index) const;
+	QString planeText(const edgecore::Plane& P, int number, int group) const;
 
 	// previews / hover
 	void showPreview(int which, const edgecore::Plane* plane);
@@ -147,11 +196,16 @@ private:
 	ccHObject* resultGroup(bool& isNew);
 	void addResult(ccHObject* obj, bool groupIsNew, ccHObject* group);
 	void undoLast();
+	void removeResult(size_t index, bool decrement);
+	void refreshResults();
+	void openSettings();
+	void updateSelectionHint();
 	void joinCorners();
 	void makeDeviation(const edgecore::Plane& pl);
 	void saveReport();
 	void exportDxf();
 	void pushResult(std::vector<unsigned> ids, int kind, std::vector<unsigned> hidden = {});
+	void removeSelectedItem();
 
 	// cursor
 	void onMouseMoved(int x, int y, Qt::MouseButtons buttons);
@@ -168,10 +222,30 @@ private:
 	ccPointCloud* m_cloud = nullptr;
 	std::shared_ptr<edgecore::Index> m_index;
 	std::shared_ptr<const std::vector<uint32_t>> m_rep;
+	int m_family = F_PLANES;
 	TraceState m_tr;
 	std::vector<TraceState> m_trUndo;
-	ccPolyline* m_trLine = nullptr;
+	std::vector<ccPolyline*> m_trLines;
 	ccPointCloud* m_trMark = nullptr;
+	ccPointCloud* m_trScoreCloud = nullptr;
+	std::shared_ptr<edgecore::PointSource> m_trSrc;
+	QString m_trSrcKey;
+	// section tool
+	int m_secStage = 0;
+	edgecore::Vertex m_secA{{0, 0, 0}};
+	int m_secCounter = 0;
+	// spot heights
+	unsigned m_spotHolder = 0;
+	int m_spotCounter = 0;
+	int m_planCounter = 0;
+	// room being edited (last emitted room, replaced when walls are added / removed)
+	edgecore::Room m_room;
+	std::vector<edgecore::Plane> m_roomWalls; //!< the walls of the edited room (found + added by hand)
+	bool m_roomActive = false;
+	float m_roomClick[3] = {0, 0, 0};
+	std::vector<unsigned> m_roomResultIds;
+	// openings / deviation: the last picked wall (Shift+click adds pieces to it)
+	edgecore::Plane m_lastPlane;
 	int m_lineCounter = 0;
 	int m_pipeCounter = 0;
 
@@ -195,6 +269,7 @@ private:
 	std::vector<std::vector<unsigned>> m_edges; //!< ids of every created result (for undo)
 	std::vector<int> m_resultKind;              //!< parallel to m_edges: 0 edge, 1 shape, 2 joined corners
 	std::vector<std::vector<unsigned>> m_hiddenBy; //!< parallel to m_edges: objects hidden by that result
+	std::vector<QString> m_resultName;             //!< parallel to m_edges: label in the results list
 	int m_counter = 0;
 	int m_shapeCounter = 0;
 
@@ -225,6 +300,15 @@ private:
 	QDoubleSpinBox* m_groundValue = nullptr;
 	QLabel* m_groundInfo = nullptr;
 	QWidget* m_tracePanel = nullptr;
+	QRadioButton* m_trAuto = nullptr;
+	QRadioButton* m_trManual = nullptr;
+	QRadioButton* m_trPickCloud = nullptr;
+	QRadioButton* m_trPickSection = nullptr;
+	QComboBox* m_trChannels = nullptr;
+	QComboBox* m_trIntField = nullptr;
+	QPushButton* m_trForce = nullptr;
+	QDoubleSpinBox* m_trForceLen = nullptr;
+	QWidget* m_trAutoBox = nullptr;
 	QDoubleSpinBox* m_trStep = nullptr;
 	QDoubleSpinBox* m_trHalf = nullptr;
 	QDoubleSpinBox* m_trConf = nullptr;
@@ -233,6 +317,23 @@ private:
 	QWidget* m_pipePanel = nullptr;
 	QDoubleSpinBox* m_pipeMax = nullptr;
 	QDoubleSpinBox* m_pipeGap = nullptr;
+	QWidget* m_planPanel = nullptr;
+	QDoubleSpinBox* m_planCut = nullptr;
+	QDoubleSpinBox* m_planGap = nullptr;
+	QWidget* m_sectionPanel = nullptr;
+	QDoubleSpinBox* m_secSlab = nullptr;
+	QWidget* m_spotPanel = nullptr;
+	QDoubleSpinBox* m_spotGrid = nullptr;
+	QDoubleSpinBox* m_spotRadius = nullptr;
+	QCheckBox* m_spotFromGround = nullptr;
+	QSpinBox* m_spotDecimals = nullptr;
+	QWidget* m_selPanel = nullptr;
+	QLabel* m_selHint = nullptr;
+	QListWidget* m_results = nullptr;
+	QCheckBox* m_mergeAuto = nullptr;
+	QCheckBox* m_mergeNext = nullptr;
+	QDialog* m_settingsDlg = nullptr;
+	QWidget* m_modeRow = nullptr;
 	QWidget* m_roomPanel = nullptr;
 	QDoubleSpinBox* m_minWall = nullptr;
 	QCheckBox* m_roomCeiling = nullptr;

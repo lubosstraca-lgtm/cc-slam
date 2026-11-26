@@ -28,6 +28,8 @@ if( PLUGIN_STANDARD_QSLAMNORMALS )
 			${CMAKE_CURRENT_SOURCE_DIR}/src/EdgeTool.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/include/EdgeExport.h
 			${CMAKE_CURRENT_SOURCE_DIR}/src/EdgeExport.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/include/ProfileView.h
+			${CMAKE_CURRENT_SOURCE_DIR}/src/ProfileView.cpp
 			${SLAMNRM_CORE_DIR}/SlamNormalsCore.h
 			${SLAMNRM_CORE_DIR}/SlamNormalsCore.cpp
 			${SLAMNRM_CORE_DIR}/SymEigen3.h
@@ -39,6 +41,8 @@ if( PLUGIN_STANDARD_QSLAMNORMALS )
 			${SLAMNRM_CORE_DIR}/GroundCore.cpp
 			${SLAMNRM_CORE_DIR}/TraceCore.h
 			${SLAMNRM_CORE_DIR}/TraceCore.cpp
+			${SLAMNRM_CORE_DIR}/LineCore.h
+			${SLAMNRM_CORE_DIR}/LineCore.cpp
 	)
 	target_include_directories( ${PROJECT_NAME}
 		PRIVATE

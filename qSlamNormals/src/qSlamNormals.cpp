@@ -64,8 +64,9 @@ void qSlamNormals::onNewSelection(const ccHObject::Container& selectedEntities)
 		}
 	if (m_action)
 		m_action->setEnabled(hasCloud);
-	if (m_edgeAction)
-		m_edgeAction->setEnabled(hasCloud);
+	for (QAction* a : {m_edgeAction, m_lineAction, m_pipeAction, m_devAction})
+		if (a)
+			a->setEnabled(hasCloud);
 	if (m_groundAction)
 		m_groundAction->setEnabled(hasCloud);
 }
@@ -79,13 +80,25 @@ QList<QAction*> qSlamNormals::getActions()
 		m_action->setIcon(getIcon());
 		connect(m_action, &QAction::triggered, this, &qSlamNormals::doCompute);
 
-		m_edgeAction = new QAction("Hrana z dvoch rovín", this);
-		m_edgeAction->setToolTip("Klik na bod jednej roviny a na bod druhej roviny: ich priesečník sa pridá ako polyline.\n"
+		m_edgeAction = new QAction("Roviny a útvary", this);
+		m_edgeAction->setToolTip("Hrana z 2 rovín, útvar z viacerých rovín, miestnosť jedným klikom, otvory v stene, pôdorys podlažia.\n"
 		                         "Mračno musí mať normály (napr. zo SLAM normál).");
 		m_edgeAction->setIcon(getIcon());
-		connect(m_edgeAction, &QAction::triggered, this, &qSlamNormals::doEdgeTool);
+		connect(m_edgeAction, &QAction::triggered, this, [this]() { doEdgeTool(EdgeTool::F_PLANES); });
+		m_lineAction = new QAction("Sledovanie línie, rezy, kóty", this);
+		m_lineAction->setToolTip("Automatické / ručné sledovanie línií (obrubníky, päty stien, značenie), rez s profilom, výškové kóty");
+		m_lineAction->setIcon(getIcon());
+		connect(m_lineAction, &QAction::triggered, this, [this]() { doEdgeTool(EdgeTool::F_LINES); });
+		m_pipeAction = new QAction("Potrubia a valce", this);
+		m_pipeAction->setToolTip("Klik na rúru, stĺp, zábradlie → os valca s priemerom");
+		m_pipeAction->setIcon(getIcon());
+		connect(m_pipeAction, &QAction::triggered, this, [this]() { doEdgeTool(EdgeTool::F_PIPES); });
+		m_devAction = new QAction("Odchýlky od roviny", this);
+		m_devAction->setToolTip("Klik na stenu / podlahu → farebná mapa odchýlok od roviny + protokol");
+		m_devAction->setIcon(getIcon());
+		connect(m_devAction, &QAction::triggered, this, [this]() { doEdgeTool(EdgeTool::F_DEV); });
 
-		m_dxfAction = new QAction("Export hrán do DXF…", this);
+		m_dxfAction = new QAction("Export do DXF…", this);
 		m_dxfAction->setToolTip("Hrany a útvary (vybrané objekty, inak všetky skupiny „Hrany – …“) do DXF s vrstvami");
 		m_dxfAction->setIcon(getIcon());
 		connect(m_dxfAction, &QAction::triggered, this, [this]() {
@@ -107,7 +120,7 @@ QList<QAction*> qSlamNormals::getActions()
 		m_groundAction->setIcon(getIcon());
 		connect(m_groundAction, &QAction::triggered, this, &qSlamNormals::doGround);
 	}
-	return {m_action, m_groundAction, m_edgeAction, m_dxfAction};
+	return {m_action, m_groundAction, m_edgeAction, m_lineAction, m_pipeAction, m_devAction, m_dxfAction};
 }
 
 namespace
@@ -420,7 +433,7 @@ void qSlamNormals::doCompute()
 	m_app->updateUI();
 }
 
-void qSlamNormals::doEdgeTool()
+void qSlamNormals::doEdgeTool(int family)
 {
 	if (!m_app)
 		return;
@@ -431,11 +444,11 @@ void qSlamNormals::doEdgeTool()
 		return;
 	}
 	ccPointCloud* pc = clouds.front();
-	if (!pc->hasNormals())
+	if (!pc->hasNormals() && EdgeTool::familyNeedsNormals(family))
 	{
 		const QString msg = QString("Mračno '%1' nemá normály – najprv spusti „SLAM normály“.").arg(pc->getName());
 		m_app->dispToConsole(kTag() + msg, ccMainAppInterface::ERR_CONSOLE_MESSAGE);
-		QMessageBox::warning(m_app->getMainWindow(), "Hrana z dvoch rovín", msg);
+		QMessageBox::warning(m_app->getMainWindow(), "Nástroje SLAM normál", msg);
 		return;
 	}
 	ccGLWindowInterface* win = m_app->getActiveGLWindow();
@@ -445,10 +458,14 @@ void qSlamNormals::doEdgeTool()
 		return;
 	}
 	if (m_edgeTool && m_edgeTool->started())
-		return;
+	{
+		if (m_edgeTool->family() == family)
+			return;
+		m_edgeTool->stop(true); // another tool family: the open one is closed first
+	}
 
 	// working index: one point per 2 cm voxel with its normal (built once per cloud)
-	if (!m_edgeIndex || m_edgeIndexCloud != pc->getUniqueID() || m_edgeIndexSize != pc->size())
+	if (!m_edgeIndex || m_edgeIndexCloud != pc->getUniqueID() || m_edgeIndexSize != pc->size() || m_edgeIndexNormals != pc->hasNormals())
 	{
 		const float spacing = 0.02f;
 		auto index = std::make_shared<edgecore::Index>();
@@ -461,9 +478,10 @@ void qSlamNormals::doEdgeTool()
 		                          [&](const slamnrm::Progress&) {
 			                          rep = slamnrm::voxelRepresentatives(xyz, n, spacing);
 			                          std::vector<float> wx(3 * rep.size()), wn(3 * rep.size());
+			                          const bool hasN = pc->hasNormals();
 			                          for (size_t j = 0; j < rep.size(); ++j)
 			                          {
-				                          const CCVector3& N = pc->getPointNormal(rep[j]);
+				                          const CCVector3 N = hasN ? pc->getPointNormal(rep[j]) : CCVector3(0, 0, 1);
 				                          for (int d = 0; d < 3; ++d)
 				                          {
 					                          wx[3 * j + d] = xyz[3 * size_t(rep[j]) + d];
@@ -482,6 +500,7 @@ void qSlamNormals::doEdgeTool()
 		m_edgeRep = std::make_shared<const std::vector<uint32_t>>(std::move(rep));
 		m_edgeIndexCloud = pc->getUniqueID();
 		m_edgeIndexSize = pc->size();
+		m_edgeIndexNormals = pc->hasNormals();
 		m_app->dispToConsole(kTag() + QString("Hrany: pracovné mračno %1 bodov (voxel 2 cm)").arg(index->size()));
 	}
 
@@ -493,6 +512,7 @@ void qSlamNormals::doEdgeTool()
 			m_app->updateUI();
 		});
 	}
+	m_edgeTool->setFamily(family);
 	m_edgeTool->setCloud(pc, m_edgeIndex, m_edgeRep);
 	m_edgeTool->linkWith(win);
 	m_app->registerOverlayDialog(m_edgeTool, Qt::TopRightCorner);
@@ -514,6 +534,7 @@ struct GroundSettings
 {
 	groundcore::Params p;
 	ccPointCloud* external = nullptr;
+	ccPointCloud* trajectory = nullptr;
 	bool extClass2 = true;
 	bool align = true;
 };
@@ -548,6 +569,9 @@ bool groundDialog(QWidget* parent, ccMainAppInterface* app, ccPointCloud* pc, Gr
 	auto* tol = spin(0.01, 1, st.value("tolerance", 0.08).toDouble(), 2, 0.01, " m", "Body najviac takto nad modelom terénu sú terén");
 	auto* below = spin(0.01, 2, st.value("below", 0.20).toDouble(), 2, 0.05, " m", "… a najviac takto pod ním");
 	auto* slope = spin(5, 85, st.value("maxSlope", 40.0).toDouble(), 0, 5, QString::fromUtf8("°"), "Strmšie plochy (podľa normály) nie sú terén – steny, čelá obrubníkov, schodov");
+	auto* minArea = spin(1, 10000, st.value("minLevelArea", 25.0).toDouble(), 0, 5, QString::fromUtf8(" m²"),
+	                     "Terén môže mať viac úrovní (oporné múry, terasy, kaskády): súvislá plocha terénu sa ponechá,\n"
+	                     "ak je aspoň takto veľká alebo leží pod trajektóriou. Menšie vyvýšené plochy (strechy áut, stánky) nie sú terén.");
 	auto* useN = new QCheckBox("Použiť normály (vylúčiť strmé plochy)");
 	useN->setChecked(pc->hasNormals() && st.value("useNormals", true).toBool());
 	useN->setEnabled(pc->hasNormals());
@@ -558,6 +582,7 @@ bool groundDialog(QWidget* parent, ccMainAppInterface* app, ccPointCloud* pc, Gr
 	form->addRow("Tolerancia nad terénom:", tol);
 	form->addRow("Tolerancia pod terénom:", below);
 	form->addRow("Max. sklon terénu:", slope);
+	form->addRow("Min. plocha úrovne:", minArea);
 	form->addRow(useN);
 	v->addLayout(form);
 
@@ -590,6 +615,21 @@ bool groundDialog(QWidget* parent, ccMainAppInterface* app, ccPointCloud* pc, Gr
 	fe->addRow(extAlign);
 	gExt->setEnabled(!others.empty());
 	v->addWidget(gExt);
+	auto* trajCombo = new QComboBox;
+	trajCombo->addItem(QString::fromUtf8("— bez trajektórie —"));
+	for (ccPointCloud* o : others)
+		trajCombo->addItem(QString("%1 (%2 bodov)").arg(o->getName()).arg(o->size()));
+	trajCombo->setToolTip("Trajektória skenera (mračno bodov): plochy terénu, po ktorých sa chodilo, sa ponechajú vždy –\n"
+	                      "aj malé terasy a schody medzi opornými múrmi");
+	{
+		const QString last = st.value("trajectory", QString()).toString();
+		for (int i = 1; i < trajCombo->count(); ++i)
+			if (!last.isEmpty() && others[size_t(i - 1)]->getName() == last)
+				trajCombo->setCurrentIndex(i);
+	}
+	auto* trajRow = new QFormLayout;
+	trajRow->addRow("Trajektória:", trajCombo);
+	v->addLayout(trajRow);
 	auto* hint = new QLabel("Vnútri budov sa za terén považuje najnižšia podlaha. Pre hranu stena–terén sa používa len terén pred stenou.");
 	hint->setWordWrap(true);
 	v->addWidget(hint);
@@ -607,6 +647,10 @@ bool groundDialog(QWidget* parent, ccMainAppInterface* app, ccPointCloud* pc, Gr
 	s.p.below = below->value();
 	s.p.maxSlopeDeg = slope->value();
 	s.p.useNormals = useN->isChecked();
+	s.p.minLevelArea = minArea->value();
+	s.trajectory = trajCombo->currentIndex() > 0 ? others[size_t(trajCombo->currentIndex() - 1)] : nullptr;
+	st.setValue("minLevelArea", s.p.minLevelArea);
+	st.setValue("trajectory", s.trajectory ? s.trajectory->getName() : QString());
 	s.external = (gExt->isChecked() && extCombo->currentIndex() >= 0 && size_t(extCombo->currentIndex()) < others.size()) ? others[size_t(extCombo->currentIndex())] : nullptr;
 	s.extClass2 = extC2->isChecked();
 	s.align = extAlign->isChecked();
@@ -658,6 +702,21 @@ void qSlamNormals::doGround()
 		                                  .arg(e->getName())
 		                                  .arg(ext.size() / 3)
 		                                  .arg(cls ? QString(" triedy 2") : QString()));
+	}
+	// trajectory in the local coordinates of this cloud (thinned out: a position every ~0.5 m is enough)
+	std::vector<std::array<double, 3>> traj;
+	if (gs.trajectory)
+	{
+		ccPointCloud* t = gs.trajectory;
+		const unsigned stride = std::max(1u, t->size() / 50000);
+		for (unsigned i = 0; i < t->size(); i += stride)
+		{
+			const CCVector3d G = t->toGlobal3d<PointCoordinateType>(*t->getPoint(i));
+			const CCVector3d L = pc->toLocal3d<double>(G);
+			traj.push_back({L.x, L.y, L.z});
+		}
+		gs.p.trajectory = &traj;
+		m_app->dispToConsole(kTag() + QString("Terén: trajektória '%1', %2 polôh").arg(t->getName()).arg(traj.size()));
 	}
 	groundcore::External ge;
 	ge.xyz = ext.empty() ? nullptr : ext.data();
