@@ -968,6 +968,212 @@ static CrownMap crownRegions(const std::vector<float>& chm, int gw, int gh, floa
 	return cm;
 }
 
+// ------------------------------------------------------------------ walls
+// Flat vertical surfaces (building walls, concrete fences, car sides). A trunk seen from one side is
+// a curved arc: a patch that stays within a few cm of one plane over more than ~1.2 m of width can't
+// be a trunk (its sagitta would exceed the tolerance), so such patches are excluded from stems and trees.
+// Works on 10 cm cells of the voxel centroids above the ground. Returns a flag per voxel.
+static std::vector<char> detectWalls(const std::vector<Vec3>& vc, const std::vector<float>& vh, const Params& p, int nThreads, std::ostringstream& log)
+{
+	std::vector<char> out(vc.size(), 0);
+	if (!p.wallFilter || vc.empty())
+		return out;
+	const double cs = 0.1;
+	// cells
+	std::vector<std::pair<uint64_t, uint32_t>> kv;
+	kv.reserve(vc.size());
+	for (size_t i = 0; i < vc.size(); ++i)
+		if (vh[i] >= p.groundTolerance)
+			kv.push_back({VoxelGrid::pack(int64_t(std::floor(vc[i][0] / cs)), int64_t(std::floor(vc[i][1] / cs)), int64_t(std::floor(vc[i][2] / cs))), uint32_t(i)});
+	if (kv.size() < 50)
+		return out;
+	std::sort(kv.begin(), kv.end());
+	std::vector<Vec3> C;
+	std::vector<uint32_t> cellOf(kv.size());
+	{
+		double sx = 0, sy = 0, sz = 0;
+		size_t cnt = 0;
+		for (size_t j = 0; j <= kv.size(); ++j)
+		{
+			if (j > 0 && (j == kv.size() || kv[j].first != kv[j - 1].first))
+			{
+				C.push_back({float(sx / cnt), float(sy / cnt), float(sz / cnt)});
+				sx = sy = sz = 0;
+				cnt = 0;
+			}
+			if (j == kv.size())
+				break;
+			const Vec3& q = vc[kv[j].second];
+			sx += q[0];
+			sy += q[1];
+			sz += q[2];
+			++cnt;
+			cellOf[j] = uint32_t(C.size());
+		}
+	}
+	const size_t nc = C.size();
+	CloudAdaptor ad(C);
+	KDTree kd(3, ad, nanoflann::KDTreeSingleIndexAdaptorParams(16));
+	kd.buildIndex();
+
+	// local plane per cell
+	const double R = 0.35;
+	const double tol = p.wallTolerance;
+	std::vector<std::array<float, 3>> nrm(nc, {0.f, 0.f, 0.f});
+	std::vector<char> seed(nc, 0);
+	parallelFor(nc, nThreads, [&](size_t b, size_t e) {
+		std::vector<nanoflann::ResultItem<uint32_t, float>> nb;
+		nanoflann::SearchParameters sp;
+		sp.sorted = false;
+		for (size_t i = b; i < e; ++i)
+		{
+			nb.clear();
+			kd.radiusSearch(C[i].data(), float(R * R), nb, sp);
+			if (nb.size() < 15)
+				continue;
+			double m[3] = {0, 0, 0};
+			for (auto& r : nb)
+				for (int d = 0; d < 3; ++d)
+					m[d] += C[r.first][d];
+			for (int d = 0; d < 3; ++d)
+				m[d] /= nb.size();
+			double A[3][3] = {{0}};
+			for (auto& r : nb)
+			{
+				double v[3] = {C[r.first][0] - m[0], C[r.first][1] - m[1], C[r.first][2] - m[2]};
+				for (int a = 0; a < 3; ++a)
+					for (int c = 0; c < 3; ++c)
+						A[a][c] += v[a] * v[c];
+			}
+			double w[3], V[3][3];
+			eigenSym3(A, w, V);
+			const double k = double(nb.size());
+			const double t = std::sqrt(std::max(0.0, w[0]) / k), s1 = std::sqrt(std::max(0.0, w[1]) / k);
+			nrm[i] = {float(V[0][0]), float(V[1][0]), float(V[2][0])};
+			if (std::abs(V[2][0]) < 0.3 && t < 0.75 * tol && s1 > 0.08)
+				seed[i] = 1;
+		}
+	});
+
+	// region growing over seed cells with a common plane
+	UnionFind uf(nc);
+	{
+		std::vector<nanoflann::ResultItem<uint32_t, float>> nb;
+		nanoflann::SearchParameters sp;
+		sp.sorted = false;
+		const float r2 = float(0.15 * 0.15);
+		for (size_t i = 0; i < nc; ++i)
+		{
+			if (!seed[i])
+				continue;
+			nb.clear();
+			kd.radiusSearch(C[i].data(), r2, nb, sp);
+			for (auto& r : nb)
+			{
+				uint32_t j = r.first;
+				if (j <= i || !seed[j])
+					continue;
+				const auto &a = nrm[i], &c = nrm[j];
+				if (std::abs(a[0] * c[0] + a[1] * c[1] + a[2] * c[2]) < 0.9)
+					continue;
+				double d = (C[j][0] - C[i][0]) * a[0] + (C[j][1] - C[i][1]) * a[1] + (C[j][2] - C[i][2]) * a[2];
+				if (std::abs(d) < tol)
+					uf.unite(int32_t(i), int32_t(j));
+			}
+		}
+	}
+	std::unordered_map<int32_t, std::vector<uint32_t>> comps;
+	for (size_t i = 0; i < nc; ++i)
+		if (seed[i])
+			comps[uf.find(int32_t(i))].push_back(uint32_t(i));
+
+	std::vector<char> wall(nc, 0);
+	size_t nWalls = 0, nCells = 0;
+	const size_t minCells = size_t(std::max(20.0, 0.3 * p.wallMinWidth * p.wallMinHeight / (cs * cs)));
+	for (auto& kvc : comps)
+	{
+		auto& ii = kvc.second;
+		if (ii.size() < minCells)
+			continue;
+		// whole patch: plane, flatness, extent
+		double m[3] = {0, 0, 0};
+		for (auto i : ii)
+			for (int d = 0; d < 3; ++d)
+				m[d] += C[i][d];
+		for (int d = 0; d < 3; ++d)
+			m[d] /= ii.size();
+		double A[3][3] = {{0}};
+		for (auto i : ii)
+		{
+			double v[3] = {C[i][0] - m[0], C[i][1] - m[1], C[i][2] - m[2]};
+			for (int a = 0; a < 3; ++a)
+				for (int c = 0; c < 3; ++c)
+					A[a][c] += v[a] * v[c];
+		}
+		double w[3], V[3][3];
+		eigenSym3(A, w, V);
+		const double nx = V[0][0], ny = V[1][0], nz = V[2][0];
+		if (std::abs(nz) > 0.3 || std::sqrt(std::max(0.0, w[0]) / ii.size()) > tol)
+			continue;
+		// horizontal direction within the plane
+		double hx = -ny, hy = nx, hl = std::hypot(hx, hy);
+		if (hl < 1e-6)
+			continue;
+		hx /= hl;
+		hy /= hl;
+		double u0 = 1e9, u1 = -1e9, z0 = 1e9, z1 = -1e9;
+		for (auto i : ii)
+		{
+			double u = (C[i][0] - m[0]) * hx + (C[i][1] - m[1]) * hy;
+			u0 = std::min(u0, u);
+			u1 = std::max(u1, u);
+			z0 = std::min<double>(z0, C[i][2]);
+			z1 = std::max<double>(z1, C[i][2]);
+		}
+		if (u1 - u0 < p.wallMinWidth || z1 - z0 < p.wallMinHeight)
+			continue;
+		// accepted: the patch plus its border cells lying in the same plane (edges of the wall)
+		std::vector<uint32_t> front(ii.begin(), ii.end());
+		for (auto i : ii)
+			wall[i] = 1;
+		std::vector<nanoflann::ResultItem<uint32_t, float>> nb;
+		nanoflann::SearchParameters sp;
+		sp.sorted = false;
+		for (int ring = 0; ring < 3 && !front.empty(); ++ring)
+		{
+			std::vector<uint32_t> next;
+			for (auto i : front)
+			{
+				nb.clear();
+				kd.radiusSearch(C[i].data(), float(0.15 * 0.15), nb, sp);
+				for (auto& r : nb)
+				{
+					uint32_t j = r.first;
+					if (wall[j])
+						continue;
+					double d = (C[j][0] - m[0]) * nx + (C[j][1] - m[1]) * ny + (C[j][2] - m[2]) * nz;
+					if (std::abs(d) < 1.5 * tol)
+					{
+						wall[j] = 1;
+						next.push_back(j);
+					}
+				}
+			}
+			front.swap(next);
+		}
+		++nWalls;
+	}
+	for (size_t j = 0; j < kv.size(); ++j)
+		if (wall[cellOf[j]])
+		{
+			out[kv[j].second] = 1;
+			++nCells;
+		}
+	if (nWalls)
+		log << "Flat vertical surfaces (walls, fences) excluded: " << nWalls << " (" << nCells << " voxels)\n";
+	return out;
+}
+
 static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progressFn, const ExternalGround* ground)
 {
 	const size_t n = in.n;
@@ -1010,11 +1216,15 @@ static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progre
 				res.hag[i] = pts[i][2] - dtm.height(pts[i][0], pts[i][1]);
 		});
 
+		// ---- 2b. walls, fences: flat vertical surfaces are neither stems nor trees
+		const std::vector<char> wallVox = detectWalls(vox.centroid, vh, p, nThreads, log);
+		const bool anyWall = std::find(wallVox.begin(), wallVox.end(), 1) != wallVox.end();
+
 		// ---- 3. stem detection
 		progress(15, "Stem detection: features");
 		std::vector<uint32_t> band;
 		for (size_t i = 0; i < n; ++i)
-			if (res.hag[i] > p.stemMinH && res.hag[i] < p.stemMaxH)
+			if (res.hag[i] > p.stemMinH && res.hag[i] < p.stemMaxH && !(anyWall && wallVox[vox.pointVoxel[i]]))
 				band.push_back(uint32_t(i));
 		VoxelGrid sg = voxelize(pts, &band, p.stemSampling, false, origin);
 		std::vector<uint32_t>().swap(band);
@@ -1590,7 +1800,7 @@ static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progre
 		std::vector<uint32_t> nodeOf(nv, std::numeric_limits<uint32_t>::max());
 		std::vector<uint32_t> nodes;
 		for (size_t i = 0; i < nv; ++i)
-			if (vh[i] >= p.groundTolerance)
+			if (vh[i] >= p.groundTolerance && !wallVox[i])
 			{
 				nodeOf[i] = uint32_t(nodes.size());
 				nodes.push_back(uint32_t(i));
@@ -2165,6 +2375,8 @@ static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progre
 		progress(95, "Writing labels");
 		res.treeId.assign(n, 0);
 		res.cls.assign(n, CLS_GROUND);
+		if (anyWall)
+			res.wall.assign(n, 0);
 		parallelFor(n, nThreads, [&](size_t b, size_t e) {
 			for (size_t i = b; i < e; ++i)
 			{
@@ -2172,7 +2384,13 @@ static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progre
 				uint32_t nd = nodeOf[v];
 				if (nd == NONE)
 				{
-					res.cls[i] = CLS_GROUND;
+					if (anyWall && wallVox[v])
+					{
+						res.cls[i] = CLS_UNCLASSIFIED;
+						res.wall[i] = 1;
+					}
+					else
+						res.cls[i] = CLS_GROUND;
 					continue;
 				}
 				res.cls[i] = ncls[nd];
@@ -3375,6 +3593,56 @@ static Analysis analyzeImpl(const PointsIn& in, const int32_t* treeId, const uin
 // =====================================================================================
 // splitting one (merged) tree
 
+StemRedetection redetectStem(const double* xyz, size_t n, const uint8_t* isTree, const Params& base)
+{
+	StemRedetection out;
+	std::ostringstream log;
+	out.cls.assign(n, CLS_CROWN);
+	out.wall.assign(n, 0);
+	for (int attempt = 0; attempt < 2 && !out.stemFound; ++attempt)
+	{
+		Params p = base;
+		p.minTreeHeight = 1.0;
+		if (attempt == 1)
+		{
+			// more sensitive (occluded trunks)
+			p.minVerticality = std::max(0.6, base.minVerticality - 0.07);
+			p.minStemLength = std::max(0.5, base.minStemLength * 0.6);
+			p.maxStemBaseH = base.maxStemBaseH + 1.0;
+		}
+		Result r = segment(xyz, n, p);
+		if (r.cancelled || r.cls.size() != n)
+			break;
+		std::map<int32_t, size_t> cnt;
+		for (size_t i = 0; i < n; ++i)
+			if (isTree[i] && r.cls[i] == CLS_STEM && r.treeId[i] > 0)
+				++cnt[r.treeId[i]];
+		if (!r.wall.empty())
+			for (size_t i = 0; i < n; ++i)
+				out.wall[i] = isTree[i] && r.wall[i];
+		if (cnt.empty())
+			continue;
+		auto best = std::max_element(cnt.begin(), cnt.end(), [](const std::pair<const int32_t, size_t>& a, const std::pair<const int32_t, size_t>& b) { return a.second < b.second; });
+		for (size_t i = 0; i < n; ++i)
+			if (isTree[i] && r.cls[i] == CLS_STEM && r.treeId[i] == best->first)
+				out.cls[i] = CLS_STEM;
+		out.stemFound = true;
+		log << "Stem found" << (attempt ? " (sensitive detection)" : "") << ": " << best->second << " points";
+		if (cnt.size() > 1)
+			log << ", other trunk candidates ignored: " << cnt.size() - 1;
+		log << "\n";
+	}
+	if (!out.stemFound)
+		log << "No stem found\n";
+	size_t nw = 0;
+	for (auto w : out.wall)
+		nw += w;
+	if (nw)
+		log << "Wall / fence points: " << nw << "\n";
+	out.log = log.str();
+	return out;
+}
+
 std::vector<int32_t> splitTree(const double* xyz, size_t n, const uint8_t* isTree, int parts, const Params& base, std::string& logOut)
 {
 	std::ostringstream log;
@@ -4281,6 +4549,7 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 		res.treeId.assign(n, 0);
 		res.cls.assign(n, CLS_UNCLASSIFIED);
 		res.hag.assign(n, 0.f);
+		bool anyWall = false;
 		std::vector<uint8_t> clsTree(n, 0);
 		std::vector<int32_t> owner(n, -1); // tile that assigned the tree id
 		int32_t nextId = 0;
@@ -4377,6 +4646,13 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 					{
 						res.cls[i] = r.cls[k];
 						res.hag[i] = r.hag[k];
+						if (!r.wall.empty() && r.wall[k])
+						{
+							if (!anyWall)
+								res.wall.assign(n, 0);
+							anyWall = true;
+							res.wall[i] = 1;
+						}
 					}
 					if (r.treeId[k] > 0)
 					{
@@ -4395,7 +4671,12 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 		// final classes: tree points take the class from the tile that owns the tree
 		for (size_t i = 0; i < n; ++i)
 		{
-			if (res.treeId[i] > 0)
+			if (anyWall && res.wall[i])
+			{
+				res.treeId[i] = 0;
+				res.cls[i] = CLS_UNCLASSIFIED;
+			}
+			else if (res.treeId[i] > 0)
 				res.cls[i] = clsTree[i];
 			else if (res.cls[i] == CLS_STEM || res.cls[i] == CLS_CROWN)
 				res.cls[i] = CLS_UNCLASSIFIED; // tree whose base lies in another tile but which that tile did not claim

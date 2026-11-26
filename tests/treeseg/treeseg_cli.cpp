@@ -90,7 +90,7 @@ int main(int argc, char** argv)
 #define P(name) if (k == #name) p.name = decltype(p.name)(v);
 		P(voxelSize) P(dtmCell) P(dtmWindow) P(dtmMaxStep) P(groundTolerance) P(stemSampling) P(stemMinH) P(stemMaxH) P(normalRadius)
 		P(minVerticality) P(minStemLength) P(maxStemBaseH) P(maxStemWidth) P(stemMergeDist) P(stemMergeGap) P(graphRadius) P(graphK)
-		P(gapPenalty) P(descentMin) P(descentRounds) P(stemDuplicateDist) P(understoryHeight) P(understoryDist) P(minTreeHeight) P(detectStemlessTrees) P(numThreads)
+		P(gapPenalty) P(descentMin) P(descentRounds) P(stemDuplicateDist) P(understoryHeight) P(understoryDist) P(minTreeHeight) P(detectStemlessTrees) P(numThreads) P(wallFilter) P(wallMinWidth) P(wallMinHeight) P(wallTolerance)
 		P(aerial) P(topMergeDip) P(topMergeRel)
 #undef P
 	}
@@ -128,6 +128,8 @@ int main(int argc, char** argv)
 	std::ofstream(pre + "_id.bin", std::ios::binary).write(reinterpret_cast<const char*>(r.treeId.data()), n * 4);
 	std::ofstream(pre + "_cls.bin", std::ios::binary).write(reinterpret_cast<const char*>(r.cls.data()), n);
 	std::ofstream(pre + "_hag.bin", std::ios::binary).write(reinterpret_cast<const char*>(r.hag.data()), n * 4);
+	if (!r.wall.empty())
+		std::ofstream(pre + "_wall.bin", std::ios::binary).write(reinterpret_cast<const char*>(r.wall.data()), n);
 	std::ofstream(pre + "_trees.csv") << treeseg::treesToCSV(r.trees);
 	if (!dxfPath.empty())
 	{

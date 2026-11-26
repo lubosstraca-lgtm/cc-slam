@@ -468,7 +468,7 @@ QString perCloudPath(QString path, const QString& cloudName, size_t cloudCount, 
 }
 
 // command line:
-// -TREESEG [-VOXEL v] [-MIN_TREE_HEIGHT h] [-UNDERSTORY_HEIGHT h] [-FIRST_ID n] [-CSV file] [-DXF file] [-PDF file]
+// -TREESEG [-VOXEL v] [-MIN_TREE_HEIGHT h] [-UNDERSTORY_HEIGHT h] [-NO_WALLS] [-FIRST_ID n] [-CSV file] [-DXF file] [-PDF file]
 struct CommandTreeSeg : public ccCommandLineInterface::Command
 {
 	CommandTreeSeg() : ccCommandLineInterface::Command("TreeSeg", "TREESEG") {}
@@ -531,6 +531,12 @@ struct CommandTreeSeg : public ccCommandLineInterface::Command
 				if (!takeNum(tmp))
 					return cmd.error("Invalid -FIRST_ID value");
 				firstId = std::max(1, int(tmp));
+			}
+			else if (ccCommandLineInterface::IsCommand(arg, "NO_WALLS"))
+			{
+				// keep flat vertical surfaces (walls, fences) in the segmentation
+				cmd.arguments().pop_front();
+				p.wallFilter = false;
 			}
 			else if (ccCommandLineInterface::IsCommand(arg, "JOINT"))
 			{

@@ -24,6 +24,10 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QKeyEvent>
+#include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QTextEdit>
 #include <QMainWindow>
 #include <QLabel>
 #include <QPushButton>
@@ -85,7 +89,7 @@ public:
 	{
 		CCVector3 P;
 		int id;
-		int state; // 0 normal, 1 active, 2 flagged by QC
+		int state; // 0 normal, 1 active, 2 flagged by QC, 3 reviewed
 	};
 	TreeLabelsDrawable() : ccHObject("TreeSeg numbers") {}
 	std::vector<Item> items;
@@ -100,7 +104,7 @@ protected:
 		context.display->getGLCameraParameters(cam);
 		QFont font = context.display->getTextDisplayFont();
 		font.setBold(true);
-		const ccColor::Rgba white(255, 255, 255, 255), yellow(255, 255, 0, 255), red(255, 80, 80, 255);
+		const ccColor::Rgba white(255, 255, 255, 255), yellow(255, 255, 0, 255), red(255, 80, 80, 255), green(90, 230, 90, 255);
 		for (const Item& it : items)
 		{
 			CCVector3d Q;
@@ -108,7 +112,7 @@ protected:
 			cam.project(it.P, Q, &inside);
 			if (!inside)
 				continue;
-			const ccColor::Rgba& c = it.state == 1 ? yellow : (it.state == 2 ? red : white);
+			const ccColor::Rgba& c = it.state == 1 ? yellow : (it.state == 2 ? red : (it.state == 3 ? green : white));
 			context.display->displayText(QString::number(it.id), int(Q.x), int(Q.y), ccGenericGLDisplay::ALIGN_HMIDDLE | ccGenericGLDisplay::ALIGN_VMIDDLE, 0.55f,
 			                             &c, &font);
 		}
@@ -129,9 +133,13 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	m_qcInfo->setWordWrap(true);
 	m_qcInfo->setStyleSheet("color: #d03030;");
 	m_btnNextQc = button("Ďalší podozrivý", "Prejsť na ďalší strom, ktorý kontrola kvality označila (zoradené podľa závažnosti)");
-	auto* recalcQc = button("Prepočítať", "Znova spustiť kontrolu kvality (po úpravách)");
-	m_showNumbers = new QCheckBox("Čísla stromov v 3D");
+	auto* recalcQc = button("Prepočítať", "Po úpravách: u zmenených stromov znova nájde kmeň (body stien a plotov vyradí),\n"
+	                                      "prepočíta výšku, DBH, os kmeňa a kontrolu kvality.");
+	m_showNumbers = new QCheckBox("Čísla stromov");
 	m_showNumbers->setChecked(true);
+	m_showStem = new QCheckBox("Os kmeňa a DBH");
+	m_showStem->setChecked(true);
+	m_showStem->setToolTip("Os kmeňa (červená) a kruh DBH (modrý) aktívneho stromu tak, ako pôjdu do DXF");
 	m_hLimit = new QCheckBox("Len výška");
 	m_hLimit->setToolTip("Polygón zoberie len body v tomto rozsahu výšky nad terénom (napr. bez podrastu)");
 	m_hFrom = new QDoubleSpinBox;
@@ -175,8 +183,9 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	m_surround->setToolTip("Šírka okolia okolo aktívneho stromu");
 	m_surround->setEnabled(false);
 
-	m_btnPick = modeButton("Vybrať", "Klik na bod stromu = aktívny strom");
-	m_btnPoly = modeButton("Polygón", "Ľavý klik = bod polygónu, pravý klik = uzavrieť (Esc = zrušiť). Kamera je počas kreslenia zamknutá.");
+	m_btnPick = modeButton("Vybrať", "Klik na bod stromu = aktívny strom. Kamera sa dá otáčať. (Medzerník: prepnúť na polygón)");
+	m_btnPoly = modeButton("Polygón", "Ľavý klik = bod polygónu, pravý klik = uzavrieť, Esc = zrušiť.\n"
+	                                  "Kamera je počas kreslenia zamknutá – medzerník prepína polygón a otáčanie (ako Trim v CloudCompare).");
 	m_btnMerge = modeButton("Pripojiť", "Klik na iný strom ho pripojí k aktívnemu stromu");
 	auto* modes = new QButtonGroup(this);
 	modes->setExclusive(true);
@@ -184,9 +193,18 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	modes->addButton(m_btnPoly);
 	modes->addButton(m_btnMerge);
 
-	m_btnToActive = button("→ Aktívny", "Body v polygóne priradiť aktívnemu stromu");
-	m_btnToNew = button("→ Nový strom", "Z bodov v polygóne vytvoriť nový strom");
-	m_btnToUnder = button("→ Podrast", "Body v polygóne preradiť do podrastu");
+	m_btnInside = modeButton("Vnútri", "Akcia platí pre body vnútri polygónu (Tab prepína)");
+	m_btnOutside = modeButton("Vonku", "Akcia platí pre body aktívneho stromu mimo polygónu (Tab prepína); susedné stromy sa nemenia.\n"
+	                                    "Napr. obkresliť korunu a kmeň a → Nezaradené odstráni zo stromu stenu alebo živý plot,\n"
+	                                    "→ Nový strom oddelí zvyšok ako samostatný strom.");
+	auto* sides = new QButtonGroup(this);
+	sides->setExclusive(true);
+	sides->addButton(m_btnInside);
+	sides->addButton(m_btnOutside);
+	m_btnInside->setChecked(true);
+	m_btnToActive = button("→ Aktívny (1)", "Body priradiť aktívnemu stromu");
+	m_btnToNew = button("→ Nový strom (2)", "Z bodov vytvoriť nový strom");
+	m_btnToUncl = button("→ Nezaradené (3)", "Body nepatria žiadnemu stromu: TreeID 0, TreeClass 0 (stena, plot, kríky, …)");
 
 	m_splitParts = new QSpinBox;
 	m_splitParts->setRange(0, 20);
@@ -196,7 +214,12 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	auto* renum = button("Prečíslovať…", "Prečíslovať všetky stromy podľa polohy");
 	auto* delTree = button("Zrušiť strom", "Aktívny strom prestane byť stromom: body budú nezaradené (TreeID 0, TreeClass 0), nie podrast.\n"
 	                                      "Napr. stĺp, budova alebo iný objekt, ktorý nie je strom ani podrast.");
-	m_btnUndo = button("Späť", "Vrátiť poslednú úpravu");
+	auto* stemBtn = button("Prepočítať kmeň", "Aktívny strom: znova nájsť kmeň (aj keď nebol upravený), vyradiť body stien a plotov,\n"
+	                                         "prepočítať výšku, DBH a os kmeňa");
+	m_btnReviewed = button("✓ Skontrolovaný (K)", "Označiť aktívny strom ako skontrolovaný – Ďalší podozrivý ho preskočí.\n"
+	                                             "Uloží sa do mračna (metadata, formát BIN).");
+	m_btnReviewed->setCheckable(true);
+	m_btnUndo = button("Späť", "Vrátiť poslednú úpravu (Ctrl+Z)");
 	auto* done = button("Hotovo", "Ukončiť editor (úpravy zostanú v TreeID)");
 
 	auto line = [&]() {
@@ -218,10 +241,21 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	mode->addWidget(m_btnPick);
 	mode->addWidget(m_btnPoly);
 	mode->addWidget(m_btnMerge);
+	auto* side = new QHBoxLayout;
+	side->addWidget(new QLabel("Body:"));
+	side->addWidget(m_btnInside);
+	side->addWidget(m_btnOutside);
 	auto* poly = new QHBoxLayout;
 	poly->addWidget(m_btnToActive);
 	poly->addWidget(m_btnToNew);
-	poly->addWidget(m_btnToUnder);
+	poly->addWidget(m_btnToUncl);
+	auto* stemRow = new QHBoxLayout;
+	stemRow->addWidget(stemBtn);
+	stemRow->addWidget(m_btnReviewed);
+	auto* showRow = new QHBoxLayout;
+	showRow->addWidget(m_showNumbers);
+	showRow->addWidget(m_showStem);
+	showRow->addStretch();
 	auto* more = new QHBoxLayout;
 	more->addWidget(split);
 	more->addWidget(m_splitParts);
@@ -249,10 +283,12 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	v->addWidget(m_qcInfo);
 	v->addLayout(nav);
 	v->addLayout(view);
-	v->addWidget(m_showNumbers);
+	v->addLayout(showRow);
 	v->addLayout(qcRow);
+	v->addLayout(stemRow);
 	v->addWidget(line());
 	v->addLayout(mode);
+	v->addLayout(side);
 	v->addLayout(poly);
 	v->addLayout(hRow);
 	v->addWidget(line());
@@ -280,18 +316,19 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	connect(m_btnMerge, &QToolButton::clicked, this, [this]() { setMode(MODE_MERGE); });
 	connect(m_btnToActive, &QPushButton::clicked, this, [this]() { assignPolygon(m_active); });
 	connect(m_btnToNew, &QPushButton::clicked, this, [this]() { assignPolygon(-1); });
-	connect(m_btnToUnder, &QPushButton::clicked, this, [this]() { assignPolygon(0); });
+	connect(m_btnToUncl, &QPushButton::clicked, this, [this]() { assignPolygon(0); });
+	connect(m_btnInside, &QToolButton::clicked, this, [this]() { setOutside(false); });
+	connect(m_btnOutside, &QToolButton::clicked, this, [this]() { setOutside(true); });
+	connect(stemBtn, &QPushButton::clicked, this, &TreeEditTool::recomputeActiveStem);
+	connect(m_btnReviewed, &QPushButton::clicked, this, &TreeEditTool::toggleReviewed);
+	connect(m_showStem, &QCheckBox::toggled, this, [this](bool) {
+		updatePreview();
+		refresh();
+	});
 	connect(split, &QPushButton::clicked, this, &TreeEditTool::autoSplit);
 	connect(delTree, &QPushButton::clicked, this, &TreeEditTool::deleteActiveTree);
 	connect(m_btnNextQc, &QPushButton::clicked, this, &TreeEditTool::nextSuspicious);
-	connect(recalcQc, &QPushButton::clicked, this, [this]() {
-		if (computeQC())
-		{
-			updateLabels();
-			updateInfo(QString());
-			refresh();
-		}
-	});
+	connect(recalcQc, &QPushButton::clicked, this, &TreeEditTool::recompute);
 	connect(m_showNumbers, &QCheckBox::toggled, this, [this](bool on) {
 		if (m_labels)
 			m_labels->enabledLabels = on;
@@ -301,10 +338,11 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	connect(m_btnUndo, &QPushButton::clicked, this, &TreeEditTool::undo);
 	connect(done, &QPushButton::clicked, this, [this]() { stop(true); });
 
-	addOverriddenShortcut(Qt::Key_Escape);
-	addOverriddenShortcut(Qt::Key_PageUp);
-	addOverriddenShortcut(Qt::Key_PageDown);
-	connect(this, &ccOverlayDialog::shortcutTriggered, this, &TreeEditTool::onShortcut);
+	// keyboard: handled in eventFilter (Space, Tab, 1/2/3, K, F, Q, Ctrl+Z, PageUp/PageDown, Esc).
+	// The buttons don't take the focus, so the keys always reach the editor.
+	for (QAbstractButton* b : findChildren<QAbstractButton*>())
+		b->setFocusPolicy(Qt::NoFocus);
+	m_view->setFocusPolicy(Qt::NoFocus);
 
 	m_polyVertices = new ccPointCloud("TreeEdit polygon vertices");
 	m_poly = new ccPolyline(m_polyVertices);
@@ -316,12 +354,28 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	m_poly->setWidth(2);
 	m_labels = new TreeLabelsDrawable;
 	m_labels->setVisible(true);
+
+	auto makeLine = [](const char* name, const ccColor::Rgb& col) {
+		auto* v = new ccPointCloud(QString(name) + " vertices");
+		auto* l = new ccPolyline(v);
+		l->addChild(v);
+		l->setName(name);
+		l->setColor(col);
+		l->showColors(true);
+		l->setWidth(3);
+		l->setVisible(false);
+		return l;
+	};
+	m_axisLine = makeLine("TreeSeg stem axis", ccColor::red);
+	m_dbhCircle = makeLine("TreeSeg DBH", ccColor::Rgb(0, 200, 255));
 }
 
 TreeEditTool::~TreeEditTool()
 {
 	delete m_poly; // owns the vertices
 	delete m_labels;
+	delete m_axisLine;
+	delete m_dbhCircle;
 }
 
 bool TreeEditTool::setCloud(ccPointCloud* pc)
@@ -398,7 +452,16 @@ bool TreeEditTool::start()
 	m_associatedWin->setUnclosable(true);
 	m_associatedWin->addToOwnDB(m_poly);
 	m_associatedWin->addToOwnDB(m_labels);
+	m_topLevel.clear();
+	for (QWidget* w : QApplication::topLevelWidgets())
+		m_topLevel.insert(w);
+	qApp->installEventFilter(this);
+	m_associatedWin->addToOwnDB(m_axisLine);
+	m_associatedWin->addToOwnDB(m_dbhCircle);
 	clearPolygon();
+	loadReviewed();
+	m_dirty.clear();
+	m_geom.clear();
 
 	// height above ground (polygon height filter)
 	{
@@ -447,6 +510,9 @@ void TreeEditTool::stop(bool accepted)
 		m_associatedWin->setPickingMode(ccGLWindowInterface::DEFAULT_PICKING);
 		m_associatedWin->removeFromOwnDB(m_poly);
 		m_associatedWin->removeFromOwnDB(m_labels);
+		qApp->removeEventFilter(this);
+		m_associatedWin->removeFromOwnDB(m_axisLine);
+		m_associatedWin->removeFromOwnDB(m_dbhCircle);
 		m_associatedWin->setUnclosable(false);
 		m_associatedWin->displayNewMessage(QString(), ccGLWindowInterface::UPPER_CENTER_MESSAGE, false, 0, ccGLWindowInterface::MANUAL_SEGMENTATION_MESSAGE);
 	}
@@ -482,6 +548,8 @@ void TreeEditTool::stop(bool accepted)
 	m_trees.clear();
 	m_qc.clear();
 	m_qcValid = false;
+	m_geom.clear();
+	m_dirty.clear();
 	std::vector<float>().swap(m_hag);
 	if (m_labels)
 		m_labels->items.clear();
@@ -650,7 +718,7 @@ void TreeEditTool::updateLabels()
 		if (it == m_trees.end())
 			continue;
 		const TreeStat& T = it->second;
-		int state = (id == m_active) ? 1 : ((m_qcValid && m_qc.count(id) && treeseg::qcNeedsReview(m_qc[id])) ? 2 : 0);
+		int state = (id == m_active) ? 1 : (m_reviewed.count(id) ? 3 : ((m_qc.count(id) && treeseg::qcNeedsReview(m_qc[id])) ? 2 : 0));
 		m_labels->items.push_back({CCVector3(PointCoordinateType(T.topX), PointCoordinateType(T.topY), PointCoordinateType(T.maxZ + 0.5)), id, state});
 	}
 }
@@ -660,30 +728,48 @@ void TreeEditTool::updateInfo(const QString& msg)
 	if (m_active > 0 && m_trees.count(m_active))
 	{
 		const TreeStat& T = m_trees[m_active];
-		m_info->setText(QString("Strom %1   ·   výška ~%2 m   ·   %3 bodov").arg(m_active).arg(T.maxZ - T.minZ, 0, 'f', 1).arg(T.idx.size()));
+		auto g = m_geom.find(m_active);
+		QString t = QString("Strom %1").arg(m_active);
+		if (g != m_geom.end() && !m_dirty.count(m_active))
+		{
+			t += QString("  ·  výška %1 m").arg(g->second.height, 0, 'f', 1);
+			t += g->second.dbh > 0 ? QString("  ·  DBH %1 cm").arg(g->second.dbh * 100, 0, 'f', 0) : QString("  ·  bez DBH");
+		}
+		else
+			t += QString("  ·  výška ~%1 m").arg(T.maxZ - T.minZ, 0, 'f', 1);
+		t += QString("  ·  %1 bodov").arg(T.idx.size());
+		if (m_reviewed.count(m_active))
+			t += "  ✓";
+		m_info->setText(t);
 	}
 	else
 		m_info->setText(QString("Žiadny aktívny strom (%1 stromov)").arg(m_trees.size()));
 	if (!msg.isNull())
 		m_status->setText(msg);
 	{
-		int nFlagged = 0;
+		int nFlagged = 0, nOpen = 0;
 		for (auto& kv : m_qc)
-			nFlagged += treeseg::qcNeedsReview(kv.second);
+			if (treeseg::qcNeedsReview(kv.second) && m_trees.count(kv.first))
+			{
+				++nFlagged;
+				nOpen += !m_reviewed.count(kv.first);
+			}
 		uint32_t f = (m_active > 0 && m_qc.count(m_active)) ? m_qc[m_active] : 0;
 		QString t;
-		if (!m_qcValid)
-			t = "Kontrola kvality nie je aktuálna – stlač Prepočítať.";
-		else if (f)
+		if (!m_dirty.empty())
+			t = QString("Zmenené stromy: %1 – stlač Prepočítať.").arg(m_dirty.size());
+		else if (f && !m_reviewed.count(m_active))
 			t = "⚠ " + qcText(f);
 		m_qcInfo->setText(t);
 		m_qcInfo->setVisible(!t.isEmpty());
-		m_btnNextQc->setText(m_qcValid ? QString("Ďalší podozrivý (%1)").arg(nFlagged) : QString("Ďalší podozrivý"));
+		m_btnNextQc->setText(QString("Ďalší podozrivý (%1 / %2)").arg(nOpen).arg(nFlagged));
+		m_btnReviewed->setChecked(m_active > 0 && m_reviewed.count(m_active));
+		m_btnReviewed->setEnabled(m_active > 0);
 	}
 	bool ready = polygonReady();
 	m_btnToActive->setEnabled(ready && m_active > 0);
 	m_btnToNew->setEnabled(ready);
-	m_btnToUnder->setEnabled(ready);
+	m_btnToUncl->setEnabled(ready);
 	m_btnUndo->setEnabled(!m_undo.empty());
 	m_btnUndo->setText(m_undo.empty() ? "Späť" : QString("Späť (%1)").arg(m_undo.size()));
 }
@@ -705,6 +791,7 @@ void TreeEditTool::setActive(int id, bool zoom)
 	else
 		updateLabels();
 	updateInfo(QString());
+	updatePreview();
 	if (zoom)
 		zoomToActive();
 	refresh();
@@ -758,16 +845,17 @@ void TreeEditTool::setMode(Mode m)
 	{
 		m_associatedWin->setPickingMode(ccGLWindowInterface::NO_PICKING);
 		m_associatedWin->setInteractionMode(ccGLWindowInterface::INTERACT_SEND_ALL_SIGNALS);
-		m_associatedWin->displayNewMessage("Polygón: ľavý klik = bod, pravý klik = uzavrieť, Esc = zrušiť", ccGLWindowInterface::UPPER_CENTER_MESSAGE,
-		                                   false, 3600, ccGLWindowInterface::MANUAL_SEGMENTATION_MESSAGE);
-		updateInfo("Nakresli polygón. Kamera je zamknutá – na otáčanie prepni na 'Vybrať'.");
+		m_associatedWin->displayNewMessage(QString("Polygón (%1): ľavý klik = bod, pravý klik = uzavrieť, Esc = zrušiť, medzerník = otáčanie")
+		                                       .arg(m_outside ? "VONKU" : "vnútri"),
+		                                   ccGLWindowInterface::UPPER_CENTER_MESSAGE, false, 3600, ccGLWindowInterface::MANUAL_SEGMENTATION_MESSAGE);
+		updateInfo("Nakresli polygón. Kamera je zamknutá – medzerník prepne na otáčanie.");
 	}
 	else
 	{
 		m_associatedWin->doReleaseMouse();
 		m_associatedWin->setInteractionMode(ccGLWindowInterface::MODE_TRANSFORM_CAMERA);
 		m_associatedWin->setPickingMode(ccGLWindowInterface::POINT_PICKING);
-		m_associatedWin->displayNewMessage(m == MODE_PICK ? "Editor stromov: klik = výber stromu" : "Editor stromov: klik na strom = pripojiť k aktívnemu",
+		m_associatedWin->displayNewMessage(m == MODE_PICK ? "Editor stromov: klik = výber stromu, medzerník = polygón" : "Editor stromov: klik na strom = pripojiť k aktívnemu",
 		                                   ccGLWindowInterface::UPPER_CENTER_MESSAGE, false, 3600, ccGLWindowInterface::MANUAL_SEGMENTATION_MESSAGE);
 		updateInfo(m == MODE_PICK ? "Klikni na strom." : QString("Klikni na strom, ktorý sa má pripojiť k stromu %1.").arg(m_active));
 	}
@@ -882,16 +970,88 @@ void TreeEditTool::onRightClick(int, int)
 	}
 	m_poly->setClosed(true);
 	m_associatedWin->redraw(true, false);
-	updateInfo(QString("Polygón hotový – priraď body: aktívnemu stromu %1, novému stromu alebo podrastu.").arg(m_active));
+	updateInfo(QString("Polygón hotový – body %1: 1 → aktívny strom %2, 2 → nový strom, 3 → nezaradené. Tab = vnútri / vonku.")
+	               .arg(m_outside ? "VONKU" : "vnútri")
+	               .arg(m_active));
 }
 
-void TreeEditTool::onShortcut(int key)
+void TreeEditTool::setOutside(bool outside)
 {
-	switch (key)
+	m_outside = outside;
+	m_btnInside->setChecked(!outside);
+	m_btnOutside->setChecked(outside);
+	m_poly->setColor(outside ? ccColor::Rgb(255, 120, 0) : ccColor::yellow);
+	if (m_mode == MODE_POLYGON && m_associatedWin)
+	{
+		m_associatedWin->displayNewMessage(QString("Polygón (%1): ľavý klik = bod, pravý klik = uzavrieť, Esc = zrušiť, medzerník = otáčanie")
+		                                       .arg(m_outside ? "VONKU" : "vnútri"),
+		                                   ccGLWindowInterface::UPPER_CENTER_MESSAGE, false, 3600, ccGLWindowInterface::MANUAL_SEGMENTATION_MESSAGE);
+		m_associatedWin->redraw(true, false);
+	}
+	updateInfo(outside ? "Polygón platí pre body aktívneho stromu VONKU." : "Polygón platí pre zobrazené body vnútri.");
+}
+
+bool TreeEditTool::editorKey(const QKeyEvent* k) const
+{
+	const Qt::KeyboardModifiers mods = k->modifiers() & ~Qt::KeypadModifier;
+	switch (k->key())
+	{
+	case Qt::Key_Z:
+		return mods == Qt::ControlModifier;
+	case Qt::Key_Space:
+	case Qt::Key_Tab:
+	case Qt::Key_1:
+	case Qt::Key_2:
+	case Qt::Key_3:
+	case Qt::Key_K:
+	case Qt::Key_F:
+	case Qt::Key_Q:
+	case Qt::Key_PageUp:
+	case Qt::Key_PageDown:
+	case Qt::Key_Escape:
+		return mods == Qt::NoModifier;
+	default:
+		return false;
+	}
+}
+
+void TreeEditTool::handleKey(const QKeyEvent* k)
+{
+	switch (k->key())
 	{
 	case Qt::Key_Escape:
 		clearPolygon();
 		updateInfo("Polygón zrušený.");
+		break;
+	case Qt::Key_Space:
+		setMode(m_mode == MODE_POLYGON ? MODE_PICK : MODE_POLYGON);
+		break;
+	case Qt::Key_Tab:
+		setOutside(!m_outside);
+		break;
+	case Qt::Key_1:
+		if (polygonReady() && m_active > 0)
+			assignPolygon(m_active);
+		break;
+	case Qt::Key_2:
+		if (polygonReady())
+			assignPolygon(-1);
+		break;
+	case Qt::Key_3:
+		if (polygonReady())
+			assignPolygon(0);
+		break;
+	case Qt::Key_K:
+		toggleReviewed();
+		break;
+	case Qt::Key_F:
+		zoomToActive();
+		break;
+	case Qt::Key_Q:
+		nextSuspicious();
+		break;
+	case Qt::Key_Z:
+		undo();
 		break;
 	case Qt::Key_PageUp:
 		stepActive(-1);
@@ -904,12 +1064,41 @@ void TreeEditTool::onShortcut(int key)
 	}
 }
 
+bool TreeEditTool::eventFilter(QObject* obj, QEvent* e)
+{
+	if (m_processing && (e->type() == QEvent::ShortcutOverride || e->type() == QEvent::KeyPress))
+	{
+		auto* k = static_cast<QKeyEvent*>(e);
+		// application-wide filter: the keys work wherever the focus is in the main window (3D view, DB tree, ...),
+		// except while typing a value or when another window / dialog is active
+		QWidget* fw = QApplication::focusWidget();
+		const bool typing = qobject_cast<QLineEdit*>(fw) || qobject_cast<QAbstractSpinBox*>(fw) || qobject_cast<QTextEdit*>(fw) ||
+		                    qobject_cast<QPlainTextEdit*>(fw);
+		const bool ourWindow = !QApplication::activeModalWidget() && !QApplication::activePopupWidget() &&
+		                       (!QApplication::activeWindow() || QApplication::activeWindow() == m_app->getMainWindow() ||
+		                        QApplication::activeWindow() == window());
+		if (!typing && ourWindow && editorKey(k))
+		{
+			if (e->type() == QEvent::ShortcutOverride)
+				e->accept(); // CloudCompare's own shortcuts must not take these keys
+			else if (!k->isAutoRepeat() || k->key() == Qt::Key_PageUp || k->key() == Qt::Key_PageDown)
+				handleKey(k);
+			return true;
+		}
+	}
+	// the base class handles only the top-level windows it was installed on (not every object of the application)
+	if (!obj->isWidgetType() || !m_topLevel.count(static_cast<QWidget*>(obj)))
+		return false;
+	return ccOverlayDialog::eventFilter(obj, e);
+}
+
 // ------------------------------------------------------------------ edits
 
 void TreeEditTool::beginChange(Change& c, const QString& what)
 {
 	c.what = what;
 	c.oldActive = m_active;
+	c.oldReviewed = m_reviewed;
 }
 
 void TreeEditTool::record(Change& c, unsigned i)
@@ -919,7 +1108,7 @@ void TreeEditTool::record(Change& c, unsigned i)
 	c.oldCls.push_back(m_sfCls ? m_sfCls->getValue(i) : 0.f);
 }
 
-void TreeEditTool::commit(Change& c)
+void TreeEditTool::commit(Change& c, bool markDirty)
 {
 	if (c.idx.empty())
 	{
@@ -928,17 +1117,38 @@ void TreeEditTool::commit(Change& c)
 	}
 	QString what = c.what;
 	size_t cnt = c.idx.size();
+	if (markDirty)
+		for (size_t k = 0; k < c.idx.size(); ++k)
+		{
+			int a = std::isfinite(c.oldId[k]) ? int(std::lround(c.oldId[k])) : 0, b = idAt(c.idx[k]);
+			if (a > 0)
+				m_dirty.insert(a);
+			if (b > 0)
+				m_dirty.insert(b);
+		}
 	m_undo.push_back(std::move(c));
-	m_qcValid = false;
 	m_sfId->computeMinAndMax();
 	if (m_sfCls)
 		m_sfCls->computeMinAndMax();
 	rebuildStats();
+	for (auto it = m_dirty.begin(); it != m_dirty.end();)
+		it = m_trees.count(*it) ? std::next(it) : m_dirty.erase(it);
+	m_qcValid = m_dirty.empty();
 	updateColors();
 	updateVisibility();
 	updateInfo(QString("%1 (%2 bodov)").arg(what).arg(cnt));
 	m_app->dispToConsole("[TreeSeg] " + what);
+	updatePreview();
 	refresh();
+}
+
+void TreeEditTool::forgetTree(int id)
+{
+	m_dirty.erase(id);
+	m_geom.erase(id);
+	m_qc.erase(id);
+	if (m_reviewed.erase(id))
+		saveReviewed();
 }
 
 void TreeEditTool::assignPolygon(int target)
@@ -958,7 +1168,14 @@ void TreeEditTool::assignPolygon(int target)
 	const auto& vis = m_cloud->getTheVisibilityArray();
 	const bool useH = m_hLimit->isChecked() && m_hag.size() == n;
 	const float hFrom = float(m_hFrom->value()), hTo = float(m_hTo->value());
-	std::vector<char> inside(n, 0);
+	const bool outside = m_outside;
+	const int active = m_active;
+	if (outside && (active <= 0 || !m_trees.count(active)))
+	{
+		updateInfo("Vonku platí pre body aktívneho stromu – najprv vyber strom.");
+		return;
+	}
+	std::vector<char> sel(n, 0);
 	{
 		unsigned th = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
 		std::vector<std::thread> pool;
@@ -968,18 +1185,23 @@ void TreeEditTool::assignPolygon(int target)
 				unsigned b = t * chunk, e = std::min(n, b + chunk);
 				for (unsigned i = b; i < e; ++i)
 				{
+					// only the displayed points; outside: only the active tree is trimmed (neighbours stay intact)
 					if (!vis.empty() && vis[i] != CCCoreLib::POINT_VISIBLE)
+						continue;
+					if (outside && idAt(i) != active)
 						continue;
 					if (useH && (m_hag[i] < hFrom || m_hag[i] > hTo))
 						continue;
 					CCVector3d Q;
 					bool inFrustum = false;
 					camera.project(*m_cloud->getPoint(i), Q, &inFrustum);
-					if (!inFrustum)
-						continue;
-					CCVector2 p(PointCoordinateType(Q.x - half_w), PointCoordinateType(Q.y - half_h));
-					if (CCCoreLib::ManualSegmentationTools::isPointInsidePoly(p, poly))
-						inside[i] = 1;
+					bool in = false;
+					if (inFrustum)
+					{
+						CCVector2 p(PointCoordinateType(Q.x - half_w), PointCoordinateType(Q.y - half_h));
+						in = CCCoreLib::ManualSegmentationTools::isPointInsidePoly(p, poly);
+					}
+					sel[i] = (in != outside) ? 1 : 0;
 				}
 			});
 		for (auto& t : pool)
@@ -987,21 +1209,22 @@ void TreeEditTool::assignPolygon(int target)
 	}
 	int newId = target;
 	QString what;
+	const QString where = outside ? QString("stromu %1 mimo polygónu").arg(active) : QString("v polygóne");
 	if (target < 0)
 	{
 		newId = (m_trees.empty() ? 0 : m_trees.rbegin()->first) + 1;
-		what = QString("Nový strom %1").arg(newId);
+		what = QString("Nový strom %1 (body %2)").arg(newId).arg(where);
 	}
 	else if (target == 0)
-		what = "Body preradené do podrastu";
+		what = QString("Body %1 nezaradené").arg(where);
 	else
-		what = QString("Body priradené stromu %1").arg(target);
+		what = QString("Body %1 priradené stromu %2").arg(where).arg(target);
 
 	Change c;
 	beginChange(c, what);
 	for (unsigned i = 0; i < n; ++i)
 	{
-		if (!inside[i])
+		if (!sel[i])
 			continue;
 		int k = clsAt(i);
 		if (k == treeseg::CLS_GROUND)
@@ -1013,23 +1236,28 @@ void TreeEditTool::assignPolygon(int target)
 				continue;
 			record(c, i);
 			m_sfId->setValue(i, ScalarType(newId));
-			if (m_sfCls && (k == treeseg::CLS_UNDERSTORY || k == treeseg::CLS_UNCLASSIFIED))
+			// a point taken from elsewhere is crown until the stem is found again (Prepočítať)
+			if (m_sfCls && k != treeseg::CLS_CROWN)
 				m_sfCls->setValue(i, ScalarType(treeseg::CLS_CROWN));
 		}
 		else
 		{
-			if (id == 0 && k == treeseg::CLS_UNDERSTORY)
+			if (id == 0 && k == treeseg::CLS_UNCLASSIFIED)
 				continue;
 			record(c, i);
 			m_sfId->setValue(i, 0);
 			if (m_sfCls)
-				m_sfCls->setValue(i, ScalarType(treeseg::CLS_UNDERSTORY));
+				m_sfCls->setValue(i, ScalarType(treeseg::CLS_UNCLASSIFIED));
 		}
 	}
 	clearPolygon();
 	if (target < 0 && !c.idx.empty())
 		m_active = newId;
 	commit(c);
+	// like Trim in CloudCompare: the polygon is done, the camera can rotate again (Space = next polygon)
+	const QString msg = m_status->text();
+	setMode(MODE_PICK);
+	updateInfo(msg + "  (medzerník = ďalší polygón)");
 }
 
 void TreeEditTool::deleteActiveTree()
@@ -1054,6 +1282,8 @@ void TreeEditTool::deleteActiveTree()
 	auto nx = std::next(it);
 	m_active = nx != m_trees.end() ? nx->first : (it != m_trees.begin() ? std::prev(it)->first : 0);
 	commit(c);
+	forgetTree(id);
+	updateInfo(QString());
 }
 
 void TreeEditTool::mergeInto(int otherId)
@@ -1069,6 +1299,8 @@ void TreeEditTool::mergeInto(int otherId)
 		m_sfId->setValue(i, ScalarType(m_active));
 	}
 	commit(c);
+	forgetTree(otherId);
+	updateInfo(QString());
 }
 
 void TreeEditTool::autoSplit()
@@ -1174,7 +1406,33 @@ void TreeEditTool::renumber()
 	}
 	if (m_active > 0)
 		m_active = to[m_active];
-	commit(c);
+	for (auto it = to.begin(); it != to.end();)
+		it = it->first == it->second ? to.erase(it) : std::next(it);
+	c.remap = to;
+	auto remapKeys = [&](auto& m) {
+		std::decay_t<decltype(m)> r;
+		for (auto& kv : m)
+		{
+			auto t = to.find(kv.first);
+			r[t != to.end() ? t->second : kv.first] = kv.second;
+		}
+		m.swap(r);
+	};
+	auto remapSet = [&](std::set<int>& m) {
+		std::set<int> r;
+		for (int v : m)
+		{
+			auto t = to.find(v);
+			r.insert(t != to.end() ? t->second : v);
+		}
+		m.swap(r);
+	};
+	remapKeys(m_qc);
+	remapKeys(m_geom);
+	remapSet(m_dirty);
+	remapSet(m_reviewed);
+	saveReviewed();
+	commit(c, false);
 }
 
 void TreeEditTool::undo()
@@ -1185,18 +1443,53 @@ void TreeEditTool::undo()
 	m_undo.pop_back();
 	for (size_t k = 0; k < c.idx.size(); ++k)
 	{
+		if (c.remap.empty())
+		{
+			int a = idAt(c.idx[k]), b = std::isfinite(c.oldId[k]) ? int(std::lround(c.oldId[k])) : 0;
+			if (a > 0)
+				m_dirty.insert(a);
+			if (b > 0)
+				m_dirty.insert(b);
+		}
 		m_sfId->setValue(c.idx[k], c.oldId[k]);
 		if (m_sfCls)
 			m_sfCls->setValue(c.idx[k], c.oldCls[k]);
 	}
+	if (!c.remap.empty())
+	{
+		// renumbering undone: move the per-tree data back to the old numbers
+		std::map<int, int> back;
+		for (auto& kv : c.remap)
+			back[kv.second] = kv.first;
+		auto remapKeys = [&](auto& m) {
+			std::decay_t<decltype(m)> r;
+			for (auto& kv : m)
+			{
+				auto t = back.find(kv.first);
+				r[t != back.end() ? t->second : kv.first] = kv.second;
+			}
+			m.swap(r);
+		};
+		remapKeys(m_qc);
+		remapKeys(m_geom);
+		std::set<int> d;
+		for (int v : m_dirty)
+			d.insert(back.count(v) ? back[v] : v);
+		m_dirty.swap(d);
+	}
+	m_reviewed = c.oldReviewed;
+	saveReviewed();
 	m_active = c.oldActive;
-	m_qcValid = false;
 	m_sfId->computeMinAndMax();
 	if (m_sfCls)
 		m_sfCls->computeMinAndMax();
 	rebuildStats();
+	for (auto it = m_dirty.begin(); it != m_dirty.end();)
+		it = m_trees.count(*it) ? std::next(it) : m_dirty.erase(it);
+	m_qcValid = m_dirty.empty();
 	updateColors();
 	updateVisibility();
+	updatePreview();
 	updateInfo("Vrátené: " + c.what);
 	m_app->dispToConsole("[TreeSeg] Vrátené: " + c.what);
 	refresh();
@@ -1246,12 +1539,21 @@ bool TreeEditTool::computeQC()
 	if (!ok || an.cancelled)
 		return false;
 	m_qc.clear();
+	m_geom.clear();
 	int flagged = 0;
 	for (auto& g : an.trees)
 	{
 		m_qc[g.info.id] = g.info.qc;
 		flagged += treeseg::qcNeedsReview(g.info.qc);
+		Geom ge;
+		ge.height = g.info.height;
+		ge.dbh = g.info.dbh;
+		ge.dbhC = CCVector3d(g.info.dbhX, g.info.dbhY, g.info.dbhZ);
+		for (auto& a : g.axis)
+			ge.axis.emplace_back(a[0], a[1], a[2]);
+		m_geom[g.info.id] = ge;
 	}
+	m_dirty.clear();
 	m_qcValid = true;
 	m_app->dispToConsole(QString("[TreeSeg] Kontrola kvality: %1 z %2 stromov na kontrolu").arg(flagged).arg(an.trees.size()));
 	return true;
@@ -1259,15 +1561,15 @@ bool TreeEditTool::computeQC()
 
 void TreeEditTool::nextSuspicious()
 {
-	if (!m_qcValid && !computeQC())
+	if (m_qc.empty() && !computeQC())
 		return;
 	std::vector<std::pair<int, int>> list; // (-severity, id)
 	for (auto& kv : m_qc)
-		if (treeseg::qcNeedsReview(kv.second) && m_trees.count(kv.first))
+		if (treeseg::qcNeedsReview(kv.second) && m_trees.count(kv.first) && !m_reviewed.count(kv.first))
 			list.push_back({-treeseg::qcSeverity(kv.second), kv.first});
 	if (list.empty())
 	{
-		updateInfo("Kontrola kvality nenašla žiadne podozrivé stromy.");
+		updateInfo("Žiadne neskontrolované podozrivé stromy.");
 		updateLabels();
 		refresh();
 		return;
@@ -1285,4 +1587,317 @@ void TreeEditTool::nextSuspicious()
 	m_lastQcTree = list[k].second;
 	setActive(list[k].second, true);
 	updateInfo(QString("Podozrivý strom %1 z %2").arg(k + 1).arg(list.size()));
+}
+
+// ------------------------------------------------------------------ stems & parameters
+
+void TreeEditTool::recompute()
+{
+	if (!m_dirty.empty())
+	{
+		recomputeTrees(m_dirty, true);
+		return;
+	}
+	if (computeQC())
+	{
+		updateLabels();
+		updateInfo("Kontrola kvality prepočítaná.");
+		updatePreview();
+		refresh();
+	}
+}
+
+void TreeEditTool::recomputeActiveStem()
+{
+	if (m_active <= 0 || !m_trees.count(m_active))
+	{
+		updateInfo("Najprv vyber strom.");
+		return;
+	}
+	recomputeTrees({m_active}, true);
+}
+
+bool TreeEditTool::recomputeTrees(std::set<int> ids, bool redetect)
+{
+	for (auto it = ids.begin(); it != ids.end();)
+		it = m_trees.count(*it) ? std::next(it) : ids.erase(it);
+	if (ids.empty())
+		return true;
+	const unsigned n = m_cloud->size();
+
+	// every tree with the terrain and the unassigned points around it (2 m): the whole extent of a
+	// wall next to the tree is needed to recognise it
+	struct Sub
+	{
+		int id;
+		double x0, y0, x1, y1;
+		std::vector<unsigned> idx;
+		std::vector<uint8_t> isTree;
+		// results
+		treeseg::StemRedetection sr;
+		bool hasGeom = false;
+		treeseg::TreeGeometry geom;
+	};
+	std::vector<Sub> subs;
+	std::map<int, size_t> subOf;
+	for (int id : ids)
+	{
+		const TreeStat& T = m_trees[id];
+		Sub s;
+		s.id = id;
+		s.x0 = T.minX - 2;
+		s.y0 = T.minY - 2;
+		s.x1 = T.maxX + 2;
+		s.y1 = T.maxY + 2;
+		subOf[id] = subs.size();
+		subs.push_back(std::move(s));
+	}
+	for (unsigned i = 0; i < n; ++i)
+	{
+		const int id = idAt(i);
+		auto it = id > 0 ? subOf.find(id) : subOf.end();
+		if (it != subOf.end())
+		{
+			subs[it->second].idx.push_back(i);
+			subs[it->second].isTree.push_back(1);
+			continue;
+		}
+		if (id > 0)
+			continue; // other trees
+		if (!redetect && m_sfCls && clsAt(i) != treeseg::CLS_GROUND)
+			continue;
+		const CCVector3* P = m_cloud->getPoint(i);
+		for (Sub& s : subs)
+			if (P->x >= s.x0 && P->x <= s.x1 && P->y >= s.y0 && P->y <= s.y1)
+			{
+				s.idx.push_back(i);
+				s.isTree.push_back(0);
+			}
+	}
+
+	const treeseg::Params p = savedSegmentationParams(m_app->getMainWindow());
+	std::string log;
+	QString err;
+	bool ok = runWithProgress(
+	    m_app->getMainWindow(), redetect ? "Prepočet kmeňov a parametrov stromov" : "Parametre stromov",
+	    [&](const treeseg::ProgressFn& pf) {
+		    for (size_t k = 0; k < subs.size(); ++k)
+		    {
+			    Sub& s = subs[k];
+			    if (pf && !pf(int(100.0 * k / subs.size()), "Strom " + std::to_string(s.id)))
+				    return;
+			    const size_t m = s.idx.size();
+			    std::vector<double> xyz(3 * m);
+			    std::vector<int32_t> tid(m);
+			    std::vector<uint8_t> cls(m);
+			    for (size_t q = 0; q < m; ++q)
+			    {
+				    const CCVector3* P = m_cloud->getPoint(s.idx[q]);
+				    xyz[3 * q] = P->x;
+				    xyz[3 * q + 1] = P->y;
+				    xyz[3 * q + 2] = P->z;
+				    tid[q] = s.isTree[q] ? s.id : 0;
+				    if (s.isTree[q])
+					    cls[q] = uint8_t(m_sfCls ? clsAt(s.idx[q]) : int(treeseg::CLS_CROWN));
+				    else
+					    cls[q] = uint8_t(m_sfCls ? clsAt(s.idx[q]) : int(treeseg::CLS_GROUND));
+			    }
+			    if (redetect)
+			    {
+				    s.sr = treeseg::redetectStem(xyz.data(), m, s.isTree.data(), p);
+				    log += "Strom " + std::to_string(s.id) + ": " + s.sr.log;
+				    for (size_t q = 0; q < m; ++q)
+				    {
+					    if (!s.isTree[q])
+						    continue;
+					    if (s.sr.wall[q])
+					    {
+						    tid[q] = 0;
+						    cls[q] = treeseg::CLS_UNCLASSIFIED;
+					    }
+					    else if (s.sr.stemFound)
+						    cls[q] = s.sr.cls[q];
+				    }
+			    }
+			    treeseg::AnalysisParams ap;
+			    ap.computeSkeleton = false;
+			    ap.crownLayerStep = 0;
+			    treeseg::Analysis an = treeseg::analyzeTrees(xyz.data(), m, tid.data(), cls.data(), ap);
+			    for (auto& g : an.trees)
+				    if (g.info.id == s.id)
+				    {
+					    s.geom = g;
+					    s.hasGeom = true;
+				    }
+		    }
+	    },
+	    err);
+	for (const QString& l : QString::fromStdString(log).split('\n', Qt::SkipEmptyParts))
+		m_app->dispToConsole("[TreeSeg] " + l);
+	if (!ok)
+	{
+		updateInfo("Prepočet zlyhal alebo bol zrušený. " + err);
+		return false;
+	}
+
+	// apply the new stem classes, take the wall points out of the trees
+	Change c;
+	size_t walls = 0, noStem = 0;
+	beginChange(c, QString("Kmene prepočítané (%1 %2)").arg(subs.size()).arg(subs.size() == 1 ? "strom" : "stromov"));
+	for (Sub& s : subs)
+	{
+		if (!redetect)
+			continue;
+		noStem += !s.sr.stemFound;
+		for (size_t q = 0; q < s.idx.size(); ++q)
+		{
+			if (!s.isTree[q])
+				continue;
+			const unsigned i = s.idx[q];
+			if (s.sr.wall[q])
+			{
+				record(c, i);
+				m_sfId->setValue(i, 0);
+				if (m_sfCls)
+					m_sfCls->setValue(i, ScalarType(treeseg::CLS_UNCLASSIFIED));
+				++walls;
+			}
+			else if (s.sr.stemFound && m_sfCls && clsAt(i) != s.sr.cls[q])
+			{
+				record(c, i);
+				m_sfCls->setValue(i, ScalarType(s.sr.cls[q]));
+			}
+		}
+	}
+	// parameters and quality flags of these trees
+	for (Sub& s : subs)
+	{
+		m_dirty.erase(s.id);
+		if (!s.hasGeom)
+		{
+			m_geom.erase(s.id);
+			continue;
+		}
+		Geom g;
+		g.height = s.geom.info.height;
+		g.dbh = s.geom.info.dbh;
+		g.dbhC = CCVector3d(s.geom.info.dbhX, s.geom.info.dbhY, s.geom.info.dbhZ);
+		for (auto& a : s.geom.axis)
+			g.axis.emplace_back(a[0], a[1], a[2]);
+		m_geom[s.id] = g;
+		// "edge of the data" needs the whole cloud: keep the flag from the last full check
+		uint32_t q = s.geom.info.qc & ~uint32_t(treeseg::QC_EDGE);
+		auto old = m_qc.find(s.id);
+		if (old != m_qc.end())
+			q |= old->second & treeseg::QC_EDGE;
+		m_qc[s.id] = q;
+	}
+	m_qcValid = m_dirty.empty();
+	QString msg = c.what;
+	if (walls)
+		msg += QString(", %1 bodov stien / plotov vyradených").arg(walls);
+	if (noStem)
+		msg += QString(", bez nájdeného kmeňa: %1 (triedy ponechané)").arg(noStem);
+	c.what = msg;
+	if (!c.idx.empty())
+		commit(c, false); // logs the message
+	else
+	{
+		updateColors();
+		updateLabels();
+		m_app->dispToConsole("[TreeSeg] " + msg);
+	}
+	updatePreview();
+	updateInfo(msg);
+	refresh();
+	return true;
+}
+
+void TreeEditTool::updatePreview()
+{
+	if (!m_axisLine || !m_dbhCircle)
+		return;
+	auto setLine = [](ccPolyline* l, const std::vector<CCVector3>& pts, bool closed) {
+		auto* v = static_cast<ccPointCloud*>(l->getAssociatedCloud());
+		v->clear();
+		l->clear();
+		if (pts.size() < 2 || !v->reserve(unsigned(pts.size())) || !l->reserve(unsigned(pts.size())))
+		{
+			l->setVisible(false);
+			return;
+		}
+		for (auto& P : pts)
+			v->addPoint(P);
+		l->addPointIndex(0, unsigned(pts.size()));
+		l->setClosed(closed);
+		v->invalidateBoundingBox();
+		l->invalidateBoundingBox();
+		l->setVisible(true);
+	};
+	std::vector<CCVector3> axis, circle;
+	auto it = m_geom.find(m_active);
+	if (m_showStem->isChecked() && it != m_geom.end() && !m_dirty.count(m_active))
+	{
+		const Geom& g = it->second;
+		for (auto& a : g.axis)
+			axis.emplace_back(PointCoordinateType(a.x), PointCoordinateType(a.y), PointCoordinateType(a.z));
+		if (g.dbh > 0)
+			for (int k = 0; k < 48; ++k)
+			{
+				double t = 6.283185307179586 * k / 48;
+				circle.emplace_back(PointCoordinateType(g.dbhC.x + 0.5 * g.dbh * std::cos(t)), PointCoordinateType(g.dbhC.y + 0.5 * g.dbh * std::sin(t)),
+				                    PointCoordinateType(g.dbhC.z));
+			}
+	}
+	setLine(m_axisLine, axis, false);
+	setLine(m_dbhCircle, circle, true);
+}
+
+// ------------------------------------------------------------------ reviewed trees
+
+static const char* kReviewedKey = "TreeSeg.ReviewedTrees";
+
+void TreeEditTool::loadReviewed()
+{
+	m_reviewed.clear();
+	if (!m_cloud)
+		return;
+	for (const QString& t : m_cloud->getMetaData(kReviewedKey).toString().split(',', Qt::SkipEmptyParts))
+	{
+		bool ok = false;
+		int id = t.trimmed().toInt(&ok);
+		if (ok && id > 0)
+			m_reviewed.insert(id);
+	}
+}
+
+void TreeEditTool::saveReviewed()
+{
+	if (!m_cloud)
+		return;
+	QStringList l;
+	for (int id : m_reviewed)
+		l << QString::number(id);
+	if (l.isEmpty())
+		m_cloud->removeMetaData(kReviewedKey);
+	else
+		m_cloud->setMetaData(kReviewedKey, l.join(','));
+}
+
+void TreeEditTool::toggleReviewed()
+{
+	if (m_active <= 0 || !m_trees.count(m_active))
+	{
+		updateInfo("Najprv vyber strom.");
+		return;
+	}
+	const bool on = !m_reviewed.count(m_active);
+	if (on)
+		m_reviewed.insert(m_active);
+	else
+		m_reviewed.erase(m_active);
+	saveReviewed();
+	updateLabels();
+	updateInfo(QString("Strom %1 %2").arg(m_active).arg(on ? "označený ako skontrolovaný." : "už nie je označený ako skontrolovaný."));
+	refresh();
 }

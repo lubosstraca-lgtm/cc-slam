@@ -52,6 +52,13 @@ struct Params
 	double minTreeHeight = 3.0;       // [m] smaller "trees" are reclassified as understory
 	bool   detectStemlessTrees = true;// tall clusters without detected stem become trees
 
+	// --- walls (flat vertical surfaces: walls, concrete fences, cars) ---
+	// A planar patch wider than a trunk can't be a trunk: it is neither a stem nor a part of a tree.
+	bool   wallFilter = true;
+	double wallMinWidth = 1.2;        // [m] min horizontal extent of the planar patch
+	double wallMinHeight = 1.0;       // [m] min vertical extent
+	double wallTolerance = 0.04;      // [m] RMS distance to the plane (SLAM noise, double walls)
+
 	// --- DBH ---
 	double dbhHeight = 1.3;           // [m]
 	double dbhBand = 0.15;            // [m] half thickness of the DBH slice
@@ -133,6 +140,7 @@ struct Result
 	std::vector<int32_t> treeId;      // per input point, 0 = no tree
 	std::vector<uint8_t> cls;         // per input point, PointClass
 	std::vector<float>   hag;         // per input point, height above ground
+	std::vector<uint8_t> wall;        // per input point, 1 = flat vertical surface (wall filter); empty if none
 	std::vector<TreeInfo> trees;
 	Raster dtm;                       // terrain model
 	Raster understory;                // understory occupancy (0.5 m)
@@ -266,6 +274,18 @@ std::vector<float> heightAboveGround(const float* xyz, size_t n, const uint8_t* 
 // the ground points around it (for the terrain model). parts <= 0: automatic.
 // Returns per point: -1 (not a tree point) or the part index 0..k-1.
 std::vector<int32_t> splitTree(const double* xyz, size_t n, const uint8_t* isTree, int parts, const Params& p, std::string& log);
+
+// Stem detection repeated on one (manually edited) tree. xyz: the tree points (isTree = 1) and the
+// terrain around them (isTree = 0). Returns per point CLS_STEM / CLS_CROWN for the tree points
+// (the trunk with the most stem points wins) and flags points of flat vertical surfaces (walls).
+struct StemRedetection
+{
+	std::vector<uint8_t> cls;  // per input point (tree points only meaningful)
+	std::vector<uint8_t> wall; // per input point, 1 = wall / fence (not a part of the tree)
+	bool stemFound = false;
+	std::string log;
+};
+StemRedetection redetectStem(const double* xyz, size_t n, const uint8_t* isTree, const Params& p);
 
 // helper for output
 std::string treesToCSV(const std::vector<TreeInfo>& trees, char sep = ';');

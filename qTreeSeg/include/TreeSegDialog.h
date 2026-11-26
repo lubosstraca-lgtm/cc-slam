@@ -137,6 +137,10 @@ private:
 	QDoubleSpinBox* m_underDist;
 	QDoubleSpinBox* m_minTreeH;
 	QCheckBox* m_stemless;
+	QCheckBox* m_wallFilter;
+	QDoubleSpinBox* m_wallWidth;
+	QDoubleSpinBox* m_wallHeight;
+	QDoubleSpinBox* m_wallTol;
 	QCheckBox* m_addHag;
 	QCheckBox* m_split;
 	QCheckBox* m_splitUnder;

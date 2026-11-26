@@ -75,16 +75,25 @@ Spracuje viac súborov za sebou (LAS, LAZ, PLY, BIN, E57, TXT…) bez ručného 
 ### 4. Editor stromov
 Interaktívny nástroj priamo v 3D okne (panel vpravo hore). Úpravy sa zapisujú priamo do `TreeID` a `TreeClass`.
 
-- **Čísla stromov v 3D** pri vrchole každého zobrazeného stromu. Aktívny strom má žlté číslo, stromy na kontrolu červené.
-- **Ďalší podozrivý**: prechádza stromy označené kontrolou kvality, od najzávažnejších. Pri aktívnom strome je červeno vypísaný dôvod. Po úpravách stačí stlačiť *Prepočítať*.
+- **Čísla stromov** pri vrchole každého zobrazeného stromu. Aktívny strom má žlté číslo, stromy na kontrolu červené, skontrolované zelené.
+- **Os kmeňa a DBH**: os kmeňa (červená) a kruh DBH (modrý) aktívneho stromu tak, ako pôjdu do DXF. V hlavičke panela je výška, DBH a počet bodov aktívneho stromu.
+- **Ďalší podozrivý** (Q): prechádza neskontrolované stromy označené kontrolou kvality, od najzávažnejších. Pri aktívnom strome je červeno vypísaný dôvod. Počítadlo ukazuje neskontrolované / všetky podozrivé.
+- **✓ Skontrolovaný** (K): označí aktívny strom ako skontrolovaný, *Ďalší podozrivý* ho preskočí. Zoznam sa ukladá do metadát mračna, takže vydrží aj po uložení do BIN a opätovnom otvorení.
+- **Prepočítať**: po úpravách u zmenených stromov znova nájde kmeň, vyradí body stien a plotov, prepočíta výšku, DBH, os kmeňa a kontrolu kvality. Body pridané k stromu polygónom alebo pripojením sa tak správne zaradia do kmeňa alebo koruny. Ak sa kmeň nenájde, triedy ostanú pôvodné.
+- **Prepočítať kmeň**: to isté pre aktívny strom, aj keď nebol upravený (napríklad keď sa k nemu pri segmentácii priradila časť steny a kmeň vyšiel zle).
 - **Výber stromu**: režim *Vybrať* a klik na bod stromu. Aktívny strom je žltý, ostatné majú náhodné farby, terén je hnedý a podrast tmavozelený. Tlačidlá ◀ ▶ (alebo PageUp / PageDown) prechádzajú stromy, *Priblížiť* zaostrí kameru na aktívny strom.
 - **Zobraziť**: všetko / len stromy / len aktívny strom / aktívny strom a jeho susedia / **aktívny strom a okolie**. Okolie ukáže všetky body do zadanej vzdialenosti od aktívneho stromu (predvolene 5 m) vrátane nepriradených bodov a podrastu, bez terénu. Keď sa našla len časť koruny, zvyšok sa doplní polygónom a tlačidlom **→ Aktívny**.
-- **Polygón** (ako nástroj Segment): ľavý klik pridá bod, pravý klik polygón uzavrie, Esc ho zruší. Body vo vnútri polygónu (len z práve zobrazených, cez celú hĺbku pohľadu, voliteľne len v rozsahu **výšky nad terénom**, napríklad 2–100 m bez podrastu) sa dajú priradiť tlačidlami **→ Aktívny**, **→ Nový strom** alebo **→ Podrast**. Terén sa polygónom nikdy nemení. Počas kreslenia je kamera zamknutá; na otáčanie sa prepni na *Vybrať*.
+- **Polygón** (ako Trim v CloudCompare): ľavý klik pridá bod, pravý klik polygón uzavrie, Esc ho zruší. **Medzerník** prepína polygón a otáčanie kamery; po vykonaní akcie sa polygón vypne a kamera sa dá znova otáčať.
+  - **Vnútri**: zobrazené body vo vnútri polygónu (cez celú hĺbku pohľadu).
+  - **Vonku** (Tab prepína): body **aktívneho stromu** mimo polygónu; susedné stromy sa nemenia. Obkreslíš korunu a kmeň a zvyšok (stena, živý plot, cudzia vetva) odstrániš alebo oddelíš ako nový strom.
+  - Akcie: **→ Aktívny** (1), **→ Nový strom** (2), **→ Nezaradené** (3, `TreeID` 0, `TreeClass` 0). Voliteľne len body v rozsahu **výšky nad terénom**, napríklad 2–100 m. Terén sa polygónom nikdy nemení.
 - **Pripojiť**: klik na iný strom ho pripojí k aktívnemu.
 - **Rozdeliť**: automaticky rozdelí aktívny strom (počet častí alebo „auto“).
 - **Zrušiť strom**: aktívny strom prestane byť stromom a jeho body budú nezaradené (`TreeID` 0, `TreeClass` 0), nie podrast. Hodí sa napríklad pre stĺp alebo budovu. V LAS klasifikácii budú mať triedu 1.
 - **Prečíslovať…**: prečísluje stromy od zadaného čísla podľa polohy (zo severu na juh, zo západu na východ).
-- **Späť** vráti ľubovoľný počet krokov. **Hotovo** editor ukončí a obnoví pôvodné farby mračna.
+- **Späť** (Ctrl+Z) vráti ľubovoľný počet krokov. **Hotovo** editor ukončí a obnoví pôvodné farby mračna.
+
+Klávesy: medzerník polygón / otáčanie, Tab vnútri / vonku, 1 / 2 / 3 akcia polygónu, PageUp / PageDown predchádzajúci / ďalší strom, F priblížiť, Q ďalší podozrivý, K skontrolovaný, Ctrl+Z späť, Esc zrušiť polygón. Klávesy nefungujú, kým sa píše hodnota do políčka.
 
 ### Kontrola kvality (QC)
 
@@ -99,6 +108,9 @@ Interaktívny nástroj priamo v 3D okne (panel vpravo hore). Úpravy sa zapisuj�
 | `OKRAJ` | OK | strom zasahuje k okraju mračna; len informatívne, do kontroly sa nepočíta |
 
 `TreeQC` je bitová maska (1 BK, 2 SK, 4 VV, 8 DV, 16 OK, 32 FR, 64 NK). Kódy sú aj v CSV (stĺpec `QC`), v DXF (vrstva `QC_KONTROLA`) a v PDF.
+
+### Steny a ploty
+Rovná zvislá plocha širšia ako kmeň (stena budovy, betónový plot, bok auta) nemôže byť kmeň: aj kmeň s priemerom 1 m je na šírke 1,2 m zjavne zakrivený. Takéto plochy sa pri segmentácii nájdu ešte pred hľadaním kmeňov. Ich body nebudú kmeňom ani súčasťou stromu a ostanú nezaradené (LAS trieda 1). Nastavenie v skupine *Steny a ploty*: min. šírka (1,2 m), min. výška (1 m) a tolerancia roviny (RMS 4 cm, pri zdvojených stenách po drifte SLAM väčšia). V príkazovom riadku sa filter vypína prepínačom `-NO_WALLS`. Pletivo ani živý plot sa takto nenájdu, lebo nie sú súvislá rovina. Tie sa čistia v editore polygónom (*Vonku → Nezaradené*).
 
 ### Kroviny a husto zarastené plochy
 Podrast je vegetácia nižšia ako *Výška podrastu*, ktorá nepatrí žiadnemu stromu (kroviny, zmladenie, husté zárasty). Z bodov podrastu vyšších ako *Min. výška* (predvolene 0,3 m, tráva sa ignoruje) sa vytvorí mapa plôch v mriežke 0,5 m. Plochy bližšie ako *Spojiť do* (predvolene 1 m) sa spoja a menšie ako *Min. plocha* sa vynechajú. Každá plocha sa zakreslí ako **konvexný obal** a jeho lomy sú každý meter položené na terén. Ak je zvolený terén z leteckého lidaru, priemet ide na tento terén. Obaly, ktoré sa prekrývajú, sa spoja do jednej plochy. V PDF reporte je súhrn plôch krovín.
@@ -141,7 +153,7 @@ Každú položku je možné vypnúť.
 ### Príkazový riadok
 
 ```
-CloudCompare -SILENT -O mracno.laz [-O mracno2.laz] -TREESEG [-VOXEL 0.05] [-MIN_TREE_HEIGHT 3] [-UNDERSTORY_HEIGHT 2.5] [-TILE_POINTS 20] [-TILE_OVERLAP 12] [-FIRST_ID 1] [-JOINT] [-AERIAL] [-CSV stromy.csv] [-DXF stromy.dxf] [-PDF report.pdf] -SAVE_CLOUDS
+CloudCompare -SILENT -O mracno.laz [-O mracno2.laz] -TREESEG [-VOXEL 0.05] [-MIN_TREE_HEIGHT 3] [-UNDERSTORY_HEIGHT 2.5] [-TILE_POINTS 20] [-TILE_OVERLAP 12] [-FIRST_ID 1] [-NO_WALLS] [-JOINT] [-AERIAL] [-CSV stromy.csv] [-DXF stromy.dxf] [-PDF report.pdf] -SAVE_CLOUDS
 ```
 `-JOINT` spracuje všetky načítané mračná spolu (dlaždice jedného územia). `-AERIAL` je režim pre letecké skeny (dron, ALS); treba ho zadať pred `-VOXEL` a ďalšie parametre.
 

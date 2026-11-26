@@ -19,6 +19,7 @@ class ccPointCloud;
 class ccPolyline;
 class ccHObject;
 class QCheckBox;
+class QKeyEvent;
 class QComboBox;
 class QDoubleSpinBox;
 class TreeLabelsDrawable;
@@ -34,7 +35,7 @@ class ScalarField;
 //! Interactive tree editor (overlay tool in the 3D view)
 /** - pick a tree by clicking, previous / next, zoom
 	- view: everything / trees only / active tree / active tree + neighbours
-	- polygon (like the Segment tool): points inside go to the active tree, a new tree or understory
+	- polygon (like the Trim / Segment tool): points inside or outside go to the active tree, a new tree or are unassigned
 	- merge by clicking on another tree
 	- automatic split, renumbering, undo
 **/
@@ -52,6 +53,9 @@ public:
 	bool linkWith(ccGLWindowInterface* win) override;
 	bool start() override;
 	void stop(bool accepted) override;
+
+protected:
+	bool eventFilter(QObject* obj, QEvent* e) override;
 
 private:
 	enum Mode
@@ -80,6 +84,15 @@ private:
 		std::vector<unsigned> idx;
 		std::vector<float> oldId, oldCls;
 		int oldActive = 0;
+		std::set<int> oldReviewed;
+		std::map<int, int> remap; // renumbering (old -> new id)
+	};
+	//! stem / parameters of a tree from the last analysis (cloud coordinates)
+	struct Geom
+	{
+		double height = 0, dbh = 0;
+		CCVector3d dbhC;
+		std::vector<CCVector3d> axis;
 	};
 
 	// mouse / picking
@@ -87,14 +100,16 @@ private:
 	void onLeftClick(int x, int y);
 	void onRightClick(int x, int y);
 	void onMouseMoved(int x, int y, Qt::MouseButtons buttons);
-	void onShortcut(int key);
+	bool editorKey(const QKeyEvent* k) const;
+	void handleKey(const QKeyEvent* k);
 
 	void setMode(Mode m);
 	void clearPolygon();
 	bool polygonReady() const;
 
 	// edits
-	void assignPolygon(int target); // target: >0 tree id, 0 understory, -1 new tree
+	void assignPolygon(int target); // target: >0 tree id, 0 unassigned, -1 new tree
+	void setOutside(bool outside);
 	void mergeInto(int otherId);
 	void autoSplit();
 	void deleteActiveTree();
@@ -102,7 +117,19 @@ private:
 	void undo();
 	void beginChange(Change& c, const QString& what);
 	void record(Change& c, unsigned i);
-	void commit(Change& c);
+	void commit(Change& c, bool markDirty = true);
+	void forgetTree(int id);
+
+	// stems & parameters
+	bool recomputeTrees(std::set<int> ids, bool redetect);
+	void recompute();
+	void recomputeActiveStem();
+	void updatePreview();
+
+	// reviewed trees (stored in the cloud's metadata)
+	void toggleReviewed();
+	void loadReviewed();
+	void saveReviewed();
 
 	// state & display
 	int idAt(unsigned i) const;
@@ -149,6 +176,15 @@ private:
 	bool m_qcValid = false;
 	int m_lastQcTree = 0;
 	std::vector<float> m_hag; // height above ground per point (polygon height filter)
+	std::map<int, Geom> m_geom;
+	std::set<int> m_dirty;    // trees changed since their last analysis
+	std::set<int> m_reviewed; // trees marked as checked by the user
+	bool m_outside = false;   // polygon acts on the points outside
+	std::set<QWidget*> m_topLevel; // windows filtered by ccOverlayDialog
+
+	// preview of the stem axis and the DBH circle of the active tree
+	ccPolyline* m_axisLine = nullptr;
+	ccPolyline* m_dbhCircle = nullptr;
 
 	TreeLabelsDrawable* m_labels = nullptr;
 
@@ -157,6 +193,10 @@ private:
 	QLabel* m_qcInfo;
 	QPushButton* m_btnNextQc;
 	QCheckBox* m_showNumbers;
+	QCheckBox* m_showStem;
+	QToolButton* m_btnInside;
+	QToolButton* m_btnOutside;
+	QPushButton* m_btnReviewed;
 	QCheckBox* m_hLimit;
 	QDoubleSpinBox* m_hFrom;
 	QDoubleSpinBox* m_hTo;
@@ -168,7 +208,7 @@ private:
 	QToolButton* m_btnPoly;
 	QPushButton* m_btnToActive;
 	QPushButton* m_btnToNew;
-	QPushButton* m_btnToUnder;
+	QPushButton* m_btnToUncl;
 	QPushButton* m_btnUndo;
 	QSpinBox* m_splitParts;
 };

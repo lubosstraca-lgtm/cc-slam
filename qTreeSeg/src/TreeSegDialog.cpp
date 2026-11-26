@@ -471,6 +471,15 @@ TreeSegDialog::TreeSegDialog(QWidget* parent, const std::vector<ccPointCloud*>& 
 	m_underDist = spin(0.0, 10.0, 0.1, 2, "m", "... a ďalej od kmeňa je podrast. Cez podrast sa susedné stromy nespájajú.");
 	m_minTreeH = spin(0.5, 50.0, 0.5, 2, "m", "Nižšie stromy sa preradia do podrastu.");
 	m_stemless = new QCheckBox("Vytvoriť stromy aj z vysokých zhlukov bez nájdeného kmeňa");
+	m_wallFilter = new QCheckBox("Vylúčiť steny a ploty (rovinné zvislé plochy)");
+	m_wallFilter->setToolTip("Plocha, ktorá je na šírke väčšej ako kmeň rovná (stena, betónový plot, bok auta), nemôže byť kmeň.\n"
+	                         "Jej body nebudú kmeňom ani súčasťou stromu, ostanú nezaradené.");
+	m_wallWidth = spin(0.5, 10.0, 0.1, 1, "m", "Min. vodorovná šírka rovnej plochy. Menej ako ~1,2 m môže zachytiť aj veľmi hrubé kmene.");
+	m_wallHeight = spin(0.3, 10.0, 0.1, 1, "m", "Min. výška rovnej plochy.");
+	m_wallTol = spin(0.005, 0.2, 0.005, 3, "m", "Max. odchýlka od roviny (RMS). Šum SLAM, zdvojené steny po drifte → väčšia hodnota.");
+	connect(m_wallFilter, &QCheckBox::toggled, m_wallWidth, &QWidget::setEnabled);
+	connect(m_wallFilter, &QCheckBox::toggled, m_wallHeight, &QWidget::setEnabled);
+	connect(m_wallFilter, &QCheckBox::toggled, m_wallTol, &QWidget::setEnabled);
 	m_firstNumber = ispin(1, 999999, "Číslo prvého stromu (napr. pokračovanie existujúcej inventarizácie)");
 
 	m_addHag = new QCheckBox("Pridať scalar field 'HeightAboveGround'");
@@ -576,6 +585,13 @@ TreeSegDialog::TreeSegDialog(QWidget* parent, const std::vector<ccPointCloud*>& 
 	fUnd->addRow("Min. výška stromu", m_minTreeH);
 	fUnd->addRow(m_stemless);
 
+	auto* gWall = new QGroupBox("Steny a ploty");
+	auto* fWall = new QFormLayout(gWall);
+	fWall->addRow(m_wallFilter);
+	fWall->addRow("Min. šírka", m_wallWidth);
+	fWall->addRow("Min. výška", m_wallHeight);
+	fWall->addRow("Tolerancia roviny", m_wallTol);
+
 	auto* gOut = new QGroupBox("Výstup");
 	auto* vOut = new QVBoxLayout(gOut);
 	vOut->addWidget(m_addHag);
@@ -601,6 +617,7 @@ TreeSegDialog::TreeSegDialog(QWidget* parent, const std::vector<ccPointCloud*>& 
 	auto* right = new QVBoxLayout;
 	right->addWidget(gGrow);
 	right->addWidget(gUnd);
+	right->addWidget(gWall);
 	right->addStretch();
 	cols->addLayout(left);
 	cols->addLayout(right);
@@ -691,6 +708,10 @@ void TreeSegDialog::resetDefaults()
 	m_underDist->setValue(p.understoryDist);
 	m_minTreeH->setValue(p.minTreeHeight);
 	m_stemless->setChecked(p.detectStemlessTrees);
+	m_wallFilter->setChecked(p.wallFilter);
+	m_wallWidth->setValue(p.wallMinWidth);
+	m_wallHeight->setValue(p.wallMinHeight);
+	m_wallTol->setValue(p.wallTolerance);
 	m_firstNumber->setValue(1);
 	m_tileMillions->setValue(20);
 	m_tileOverlap->setValue(12);
@@ -815,6 +836,10 @@ treeseg::Params TreeSegDialog::params() const
 	p.understoryDist = m_underDist->value();
 	p.minTreeHeight = m_minTreeH->value();
 	p.detectStemlessTrees = m_stemless->isChecked();
+	p.wallFilter = m_wallFilter->isChecked();
+	p.wallMinWidth = m_wallWidth->value();
+	p.wallMinHeight = m_wallHeight->value();
+	p.wallTolerance = m_wallTol->value();
 	p.graphRadius = std::max(p.graphRadius, 2.0 * p.voxelSize);
 	p.aerial = m_dataType->currentIndex() == 1;
 	return p;
@@ -871,6 +896,10 @@ void TreeSegDialog::loadSettings(const QString& group)
 	ld(m_underH, "underH");
 	ld(m_underDist, "underDist");
 	ld(m_minTreeH, "minTreeH");
+	ld(m_wallWidth, "wallWidth");
+	ld(m_wallHeight, "wallHeight");
+	ld(m_wallTol, "wallTol");
+	m_wallFilter->setChecked(s.value("wallFilter", m_wallFilter->isChecked()).toBool());
 	ld(m_tileMillions, "tileMillions");
 	ld(m_tileOverlap, "tileOverlap");
 	m_stemless->setChecked(s.value("stemless", m_stemless->isChecked()).toBool());
@@ -926,6 +955,10 @@ void TreeSegDialog::saveSettings(const QString& group) const
 	s.setValue("underH", m_underH->value());
 	s.setValue("underDist", m_underDist->value());
 	s.setValue("minTreeH", m_minTreeH->value());
+	s.setValue("wallFilter", m_wallFilter->isChecked());
+	s.setValue("wallWidth", m_wallWidth->value());
+	s.setValue("wallHeight", m_wallHeight->value());
+	s.setValue("wallTol", m_wallTol->value());
 	s.setValue("tileMillions", m_tileMillions->value());
 	s.setValue("tileOverlap", m_tileOverlap->value());
 	s.setValue("stemless", m_stemless->isChecked());
