@@ -105,13 +105,42 @@ rozpätie, P5 / medián / P95, podiely bodov s odchýlkou do 2 / 5 / 10 / 20 mm 
 
 Terén sa dá vziať aj z iného mračna, napríklad z leteckého lidaru (body triedy 2). Výška sa dorovná na SLAM terén.
 
-V nástroji **Hrany a útvary** sa potom kliknutie na bod terénu nevyberie ako rovina, ale ako **terén** (prepínač „Klik na terén = terén“):
+V nástroji **Hrany a útvary** (režim **Exteriér**) sa potom kliknutie na bod terénu nevyberie ako rovina, ale ako **terén** (prepínač „Klik na terén = terén“):
 
 - **Hrana: stena + terén** = päta steny. Pozdĺž steny sa v pásiku terénu pred ňou (0,8 m) preloží profil, ktorý sa vytiahne až k stene. Výsledok je lomená čiara v rovine steny, ktorá kopíruje terén. Kde stena k terénu nesiaha (dvere, prejazd), sa čiara preruší.
 - **Útvar: steny + terén** (+ voliteľne strecha alebo strop) = obrys budovy položený na teréne. Rohy sú vo výške terénu a obrys dole medzi nimi sleduje terén. Či je terén zvonka alebo zvnútra obrysu, sa určí podľa kliknutia.
 - S „Ponechať prvú rovinu“ stačí kliknúť na terén raz a potom postupne na steny.
 
 Ak chceš z podlahy alebo terénu vybrať obyčajnú rovinu, prepínač vypni.
+
+Terén sa dá vziať z ľubovoľného poľa mračna: **SN Ground = 1** (Klasifikácia terénu) alebo **Classification = 2** (LAS klasifikácia, napríklad uložená z TreeSeg alebo z iného softvéru). Pole a hodnotu vyberieš v paneli nástroja.
+
+## Režim Interiér / Exteriér
+
+V hlavičke nástroja sa prepína režim a podľa neho sa ponúknu nástroje:
+
+- **Interiér:** hrana z 2 rovín, útvar, miestnosť jedným klikom, otvory v stene, odchýlky, sledovanie línie, potrubie.
+- **Exteriér:** hrana z 2 rovín a útvar (oba aj s terénom), sledovanie línie, potrubie / stĺp, odchýlky. Terén je len tu.
+
+## Sledovanie línie
+
+Klikni 2 body na línii, napríklad na pätu alebo hranu obrubníka, pätu steny alebo hranu schodu. Z okolia týchto bodov sa zoberie priečny profil mračna (obraz rezu cez líniu s bunkou 1 cm, ±25 cm). Línia sa potom sleduje oboma smermi:
+
+- Každých 10 cm sa mračno prereže kolmo na líniu a nájde sa posun, pri ktorom rez najlepšie sedí s naučeným profilom (normalizovaná krížová korelácia, presnosť pod 1 cm). Profil sa pomaly prispôsobuje, takže zvládne postupné zmeny.
+- Ostrejšia zmena smeru ako 12° na krok sa nezaobľuje, línia tam skončí.
+- Keď zhoda klesne pod *min. zhodu* na dlhšie ako *premostiť do*, línia skončí.
+
+Ďalšie kroky:
+
+- **Klik za koniec:** bod sa prichytí na líniu a zistí sa smer línie v ňom. Úsek medzi koncom a klikom sa dosleduje odzadu. Ak sa smer ostro zmenil, vloží sa roh (priesečník oboch úsekov). Potom sa línia sleduje ďalej.
+- **Klik na čiaru:** „odtiaľto znova“. Zvyšok línie sa oreže (časť ďalej od dvoch pôvodných bodov) a ďalší klik určí, kam pokračovať.
+- **Enter** uloží polylíniu (vrstva LINIE, zjednodušená s tolerenciou 1 cm), **Backspace** vráti posledný krok, **Esc** líniu zahodí.
+
+## Potrubie / valec
+
+Klik na rúru, stĺp alebo zábradlie: z normál okolia sa nájde os, priečny rez sa preloží kružnicou a valec sa sleduje pozdĺž osi. Pri každom kroku sa znovu prepočíta, takže prejde aj kolenami. Končí sa pri konci rúry, pri zmene priemeru o viac ako 20 % (redukcia, odbočka) alebo keď je rúra zakrytá na dlhšom úseku ako *premostiť do*.
+
+Výsledok obsahuje os ako polylíniu (vrstva POTRUBIA) a priemer v názve. Na vizuálnu kontrolu sa pridajú aj valce. Pracovné mračno má 2 cm voxel, takže rúry tenšie ako asi 5 cm sú na hranici možností.
 
 ## Spojenie rohov a export DXF
 

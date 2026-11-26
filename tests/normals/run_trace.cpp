@@ -1,0 +1,258 @@
+// Synthetic checks of the line tracer (curb foot along a curve with an occluded stretch) and of
+// the pipe follower (pipe with a 90 degree elbow, only the half facing the scanner visible).
+#include "TraceCore.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+#include <vector>
+
+using edgecore::Vertex;
+
+namespace
+{
+std::mt19937 rng(11);
+std::normal_distribution<float> noise(0.f, 0.003f);
+
+struct Cloud
+{
+	std::vector<float> xyz, nrm;
+	void add(double x, double y, double z, double nx, double ny, double nz)
+	{
+		xyz.insert(xyz.end(), {float(x) + noise(rng), float(y) + noise(rng), float(z) + noise(rng)});
+		const double l = std::sqrt(nx * nx + ny * ny + nz * nz);
+		nrm.insert(nrm.end(), {float(nx / l), float(ny / l), float(nz / l)});
+	}
+	size_t size() const { return xyz.size() / 3; }
+};
+
+// curb line: straight 6 m along +x, arc R = 8 m turning left by 60 deg, straight 5 m
+const double S1 = 6.0, R = 8.0, ANG = 60.0 * 3.14159265358979 / 180.0, S2 = R * ANG, S3 = 5.0, STOT = S1 + S2 + S3;
+void curbAt(double s, double& x, double& y, double& tx, double& ty)
+{
+	if (s <= S1)
+	{
+		x = s, y = 0, tx = 1, ty = 0;
+		return;
+	}
+	if (s <= S1 + S2)
+	{
+		const double a = (s - S1) / R;
+		x = S1 + R * std::sin(a), y = R * (1 - std::cos(a)), tx = std::cos(a), ty = std::sin(a);
+		return;
+	}
+	const double a = ANG;
+	const double x2 = S1 + R * std::sin(a), y2 = R * (1 - std::cos(a));
+	x = x2 + (s - S1 - S2) * std::cos(a), y = y2 + (s - S1 - S2) * std::sin(a), tx = std::cos(a), ty = std::sin(a);
+}
+
+double distToTruth(const Vertex& p)
+{
+	double best = 1e9;
+	for (double s = -0.5; s <= STOT + 0.5; s += 0.005)
+	{
+		double x, y, tx, ty;
+		curbAt(std::max(0.0, std::min(STOT, s)), x, y, tx, ty);
+		if (s < 0 || s > STOT)
+			x += tx * (s < 0 ? s : s - STOT), y += ty * (s < 0 ? s : s - STOT);
+		best = std::min(best, std::sqrt((p[0] - x) * (p[0] - x) + (p[1] - y) * (p[1] - y) + p[2] * p[2]));
+	}
+	return best;
+}
+} // namespace
+
+int main()
+{
+	int fails = 0;
+	// ------------------------------------------------------------------ curb
+	{
+		Cloud C;
+		const double h = 0.015, curbH = 0.14;
+		for (double s = -0.5; s <= STOT + 0.5; s += h)
+		{
+			if (s > 9.0 && s < 10.0)
+				continue; // a parked car hides 1 m of the curb (and the road there)
+			double x, y, tx, ty;
+			curbAt(std::max(0.0, std::min(STOT, s)), x, y, tx, ty);
+			if (s < 0 || s > STOT)
+				x += tx * (s < 0 ? s : s - STOT), y += ty * (s < 0 ? s : s - STOT);
+			const double lx = -ty, ly = tx; // left = sidewalk side
+			for (double w = 0.005; w <= 3.0; w += h) // road (to the right), cross-fall 2 % away from the curb
+				C.add(x - lx * w, y - ly * w, -0.02 * w, 0.02 * -lx, 0.02 * -ly, 1);
+			for (double z = 0.0; z <= curbH; z += h) // curb face toward the road
+				C.add(x, y, z, -lx, -ly, 0);
+			for (double w = 0.0; w <= 2.0; w += h) // sidewalk
+				C.add(x + lx * w, y + ly * w, curbH, 0, 0, 1);
+		}
+		edgecore::Index idx;
+		idx.build(C.xyz.data(), C.nrm.data(), C.size(), 0.02f);
+		edgecore::LineTraceParams p;
+		const Vertex a = {1.0, 0.0, 0.0}, b = {1.6, 0.0, 0.0};
+		edgecore::LineTemplate T = edgecore::makeLineTemplate(idx, a, b, p);
+		if (!T.ok)
+		{
+			printf("template failed: %s\n", T.error.c_str());
+			return 1;
+		}
+		const Vertex fwd = {1, 0, 0}, back = {-1, 0, 0};
+		edgecore::LineTemplate T2 = edgecore::mirroredTemplate(T);
+		edgecore::LineTraceResult F = edgecore::traceLine(idx, T, b, fwd, p);
+		// the parked car stops the line; a click beyond it (3 cm off the foot) continues it
+		if (F.stop == "no points" || F.stop == "lost")
+		{
+			const Vertex end = F.pts.empty() ? b : F.pts.back();
+			const Vertex prev = F.pts.size() > 4 ? F.pts[F.pts.size() - 5] : a;
+			double x, y, tx, ty;
+			curbAt(10.6, x, y, tx, ty);
+			const Vertex q = {x + 0.03 * ty, y - 0.03 * tx, 0.02};
+			const Vertex ed = {end[0] - prev[0], end[1] - prev[1], end[2] - prev[2]};
+			const edgecore::LineExtension X = edgecore::extendLine(idx, T, end, ed, q, p);
+			double addLen = 0;
+			Vertex pp = end;
+			for (const Vertex& v : X.pts)
+				addLen += std::sqrt((v[0] - pp[0]) * (v[0] - pp[0]) + (v[1] - pp[1]) * (v[1] - pp[1]) + (v[2] - pp[2]) * (v[2] - pp[2])), pp = v;
+			printf("  stopped at %.2f m (%s); click beyond the car: confidence %.2f, corner %d, added %.2f m (%s)\n", F.length, F.stop.c_str(),
+			       X.snapConfidence, X.corner, addLen, X.forward.stop.c_str());
+			F.length += addLen;
+			F.pts.insert(F.pts.end(), X.pts.begin(), X.pts.end());
+			F.stop = X.forward.stop;
+		}
+		const edgecore::LineTraceResult B = edgecore::traceLine(idx, T2, a, back, p);
+		double worst = 0, sum = 0;
+		for (const edgecore::LineTraceResult* r : {static_cast<const edgecore::LineTraceResult*>(&F), &B})
+			for (const Vertex& v : r->pts)
+			{
+				const double d = distToTruth(v);
+				worst = std::max(worst, d);
+				if (getenv("DBG") && d > 0.01)
+					printf("  dev %.4f at (%.3f %.3f %.3f)\n", d, v[0], v[1], v[2]);
+				sum += d;
+			}
+		const size_t nAll = F.pts.size() + B.pts.size();
+		printf("curb: points %zu, self score %.3f\n", C.size(), T.selfScore);
+		printf("  forward %.2f m (%s), backward %.2f m (%s), stations %zu, mean dev %.4f m, worst %.4f m\n", F.length, F.stop.c_str(), B.length,
+		       B.stop.c_str(), nAll, sum / double(std::max<size_t>(1, nAll)), worst);
+		if (F.length < STOT - 1.6 || B.length < 1.2 || worst > 0.035 || sum / double(std::max<size_t>(1, nAll)) > 0.003)
+			++fails;
+		// snapping a rough click onto the feature
+		Vertex q = {12.0, 0.0, 0.0};
+		{
+			double x, y, tx, ty;
+			curbAt(12.0, x, y, tx, ty);
+			q = {x - 0.03 * -ty, y - 0.03 * tx, 0.05}; // 3 cm off, 5 cm up
+			const float conf = edgecore::snapToLine(idx, T, Vertex{tx, ty, 0}, p, q);
+			printf("  snap: confidence %.2f, distance to the curb foot after snap %.4f m\n", conf, distToTruth(q));
+			if (distToTruth(q) > 0.015)
+				++fails;
+		}
+	}
+	// ------------------------------------------------------------------ sharp corner (L-shaped curb)
+	{
+		Cloud C;
+		const double h = 0.015, curbH = 0.14;
+		// sidewalk = {x <= 5, y >= 0}, road elsewhere; foot line (-1,0) -> (5,0) -> (5,5)
+		for (double x = -1.5; x <= 7.5; x += h)
+			for (double y = -2.5; y <= 5.5; y += h)
+			{
+				if (x <= 5 && y >= 0)
+					C.add(x, y, curbH, 0, 0, 1);
+				else
+					C.add(x, y, 0, 0, 0, 1);
+			}
+		for (double x = -1.5; x <= 5; x += h)
+			for (double z = 0; z <= curbH; z += h)
+				C.add(x, 0, z, 0, -1, 0);
+		for (double y = 0; y <= 5.5; y += h)
+			for (double z = 0; z <= curbH; z += h)
+				C.add(5, y, z, 1, 0, 0);
+		edgecore::Index idx;
+		idx.build(C.xyz.data(), C.nrm.data(), C.size(), 0.02f);
+		edgecore::LineTraceParams p;
+		edgecore::LineTemplate T = edgecore::makeLineTemplate(idx, Vertex{1, 0, 0}, Vertex{1.6, 0, 0}, p);
+		const edgecore::LineTraceResult F = edgecore::traceLine(idx, T, Vertex{1.6, 0, 0}, Vertex{1, 0, 0}, p);
+		const Vertex end = F.pts.empty() ? Vertex{1.6, 0, 0} : F.pts.back();
+		const edgecore::LineExtension X = edgecore::extendLine(idx, T, end, Vertex{1, 0, 0}, Vertex{5.02, 2.0, 0.01}, p);
+		double worst = 0, cornerErr = 1e9, ymax = 0;
+		for (const Vertex& v : X.pts)
+		{
+			const double d = v[1] < 0.05 ? std::fabs(v[1]) + std::fabs(v[2]) : std::fabs(v[0] - 5) + std::fabs(v[2]);
+			worst = std::max(worst, d);
+			ymax = std::max(ymax, v[1]);
+			cornerErr = std::min(cornerErr, std::hypot(v[0] - 5, v[1]));
+		}
+		printf("corner: first leg ends at x %.2f (%s), continuation: corner %d (closest vertex to the true corner %.3f m), reaches y %.2f (%s), worst %.4f\n", end[0],
+		       F.stop.c_str(), X.corner, cornerErr, ymax, X.forward.stop.c_str(), worst);
+		if (!X.corner || cornerErr > 0.02 || ymax < 5.0 || worst > 0.02)
+			++fails;
+	}
+	// ------------------------------------------------------------------ pipe with an elbow
+	{
+		Cloud C;
+		const double r = 0.08, bend = 0.25, z0 = 1.5;
+		const double sx = 1.5, sy = -3.0, sz = 1.0; // scanner
+		auto ring = [&](const Vertex& c, const Vertex& t) {
+			const Vertex ref = std::fabs(t[2]) < 0.9 ? Vertex{0, 0, 1} : Vertex{1, 0, 0};
+			Vertex e1 = {t[1] * ref[2] - t[2] * ref[1], t[2] * ref[0] - t[0] * ref[2], t[0] * ref[1] - t[1] * ref[0]};
+			const double l = std::sqrt(e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]);
+			for (double& v : e1)
+				v /= l;
+			const Vertex e2 = {t[1] * e1[2] - t[2] * e1[1], t[2] * e1[0] - t[0] * e1[2], t[0] * e1[1] - t[1] * e1[0]};
+			for (double ph = 0; ph < 2 * 3.14159265; ph += 0.012 / r)
+			{
+				const Vertex n = {std::cos(ph) * e1[0] + std::sin(ph) * e2[0], std::cos(ph) * e1[1] + std::sin(ph) * e2[1], std::cos(ph) * e1[2] + std::sin(ph) * e2[2]};
+				const Vertex p = {c[0] + r * n[0], c[1] + r * n[1], c[2] + r * n[2]};
+				if (n[0] * (sx - p[0]) + n[1] * (sy - p[1]) + n[2] * (sz - p[2]) <= 0)
+					continue; // back side not seen
+				C.add(p[0], p[1], p[2], n[0], n[1], n[2]);
+			}
+		};
+		for (double x = 0; x <= 3.0; x += 0.012)
+			ring({x, 0, z0}, {1, 0, 0});
+		for (double a = 0; a <= 3.14159265 / 2; a += 0.012 / bend)
+			ring({3.0 + bend * std::sin(a), bend * (1 - std::cos(a)), z0}, {std::cos(a), std::sin(a), 0});
+		for (double y = bend; y <= bend + 2.0; y += 0.012)
+			ring({3.0 + bend, y, z0}, {0, 1, 0});
+		for (double x = -1; x <= 5; x += 0.02) // floor
+			for (double y = -2; y <= 3; y += 0.02)
+				C.add(x, y, 0, 0, 0, 1);
+		edgecore::Index idx;
+		idx.build(C.xyz.data(), C.nrm.data(), C.size(), 0.02f);
+		edgecore::PipeParams pp;
+		const float click[3] = {1.0f, float(-r * 0.7071), float(z0 + r * 0.7071)};
+		const edgecore::Pipe P = edgecore::tracePipe(idx, click, pp);
+		if (!P.ok)
+		{
+			printf("pipe failed: %s\n", P.error.c_str());
+			return 1;
+		}
+		// axis truth distance
+		auto axisDist = [&](const Vertex& v) {
+			double best = 1e9;
+			for (double x = 0; x <= 3.0; x += 0.005)
+				best = std::min(best, std::sqrt((v[0] - x) * (v[0] - x) + v[1] * v[1] + (v[2] - z0) * (v[2] - z0)));
+			for (double a = 0; a <= 3.14159265 / 2; a += 0.005)
+			{
+				const double x = 3.0 + bend * std::sin(a), y = bend * (1 - std::cos(a));
+				best = std::min(best, std::sqrt((v[0] - x) * (v[0] - x) + (v[1] - y) * (v[1] - y) + (v[2] - z0) * (v[2] - z0)));
+			}
+			for (double y = bend; y <= bend + 2.0; y += 0.005)
+				best = std::min(best, std::sqrt((v[0] - 3.0 - bend) * (v[0] - 3.0 - bend) + (v[1] - y) * (v[1] - y) + (v[2] - z0) * (v[2] - z0)));
+			return best;
+		};
+		double worst = 0;
+		for (const Vertex& v : P.axis)
+		{
+			worst = std::max(worst, axisDist(v));
+			if (getenv("DBG") && axisDist(v) > 0.008)
+				printf("  axis off %.4f at (%.3f %.3f %.3f)\n", axisDist(v), v[0], v[1], v[2]);
+		}
+		const double truthLen = 3.0 + bend * 3.14159265 / 2 + 2.0;
+		printf("pipe: points %zu, radius %.4f (true %.3f), length %.2f m (true %.2f), stations %zu, axis worst %.4f m, ends: %s / %s, surface pts %zu\n",
+		       C.size(), P.radius, r, P.length, truthLen, P.axis.size(), worst, P.stopA.c_str(), P.stopB.c_str(), P.members.size());
+		if (std::fabs(P.radius - r) > 0.006 || P.length < truthLen - 0.4 || worst > 0.015)
+			++fails;
+	}
+	printf(fails ? "FAILED\n" : "OK\n");
+	return fails ? 1 : 0;
+}

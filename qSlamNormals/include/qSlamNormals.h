@@ -40,6 +40,6 @@ private:
 	std::shared_ptr<edgecore::Index> m_edgeIndex;
 	unsigned m_edgeIndexCloud = 0;
 	size_t m_edgeIndexSize = 0;
-	std::vector<uint32_t> m_edgeRep; //!< working point -> cloud point
+	std::shared_ptr<const std::vector<uint32_t>> m_edgeRep; //!< working point -> cloud point
 
 };

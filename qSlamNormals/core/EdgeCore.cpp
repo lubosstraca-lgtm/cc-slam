@@ -157,6 +157,18 @@ uint32_t Index::nearest(const float P[3]) const
 	return i;
 }
 
+void Index::radius(const float P[3], float r, std::vector<uint32_t>& out) const
+{
+	out.clear();
+	std::vector<nanoflann::ResultItem<uint32_t, float>> res;
+	nanoflann::SearchParameters sp;
+	sp.sorted = false;
+	d->tree->radiusSearch(P, r * r, res, sp);
+	out.reserve(res.size());
+	for (const auto& q : res)
+		out.push_back(q.first);
+}
+
 void Index::setGround(std::vector<uint8_t> flags)
 {
 	if (flags.size() == size())
@@ -1093,6 +1105,11 @@ std::vector<Vertex> straightRun(const WallFrame& F, const std::vector<const Stat
 }
 
 } // namespace
+
+std::vector<Vertex> simplifyPolyline(const std::vector<Vertex>& pts, double tol)
+{
+	return simplify(pts, tol);
+}
 
 Plane terrainPick(const Index& idx, const float click[3], const TerrainParams& tr)
 {

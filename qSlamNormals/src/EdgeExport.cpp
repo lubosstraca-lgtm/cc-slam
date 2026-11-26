@@ -44,6 +44,8 @@ const LayerDef kLayers[] = {{"HRANY", "Hrany (priesečníky rovín)", 1},
                             {"OBRYS_HORE", "Obrysy útvarov hore", 5},
                             {"ZVISLE_HRANY", "Zvislé hrany útvarov", 3},
                             {"OTVORY", "Otvory (dvere, okná)", 4},
+                            {"LINIE", "Sledované línie (obrubníky…)", 30},
+                            {"POTRUBIA", "Osi potrubí / valcov", 140},
                             {"INE", "Ostatné polylínie", 7}};
 
 QString layerOf(const ccHObject* o)

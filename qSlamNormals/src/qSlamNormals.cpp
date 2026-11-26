@@ -474,25 +474,11 @@ void qSlamNormals::doEdgeTool()
 			return;
 		}
 		m_edgeIndex = index;
-		m_edgeRep = std::move(rep);
+		m_edgeRep = std::make_shared<const std::vector<uint32_t>>(std::move(rep));
 		m_edgeIndexCloud = pc->getUniqueID();
 		m_edgeIndexSize = pc->size();
 		m_app->dispToConsole(kTag() + QString("Hrany: pracovné mračno %1 bodov (voxel 2 cm)").arg(index->size()));
 	}
-
-	// terrain flags of the working points (from the last terrain classification of the cloud)
-	if (CCCoreLib::ScalarField* gsf = sfByName(pc, "SN Ground"))
-	{
-		std::vector<uint8_t> flags(m_edgeRep.size(), 0);
-		size_t count = 0;
-		for (size_t j = 0; j < m_edgeRep.size(); ++j)
-			if (m_edgeRep[j] < gsf->size() && gsf->getValue(m_edgeRep[j]) > 0.5f)
-				flags[j] = 1, ++count;
-		m_edgeIndex->setGround(std::move(flags));
-		m_app->dispToConsole(kTag() + QString("Hrany: terén z poľa „SN Ground“ (%1 pracovných bodov)").arg(count));
-	}
-	else
-		m_edgeIndex->setGround({});
 
 	if (!m_edgeTool)
 	{
@@ -502,7 +488,7 @@ void qSlamNormals::doEdgeTool()
 			m_app->updateUI();
 		});
 	}
-	m_edgeTool->setCloud(pc, m_edgeIndex);
+	m_edgeTool->setCloud(pc, m_edgeIndex, m_edgeRep);
 	m_edgeTool->linkWith(win);
 	m_app->registerOverlayDialog(m_edgeTool, Qt::TopRightCorner);
 	if (!m_edgeTool->start())

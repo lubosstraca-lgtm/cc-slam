@@ -37,6 +37,8 @@ if( PLUGIN_STANDARD_QSLAMNORMALS )
 			${SLAMNRM_CORE_DIR}/EdgeDxf.cpp
 			${SLAMNRM_CORE_DIR}/GroundCore.h
 			${SLAMNRM_CORE_DIR}/GroundCore.cpp
+			${SLAMNRM_CORE_DIR}/TraceCore.h
+			${SLAMNRM_CORE_DIR}/TraceCore.cpp
 	)
 	target_include_directories( ${PROJECT_NAME}
 		PRIVATE

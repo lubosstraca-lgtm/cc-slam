@@ -1,6 +1,7 @@
 #pragma once
 
 #include "EdgeCore.h"
+#include "TraceCore.h"
 
 // CloudCompare
 #include <CCGeom.h>
@@ -38,13 +39,34 @@ public:
 	~EdgeTool() override;
 
 	//! cloud to work on + its working index (built by the caller)
-	void setCloud(ccPointCloud* pc, std::shared_ptr<edgecore::Index> index);
+	//! rep[j] = cloud point of working point j (for terrain flags from the cloud's scalar fields)
+	void setCloud(ccPointCloud* pc, std::shared_ptr<edgecore::Index> index, std::shared_ptr<const std::vector<uint32_t>> rep);
 
 	bool linkWith(ccGLWindowInterface* win) override;
 	bool start() override;
 	void stop(bool accepted) override;
 
 private:
+	enum ToolId
+	{
+		T_EDGE = 0,
+		T_SHAPE,
+		T_ROOM,
+		T_OPEN,
+		T_DEV,
+		T_TRACE,
+		T_PIPE
+	};
+	struct TraceState
+	{
+		std::vector<edgecore::Vertex> pts; //!< current line, end to end
+		int seedA = 0, seedB = 0;          //!< the two clicked points in pts
+		int stage = 0;                     //!< 0 first click, 1 second click, 2 line active, 3 trimmed (waiting for a direction)
+		int waitEnd = 1;                   //!< 0 = front, 1 = back
+		edgecore::LineTemplate tplF;       //!< template for travelling toward the back end
+		edgecore::LineTemplate tplB;       //!< ... toward the front end
+		edgecore::Vertex p1{{0, 0, 0}};
+	};
 	struct ShapePlane
 	{
 		edgecore::Plane plane;
@@ -71,6 +93,26 @@ private:
 	bool openMode() const;
 	bool devMode() const;
 	bool terrainActive() const;
+	int currentTool() const;
+	bool exterior() const;
+	bool traceMode() const;
+	bool pipeMode() const;
+	void fillToolCombo(int preferTool);
+	void fillGroundFields();
+	void applyGroundSource();
+	// line tracing
+	edgecore::LineTraceParams traceParams() const;
+	void traceClick(const float click[3]);
+	void traceContinue(int end, const edgecore::Vertex& Q);
+	void traceTrim(size_t seg, const edgecore::Vertex& X);
+	void tracePushUndo();
+	bool traceUndo();
+	void traceFinish();
+	void traceDiscard();
+	void traceShow();
+	QString traceStopText(const std::string& s) const;
+	// pipes
+	void makePipe(const float click[3]);
 	void updatePanels();
 	bool manualObjects() const;
 	void onToolChanged();
@@ -125,6 +167,13 @@ private:
 	ccMainAppInterface* m_app;
 	ccPointCloud* m_cloud = nullptr;
 	std::shared_ptr<edgecore::Index> m_index;
+	std::shared_ptr<const std::vector<uint32_t>> m_rep;
+	TraceState m_tr;
+	std::vector<TraceState> m_trUndo;
+	ccPolyline* m_trLine = nullptr;
+	ccPointCloud* m_trMark = nullptr;
+	int m_lineCounter = 0;
+	int m_pipeCounter = 0;
 
 	edgecore::Segmentation m_seg[2];
 	std::vector<std::array<float, 3>> m_regionNormal[2]; //!< mean normal of every region
@@ -168,6 +217,22 @@ private:
 	QLabel* m_cursorLine1 = nullptr;
 	QLabel* m_cursorLine2 = nullptr;
 	QComboBox* m_tool = nullptr;
+	QRadioButton* m_modeInt = nullptr;
+	QRadioButton* m_modeExt = nullptr;
+	int m_toolInt = 0, m_toolExt = 0;   //!< last tool per mode
+	QWidget* m_groundPanel = nullptr;
+	QComboBox* m_groundField = nullptr;
+	QDoubleSpinBox* m_groundValue = nullptr;
+	QLabel* m_groundInfo = nullptr;
+	QWidget* m_tracePanel = nullptr;
+	QDoubleSpinBox* m_trStep = nullptr;
+	QDoubleSpinBox* m_trHalf = nullptr;
+	QDoubleSpinBox* m_trConf = nullptr;
+	QDoubleSpinBox* m_trGap = nullptr;
+	QDoubleSpinBox* m_trTol = nullptr;
+	QWidget* m_pipePanel = nullptr;
+	QDoubleSpinBox* m_pipeMax = nullptr;
+	QDoubleSpinBox* m_pipeGap = nullptr;
 	QWidget* m_roomPanel = nullptr;
 	QDoubleSpinBox* m_minWall = nullptr;
 	QCheckBox* m_roomCeiling = nullptr;

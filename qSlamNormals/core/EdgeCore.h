@@ -102,6 +102,8 @@ public:
 	const float* normals() const;
 	//! nearest working point to P
 	uint32_t nearest(const float P[3]) const;
+	//! working points within radius r of P (unsorted)
+	void radius(const float P[3], float r, std::vector<uint32_t>& out) const;
 	//! terrain flags per working point (from a ground classification); empty = none
 	void setGround(std::vector<uint8_t> flags);
 	bool hasGround() const;
@@ -161,6 +163,9 @@ struct Shape
 };
 
 Shape closedShape(const std::vector<const Plane*>& sides, const Plane& base, const Plane* top, bool autoOrder, double minAngleDeg = 10.0);
+
+//! Douglas-Peucker simplification of an open polyline
+std::vector<Vertex> simplifyPolyline(const std::vector<Vertex>& pts, double tol);
 
 //! ---------------------------------------------------------------- terrain
 //! The terrain is not a plane: where a wall meets it, the edge follows the terrain along the wall.
