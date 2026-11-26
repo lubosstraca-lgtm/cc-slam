@@ -2,6 +2,7 @@
 #include "EdgeExport.h"
 #include "CCCompat.h"
 #include "ProfileView.h"
+#include "SlamClip.h"
 
 // CloudCompare
 #include <ccGLWindowInterface.h>
@@ -575,6 +576,13 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		l->setFixedHeight(QFontMetrics(f).lineSpacing() + 2);
 	}
 
+	// ---- permanent height clip (shared by every tool, stays on until switched off)
+	m_clipPanel = new slamclip::Panel(m_app, [this](int mode) {
+		m_clipPick = mode;
+		setInfo(mode == 3 ? QString("Klikni na <b>podlahu</b> podlažia – orez sa nastaví okolo nej.")
+		                  : QString("Klikni bod, ktorého výška bude <b>%1</b> orezu.").arg(mode == 1 ? "vrch" : "spodok"));
+	});
+
 	// ---- results of the session
 	m_results = new QListWidget;
 	m_results->setMinimumHeight(60);
@@ -643,6 +651,8 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	v->addWidget(m_selPanel);
 	v->addWidget(m_shapePanel);
 	v->addWidget(m_groundPanel);
+	v->addWidget(hline());
+	v->addWidget(m_clipPanel);
 	v->addWidget(hline());
 	v->addWidget(new QLabel("<b>Výsledky</b>"));
 	v->addWidget(m_results);
@@ -861,6 +871,10 @@ bool EdgeTool::start()
 	fillGroundFields();
 	fillTraceFields();
 	refreshResults();
+	m_clipPick = 0;
+	m_clipPanel->syncFromState();
+	if (slamclip::active())
+		slamclip::apply(m_app); // clouds loaded since the clip was set
 	onToolChanged();
 	return ccOverlayDialog::start();
 }
@@ -1367,9 +1381,37 @@ void EdgeTool::onItemPicked(ccHObject* entity, unsigned, int, int, const CCVecto
 {
 	if (!entity || !m_index)
 		return;
+	float click[3] = {P.x, P.y, P.z};
+	if (slamclip::active() || m_clipPick)
+	{
+		// CloudCompare picks points hidden by clipping planes too: the visible point under the
+		// cursor is taken from the depth buffer instead
+		CCVector3d D;
+		const double dpr = m_associatedWin ? m_associatedWin->getDevicePixelRatio() : 1.0;
+		if (!m_associatedWin || !(m_associatedWin->*GLWinAccess::click3DPos())(int(m_mouseX * dpr), int(m_mouseY * dpr), D, false))
+		{
+			setInfo("Na kliknutom mieste nie je žiadny viditeľný bod.");
+			return;
+		}
+		const float q[3] = {float(D.x), float(D.y), float(D.z)};
+		const float* S = m_index->xyz() + 3 * size_t(m_index->nearest(q));
+		if ((S[0] - q[0]) * (S[0] - q[0]) + (S[1] - q[1]) * (S[1] - q[1]) + (S[2] - q[2]) * (S[2] - q[2]) > 0.15 * 0.15)
+			return; // another object
+		click[0] = q[0], click[1] = q[1], click[2] = q[2];
+		entity = m_cloud;
+	}
 	if (entity != m_cloud && entity != m_hover && std::find(m_preview.begin(), m_preview.end(), entity) == m_preview.end())
 		return;
-	const float click[3] = {P.x, P.y, P.z};
+	if (m_clipPick)
+	{
+		const int mode = m_clipPick;
+		m_clipPick = 0;
+		const double gz = m_cloud->toGlobal3d(CCVector3d(click[0], click[1], click[2])).z;
+		m_clipPanel->takeClick(mode, gz);
+		setInfo(QString("Orez nastavený (%1 m). Pokračuj v nástroji.").arg(gz, 0, 'f', 2));
+		refresh();
+		return;
+	}
 	const int t = currentTool();
 
 	switch (t)
@@ -1719,6 +1761,7 @@ void EdgeTool::showPreview(int which, const edgecore::Plane* plane)
 	pc->showColors(true);
 	pc->setPointSize(2);
 	pc->setVisible(m_showPlanes->isChecked());
+	slamclip::applyTo(pc);
 	m_associatedWin->addToOwnDB(pc);
 	slot = pc;
 }
@@ -1768,6 +1811,7 @@ void EdgeTool::setHoverRegion(int region)
 	pc->setColor(ccColor::Rgba(255, 245, 150, 255));
 	pc->showColors(true);
 	pc->setPointSize(2);
+	slamclip::applyTo(pc);
 	m_associatedWin->addToOwnDB(pc);
 	m_hover = pc;
 }
@@ -2773,6 +2817,11 @@ bool EdgeTool::emitShape(const edgecore::Shape& S, const edgecore::Plane& baseRe
 
 void EdgeTool::onMouseMoved(int x, int y, Qt::MouseButtons buttons)
 {
+	if (buttons == Qt::NoButton)
+	{
+		m_mouseX = x; // also used to pick through the clip
+		m_mouseY = y;
+	}
 	if (!m_cursorOn->isChecked() && !m_hoverOn->isChecked())
 		return;
 	if (buttons != Qt::NoButton) // camera is being moved
@@ -3855,6 +3904,10 @@ void EdgeTool::openProfile(const edgecore::Vertex& a, const edgecore::Vertex& b)
 	const float* X = reinterpret_cast<const float*>(m_cloud->getPoint(0));
 	const size_t n = m_cloud->size();
 	const bool rgb = m_cloud->hasColors();
+	// the permanent clip applies to the profile too (local heights of this cloud)
+	const bool clipOn = slamclip::active();
+	const double clipLo = (clipOn && slamclip::state().useBottom) ? m_cloud->toLocal3d(CCVector3d(0, 0, slamclip::state().bottom)).z : -1e300;
+	const double clipHi = (clipOn && slamclip::state().useTop) ? m_cloud->toLocal3d(CCVector3d(0, 0, slamclip::state().top)).z : 1e300;
 	auto collect = [&](double slab) {
 		std::vector<ProfileView::Pt> out;
 		std::vector<float> zs;
@@ -3865,7 +3918,7 @@ void EdgeTool::openProfile(const edgecore::Vertex& a, const edgecore::Vertex& b)
 			const double u = dx * tx + dy * ty;
 			if (u < -margin || u > L + margin)
 				continue;
-			if (std::fabs(-dx * ty + dy * tx) > slab)
+			if (std::fabs(-dx * ty + dy * tx) > slab || X[3 * i + 2] < clipLo || X[3 * i + 2] > clipHi)
 				continue;
 			unsigned c = 0xD0D0D0u;
 			if (rgb)

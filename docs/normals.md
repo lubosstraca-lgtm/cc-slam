@@ -28,6 +28,7 @@ V menu *Plugins → SLAM normály* sú:
 | **Sledovanie línie, rezy, kóty** | automatické / ručné línie, rez s profilom, výškové kóty |
 | **Potrubia a valce** | os valca s priemerom |
 | **Odchýlky od roviny** | farebná mapa odchýlok + protokol |
+| **Orez výšky (stály)…** | skryje strechu / strop vo všetkých mračnách, kým ho nevypneš |
 | **Export do DXF…** | všetky výsledky do DXF s vrstvami |
 
 ## SLAM normály
@@ -67,6 +68,14 @@ okamžitý. Prvé spustenie na mračne pripraví pracovné mračno (voxel 2 cm).
 **Shift + klik** (alebo zaškrtnutie „Ďalší klik pridať k označenej rovine“) pridá kliknutú plochu k označenej
 rovine – prepočíta sa z bodov všetkých častí, v zozname má „(N častí)“. V ⚙ sa dá zapnúť aj automatické
 pripájanie všetkých koplanárnych častí (uhol do 2°, posun do 2 cm, do 2 m od roviny).
+
+**Orez výšky (stály):** v každom paneli (aj v menu) – body nad *vrchom* a pod *spodkom* sa skryjú vo všetkých
+mračnách a sieťach (napr. strecha, strop) a **ostanú skryté**, kým orez nevypneš – aj pri prepínaní nástrojov
+a po ich zatvorení. *Vrch klikom* / *Spodok klikom* nastaví výšku ďalším klikom, *Podlažie klikom* (klik na
+podlahu) nastaví spodok 0,2 m pod podlahu a vrch o výšku podlažia vyššie. S orezom sa klikanie v nástrojoch
+berie z viditeľných bodov (z hĺbky obrazu), takže pod odrezaným stropom sa dajú klikať steny a podlaha
+a vyklikať vnútorné hrany miestností. Orez platí aj pre X-ray a pre okno rezu. Natívne nástroje CloudCompare
+(napr. body a štítky) ho pri vyberaní bodov ignorujú. Clipping box CloudCompare po skončení orez zruší.
 
 ## Roviny a útvary
 
@@ -225,8 +234,12 @@ Ako to počíta (rovnaký princíp ako EDL):
    ostrý obrys.
 4. Polylínie (hrany, línie, obrysy) sa kreslia navrch.
 
-Nastavenia: váha bodu (hustota / *plochy videné zboku* podľa normál – v pôdoryse ostanú steny), farba (biela,
-RGB, podľa výšky), pozadie (čierne, biele ako výkres, scéna), jas a automatický jas, kompresia jasu, sila a
+Farba: biela, RGB, podľa výšky, **zobrazené skalárne pole** (každé mračno farbami poľa, ktoré má práve
+zobrazené v CC – škála aj orez rozsahu z vlastností poľa) alebo **skalárne pole sivou** (ľubovoľné pole, napr.
+intenzita, od tmavej po svetlú v rozsahu 2–98 %). Tlačidlo ↻ načíta polia znova (aj po zmene škály v CC).
+Orez výšky (stály) platí aj v X-ray.
+
+Ďalšie nastavenia: váha bodu (hustota / *plochy videné zboku* podľa normál – v pôdoryse ostanú steny), pozadie (čierne, biele ako výkres, scéna), jas a automatický jas, kompresia jasu, sila a
 polomer tieňovania, váhy mierok, veľkosť bodu, max. počet bodov v grafike.
 
 ## Ako to počíta (normály)

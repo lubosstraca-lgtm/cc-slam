@@ -28,6 +28,10 @@ class QPushButton;
 class QRadioButton;
 class QTimer;
 class QWidget;
+namespace slamclip
+{
+class Panel;
+}
 
 //! Interactive tool in the 3D view:
 //!  - edge: click a point of one plane, then of another -> their intersection (straight or traced)
@@ -333,6 +337,8 @@ private:
 	QCheckBox* m_mergeAuto = nullptr;
 	QCheckBox* m_mergeNext = nullptr;
 	QDialog* m_settingsDlg = nullptr;
+	slamclip::Panel* m_clipPanel = nullptr;
+	int m_clipPick = 0; //!< the next click sets the clip: 1 top, 2 bottom, 3 storey
 	QWidget* m_modeRow = nullptr;
 	QWidget* m_roomPanel = nullptr;
 	QDoubleSpinBox* m_minWall = nullptr;

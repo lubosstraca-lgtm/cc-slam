@@ -36,6 +36,7 @@ private:
 	QAction* m_lineAction = nullptr;  //!< Sledovanie línie, rezy, kóty
 	QAction* m_pipeAction = nullptr;  //!< Potrubia a valce
 	QAction* m_devAction = nullptr;   //!< Odchýlky od roviny
+	QAction* m_clipAction = nullptr;  //!< permanent height clip
 	QAction* m_dxfAction = nullptr;
 	QAction* m_groundAction = nullptr;
 	EdgeTool* m_edgeTool = nullptr;

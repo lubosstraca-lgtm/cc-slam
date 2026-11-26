@@ -3,6 +3,7 @@
 #include "EdgeCore.h"
 #include "EdgeExport.h"
 #include "EdgeTool.h"
+#include "SlamClip.h"
 #include "GroundCore.h"
 #include "SlamNormalsCore.h"
 #include "SlamNormalsDialog.h"
@@ -16,6 +17,10 @@
 
 // Qt
 #include <QAction>
+#include <QDialog>
+#include <QPointer>
+#include <QVBoxLayout>
+#include <QVariant>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -97,6 +102,26 @@ QList<QAction*> qSlamNormals::getActions()
 		m_devAction->setToolTip("Klik na stenu / podlahu → farebná mapa odchýlok od roviny + protokol");
 		m_devAction->setIcon(getIcon());
 		connect(m_devAction, &QAction::triggered, this, [this]() { doEdgeTool(EdgeTool::F_DEV); });
+		m_clipAction = new QAction("Orez výšky (stály)…", this);
+		m_clipAction->setToolTip("Skryje body nad / pod zadanou výškou vo všetkých mračnách (strecha, strop) a nechá ich skryté,\n"
+		                         "kým orez nevypneš – aj počas nástrojov hrán a línií (tam je aj v paneli)");
+		m_clipAction->setIcon(getIcon());
+		connect(m_clipAction, &QAction::triggered, this, [this]() {
+			static QPointer<QDialog> dlg;
+			if (!dlg)
+			{
+				dlg = new QDialog(m_app->getMainWindow(), Qt::Tool);
+				dlg->setWindowTitle("Orez výšky");
+				auto* v = new QVBoxLayout(dlg);
+				auto* panel = new slamclip::Panel(m_app, {}, dlg);
+				v->addWidget(panel);
+				dlg->setProperty("panel", QVariant::fromValue(static_cast<QObject*>(panel)));
+			}
+			if (auto* panel = static_cast<slamclip::Panel*>(qvariant_cast<QObject*>(dlg->property("panel"))))
+				panel->syncFromState();
+			dlg->show();
+			dlg->raise();
+		});
 
 		m_dxfAction = new QAction("Export do DXF…", this);
 		m_dxfAction->setToolTip("Hrany a útvary (vybrané objekty, inak všetky skupiny „Hrany – …“) do DXF s vrstvami");
@@ -120,7 +145,7 @@ QList<QAction*> qSlamNormals::getActions()
 		m_groundAction->setIcon(getIcon());
 		connect(m_groundAction, &QAction::triggered, this, &qSlamNormals::doGround);
 	}
-	return {m_action, m_groundAction, m_edgeAction, m_lineAction, m_pipeAction, m_devAction, m_dxfAction};
+	return {m_action, m_groundAction, m_edgeAction, m_lineAction, m_pipeAction, m_devAction, m_clipAction, m_dxfAction};
 }
 
 namespace

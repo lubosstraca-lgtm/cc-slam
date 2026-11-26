@@ -30,6 +30,8 @@ if( PLUGIN_STANDARD_QSLAMNORMALS )
 			${CMAKE_CURRENT_SOURCE_DIR}/src/EdgeExport.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/include/ProfileView.h
 			${CMAKE_CURRENT_SOURCE_DIR}/src/ProfileView.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/include/SlamClip.h
+			${CMAKE_CURRENT_SOURCE_DIR}/src/SlamClip.cpp
 			${SLAMNRM_CORE_DIR}/SlamNormalsCore.h
 			${SLAMNRM_CORE_DIR}/SlamNormalsCore.cpp
 			${SLAMNRM_CORE_DIR}/SymEigen3.h
