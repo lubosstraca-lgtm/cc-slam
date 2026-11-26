@@ -1,0 +1,88 @@
+// L-shaped building and a facade jog: outline order by adjacency (not by angle around the centre)
+#include "EdgeCore.h"
+
+#include <cmath>
+#include <cstdio>
+#include <random>
+#include <vector>
+
+int main()
+{
+	std::mt19937 rng(3);
+	std::normal_distribution<float> N(0.f, 0.003f);
+	std::vector<float> xyz, nrm;
+	auto add = [&](double x, double y, double z, double nx, double ny, double nz) {
+		xyz.insert(xyz.end(), {float(x) + N(rng), float(y) + N(rng), float(z) + N(rng)});
+		nrm.insert(nrm.end(), {float(nx), float(ny), float(nz)});
+	};
+	const double h = 0.03, H = 3.0;
+	// outline (counter-clockwise): L-shape with a 0.3 m jog in the south facade (no face scanned at the jog)
+	struct P2
+	{
+		double x, y;
+	};
+	const std::vector<P2> poly = {{0, 0}, {6, 0}, {6, 0.3}, {10, 0.3}, {10, 4}, {5, 4}, {5, 9}, {0, 9}};
+	const size_t np = poly.size();
+	for (size_t i = 0; i < np; ++i)
+	{
+		const P2 a = poly[i], b = poly[(i + 1) % np];
+		const double L = std::hypot(b.x - a.x, b.y - a.y);
+		if (L < 0.5)
+			continue; // the jog face is not scanned
+		const double ux = (b.x - a.x) / L, uy = (b.y - a.y) / L, nx = uy, ny = -ux; // outward normal for CCW
+		for (double s = 0.05; s < L - 0.05; s += h)
+			for (double z = 0; z <= H; z += h)
+				add(a.x + ux * s, a.y + uy * s, z, nx, ny, 0);
+	}
+	for (double x = -2; x <= 12; x += 0.05) // ground
+		for (double y = -2; y <= 11; y += 0.05)
+			add(x, y, -0.01, 0, 0, 1);
+	edgecore::Index idx;
+	idx.build(xyz.data(), nrm.data(), xyz.size() / 3, 0.03f);
+	edgecore::GrowParams gp;
+	std::vector<edgecore::Plane> walls;
+	for (size_t i = 0; i < np; ++i)
+	{
+		const P2 a = poly[i], b = poly[(i + 1) % np];
+		if (std::hypot(b.x - a.x, b.y - a.y) < 0.5)
+			continue;
+		const float c[3] = {float(0.5 * (a.x + b.x)), float(0.5 * (a.y + b.y)), 1.5f};
+		walls.push_back(edgecore::growPlane(idx, c, gp));
+	}
+	const float g[3] = {-1, -1, 0};
+	const edgecore::Plane base = edgecore::growPlane(idx, g, gp);
+	// shuffled click order
+	std::vector<const edgecore::Plane*> sides;
+	for (int i : {3, 0, 5, 1, 6, 2, 4})
+		sides.push_back(&walls[size_t(i)]);
+	const edgecore::Shape S = edgecore::closedShape(sides, base, nullptr, true, 10.0, &idx);
+	if (!S.ok)
+	{
+		printf("shape failed: %s\n", S.error.c_str());
+		return 1;
+	}
+	printf("outline: %zu vertices, area %.3f (true %.3f), perimeter %.3f\n", S.bottom.size(), S.area, 6 * 0.3 + 10 * 3.7 + 5 * 5 - 0.0, S.perimeter);
+	double worst = 0;
+	for (const auto& v : S.bottom)
+	{
+		double best = 1e9;
+		for (const P2& p : poly)
+			best = std::min(best, std::hypot(v[0] - p.x, v[1] - p.y));
+		worst = std::max(worst, best);
+		printf("  (%.3f %.3f)\n", v[0], v[1]);
+	}
+	const double trueArea = 6 * 4 + 4 * 3.7 + 5 * 5; // [0..6]x[0..4] + [6..10]x[0.3..4] + [0..5]x[4..9]
+	printf("worst vertex error %.4f m, area error %.4f\n", worst, S.area - trueArea);
+	// floor plan of the "storey": cut 1 m above the clicked ground
+	edgecore::Segmentation seg;
+	edgecore::segment(idx, gp, seg);
+	const edgecore::FloorPlan FP = edgecore::floorPlan(idx, seg, g, edgecore::FloorPlanParams{});
+	size_t nv = 0;
+	for (const auto& L : FP.lines)
+		nv += L.size();
+	printf("floor plan: ok %d %s, %zu segments, %zu polylines, %zu vertices, %zu corners joined\n", FP.ok, FP.error.c_str(), FP.segments, FP.lines.size(), nv,
+	       FP.corners);
+	const bool ok = S.bottom.size() == 8 && worst < 0.02 && std::fabs(S.area - trueArea) < 0.1 && FP.ok && FP.lines.size() <= 2 && FP.corners >= 5;
+	printf(ok ? "OK\n" : "FAILED\n");
+	return ok ? 0 : 1;
+}

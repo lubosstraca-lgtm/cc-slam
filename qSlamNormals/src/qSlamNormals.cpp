@@ -74,7 +74,7 @@ QList<QAction*> qSlamNormals::getActions()
 {
 	if (!m_action)
 	{
-		m_action = new QAction("SLAM normály (trajektória)", this);
+		m_action = new QAction("SLAM normály", this);
 		m_action->setToolTip(getDescription());
 		m_action->setIcon(getIcon());
 		connect(m_action, &QAction::triggered, this, &qSlamNormals::doCompute);
@@ -272,7 +272,7 @@ void qSlamNormals::doCompute()
 
 	ccPointCloud* traj = dlg.trajectory();
 	CCCoreLib::ScalarField* trajTime = traj ? sfByName(traj, dlg.trajectoryTimeField()) : nullptr;
-	if (!traj || !trajTime)
+	if (traj && !trajTime)
 	{
 		m_app->dispToConsole(kTag() + "Trajektória alebo jej pole GPS času chýba", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
 		return;
@@ -283,13 +283,13 @@ void qSlamNormals::doCompute()
 	{
 		if (pc->size() == 0)
 			continue;
-		CCCoreLib::ScalarField* cloudTime = sfByName(pc, dlg.cloudTimeField());
-		if (!cloudTime)
+		CCCoreLib::ScalarField* cloudTime = dlg.cloudTimeField().isEmpty() ? nullptr : sfByName(pc, dlg.cloudTimeField());
+		if (!cloudTime && !dlg.cloudTimeField().isEmpty())
 		{
 			const QString guess = SlamNormalsDialog::guessTimeField(pc);
 			cloudTime = guess.isEmpty() ? nullptr : sfByName(pc, guess);
 		}
-		if (!cloudTime)
+		if (!cloudTime && traj)
 		{
 			m_app->dispToConsole(QString("%1'%2': chýba pole GPS času – preskočené").arg(kTag(), pc->getName()), ccMainAppInterface::ERR_CONSOLE_MESSAGE);
 			continue;
@@ -299,7 +299,7 @@ void qSlamNormals::doCompute()
 		slamnrm::Trajectory T;
 		try
 		{
-			const unsigned m = traj->size();
+			const unsigned m = traj ? traj->size() : 0;
 			T.t.resize(m), T.x.resize(m), T.y.resize(m), T.z.resize(m);
 			for (unsigned i = 0; i < m; ++i)
 			{
@@ -319,12 +319,13 @@ void qSlamNormals::doCompute()
 		slamnrm::Input in;
 		in.xyz = reinterpret_cast<const float*>(pc->getPoint(0));
 		in.n = pc->size();
-		in.time = [cloudTime](size_t i) { return double(cloudTime->getValue(i)); };
-		in.trajectory = &T;
+		if (cloudTime)
+			in.time = [cloudTime](size_t i) { return double(cloudTime->getValue(i)); };
+		in.trajectory = traj ? &T : nullptr;
 
 		// cheap checks first: a wrong time base or frame is reported before the long run
 		slamnrm::Report check;
-		if (!slamnrm::checkTimeBase(in, params, check))
+		if (traj && !slamnrm::checkTimeBase(in, params, check))
 		{
 			const QString msg = QString("'%1': %2").arg(pc->getName(), errorText(check));
 			m_app->dispToConsole(kTag() + msg, ccMainAppInterface::ERR_CONSOLE_MESSAGE);
@@ -376,7 +377,7 @@ void qSlamNormals::doCompute()
 		int shown = -1;
 		if (dlg.saveCurvature())
 			shown = setSF(pc, "SN Curvature", out.curvature);
-		if (dlg.saveViewCos())
+		if (dlg.saveViewCos() && traj)
 		{
 			int c = setSF(pc, "SN View Cos", out.viewCos);
 			if (shown < 0)
@@ -398,13 +399,17 @@ void qSlamNormals::doCompute()
 		                         .arg(rep.nSuspect)
 		                         .arg(rep.nWork ? 100.0 * double(rep.nSuspect) / double(rep.nWork) : 0.0, 0, 'f', 1)
 		                         .arg(rep.nConsensusFlips));
-		m_app->dispToConsole(QString("%1  časová báza OK: %2 % bodov v rozsahu trajektórie, vzdialenosť bod–skener medián %3 m / 99 % %4 m, "
-		                             "krok trajektórie %5 (jednotky GPS času)")
-		                         .arg(kTag())
-		                         .arg(rep.timeInside * 100.0, 0, 'f', 1)
-		                         .arg(rep.rangeP50, 0, 'f', 1)
-		                         .arg(rep.rangeP99, 0, 'f', 1)
-		                         .arg(rep.trajDtMedian, 0, 'g', 6));
+		if (traj)
+			m_app->dispToConsole(QString("%1  časová báza OK: %2 % bodov v rozsahu trajektórie, vzdialenosť bod–skener medián %3 m / 99 % %4 m, "
+			                             "krok trajektórie %5 (jednotky GPS času)")
+			                         .arg(kTag())
+			                         .arg(rep.timeInside * 100.0, 0, 'f', 1)
+			                         .arg(rep.rangeP50, 0, 'f', 1)
+			                         .arg(rep.rangeP99, 0, 'f', 1)
+			                         .arg(rep.trajDtMedian, 0, 'g', 6));
+		else
+			m_app->dispToConsole(kTag() + (rep.orientation == "time" ? QString("  orientácia bez trajektórie: poloha skenera odhadnutá z GPS času bodov")
+			                                                         : QString("  orientácia bez trajektórie a GPS času: podľa geometrie (znamienka miestami opačné)")));
 		QString stages;
 		for (const auto& s : rep.stageSeconds)
 			stages += QString("%1 %2 s, ").arg(QString::fromStdString(s.first)).arg(s.second, 0, 'f', 1);
@@ -428,7 +433,7 @@ void qSlamNormals::doEdgeTool()
 	ccPointCloud* pc = clouds.front();
 	if (!pc->hasNormals())
 	{
-		const QString msg = QString("Mračno '%1' nemá normály – najprv spusti „SLAM normály (trajektória)“.").arg(pc->getName());
+		const QString msg = QString("Mračno '%1' nemá normály – najprv spusti „SLAM normály“.").arg(pc->getName());
 		m_app->dispToConsole(kTag() + msg, ccMainAppInterface::ERR_CONSOLE_MESSAGE);
 		QMessageBox::warning(m_app->getMainWindow(), "Hrana z dvoch rovín", msg);
 		return;

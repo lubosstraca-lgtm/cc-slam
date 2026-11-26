@@ -7,6 +7,7 @@
 //
 // Pure C++17 (no CloudCompare / Qt).
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -27,6 +28,11 @@ struct Params
 	double maxSlopeDeg = 40.0; //!< steeper surfaces (by the normal) are not terrain
 	bool useNormals = true;
 	int threads = 0;
+	//! levels: a separate terrain surface (terrace, yard behind a retaining wall) is terrain when it
+	//! is at least this large (m^2), or when the scanner was carried over it
+	double minLevelArea = 25.0;
+	//! scanner positions (trajectory, local coordinates of the cloud); optional
+	const std::vector<std::array<double, 3>>* trajectory = nullptr;
 };
 
 //! terrain from another source (e.g. classified airborne lidar), same coordinates as the cloud
@@ -43,6 +49,7 @@ struct Raster
 	int nx = 0, ny = 0;
 	std::vector<float> z;
 	std::vector<uint8_t> mask;       //!< 0 = no data, 1 = inside the data, 2 = terrain observed
+	std::vector<int32_t> level;      //!< terrain level (connected surface) of every cell
 	float height(double x, double y) const; //!< bilinear
 	bool valid() const { return nx > 0 && ny > 0; }
 };

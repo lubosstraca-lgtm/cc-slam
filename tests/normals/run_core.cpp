@@ -26,7 +26,7 @@ int main(int argc, char** argv)
 		T.t.push_back(tr[i]); T.x.push_back(tr[i + 1]); T.y.push_back(tr[i + 2]); T.z.push_back(tr[i + 3]);
 	}
 	slamnrm::Input in;
-	in.xyz = xyz.data(); in.n = xyz.size() / 3; in.time = [&tm](size_t i) { return tm[i]; }; in.trajectory = &T;
+	in.xyz = xyz.data(); in.n = xyz.size() / 3; in.time = [&tm](size_t i) { return tm[i]; }; in.trajectory = getenv("NOTRAJ") ? nullptr : &T;
 	slamnrm::Params p;
 	if (argc > 5) p.workSpacing = float(atof(argv[5]));
 	if (argc > 6) p.consensusK = atoi(argv[6]);

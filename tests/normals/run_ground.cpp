@@ -3,6 +3,7 @@
 #include "EdgeCore.h"
 #include "GroundCore.h"
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -174,6 +175,20 @@ int main()
 	// ---- building outline on the terrain
 	const float cE[3] = {10.f, 3.f, 3.f}, cN[3] = {5.f, 6.f, 3.f}, cWst[3] = {0.f, 3.f, 3.f};
 	const edgecore::Plane We = edgecore::growPlane(idx, cE, grow), Wn = edgecore::growPlane(idx, cN, grow), Ww = edgecore::growPlane(idx, cWst, grow);
+	if (getenv("DBG"))
+	{
+		edgecore::Plane base;
+		base.ok = true;
+		base.n[2] = 1;
+		base.c[2] = T.c[2];
+		const edgecore::Shape S0 = edgecore::closedShape({&W, &We, &Wn, &Ww}, base, nullptr, true, 10.0, &idx);
+		printf("plain shape ok %d %s order", S0.ok, S0.error.c_str());
+		for (int o : S0.order)
+			printf(" %d", o);
+		for (const auto& v : S0.bottom)
+			printf(" (%.2f %.2f)", v[0], v[1]);
+		printf("\n");
+	}
 	const edgecore::Shape S = edgecore::closedShapeOnTerrain(idx, {&W, &We, &Wn, &Ww}, T, nullptr, true, trc);
 	if (!S.ok)
 	{
@@ -192,6 +207,56 @@ int main()
 	printf("\n  worst |dz| %.4f m, area %.3f, perimeter %.3f\n", worstS, S.area, S.perimeter);
 	if (S.corners.size() != 4 || worstS > 0.03 || std::fabs(S.area - 60.0) > 0.1)
 		++fails;
+	// ---- terrain on two levels: a terrace behind a 1.2 m retaining wall, a planter box, a car
+	{
+		std::vector<float> X2, N2;
+		auto add2 = [&](double x, double y, double z, double nx, double ny, double nz) {
+			X2.insert(X2.end(), {float(x) + N(rng), float(y) + N(rng), float(z) + N(rng)});
+			const double l = std::sqrt(nx * nx + ny * ny + nz * nz);
+			N2.insert(N2.end(), {float(nx / l), float(ny / l), float(nz / l)});
+		};
+		auto ground = [](double x, double y) { return x < 10 ? 0.02 * y : 1.2 + 0.01 * y; }; // terrace for x >= 10
+		for (double x = 0; x <= 25; x += 0.04)
+			for (double y = 0; y <= 12; y += 0.04)
+			{
+				const bool planter = x > 4 && x < 5.5 && y > 4 && y < 5.5;
+				const bool car = x > 6 && x < 8 && y > 1 && y < 5.5;
+				if (planter)
+					add2(x, y, ground(x, y) + 0.6, 0, 0, 1);
+				else if (car)
+					add2(x, y, ground(x, y) + 1.5, 0, 0, 1);
+				else
+					add2(x, y, ground(x, y), 0, 0, 1);
+			}
+		for (double y = 0; y <= 12; y += 0.03) // retaining wall face
+			for (double z = ground(9.99, y); z <= ground(10.0, y); z += 0.03)
+				add2(10, y, z, -1, 0, 0);
+		std::vector<std::array<double, 3>> traj;
+		for (double y = 0.5; y <= 11.5; y += 0.2)
+			traj.push_back({2.0, y, ground(2, y) + 1.3});
+		groundcore::Params p2;
+		p2.trajectory = &traj;
+		const size_t n2 = X2.size() / 3;
+		const groundcore::Result G2 = groundcore::classify(X2.data(), n2, [&](size_t i) { return N2[3 * i + 2]; }, p2);
+		size_t terr = 0, terrG = 0, upper = 0, upperG = 0, plG = 0, carG = 0;
+		for (size_t i = 0; i < n2; ++i)
+		{
+			const double x = X2[3 * i], y = X2[3 * i + 1], z = X2[3 * i + 2];
+			const bool onGround = std::fabs(z - ground(x, y)) < 0.03 && std::fabs(N2[3 * i + 2]) > 0.9;
+			terr += onGround, terrG += onGround && G2.ground[i];
+			if (onGround && x > 10.3)
+				++upper, upperG += G2.ground[i];
+			if (G2.ground[i] && x > 4 && x < 5.5 && y > 4 && y < 5.5 && z > ground(x, y) + 0.3)
+				++plG;
+			if (G2.ground[i] && x > 6 && x < 8 && y > 1 && y < 5.5 && z > ground(x, y) + 0.3)
+				++carG;
+		}
+		printf("levels: %s", G2.log.c_str());
+		printf("  terrain recall %.4f, upper terrace %.4f, planter as terrain %zu, car as terrain %zu\n", double(terrG) / double(terr), double(upperG) / double(upper), plG,
+		       carG);
+		if (double(upperG) / double(upper) < 0.98 || double(terrG) / double(terr) < 0.98 || plG || carG)
+			++fails;
+	}
 	printf(fails ? "FAILED\n" : "OK\n");
 	return fails ? 1 : 0;
 }

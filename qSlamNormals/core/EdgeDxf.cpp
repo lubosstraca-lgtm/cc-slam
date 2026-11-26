@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <limits>
 #include <locale>
@@ -11,7 +12,90 @@
 namespace edgedxf
 {
 
-std::string build(const std::vector<Polyline>& linesIn, const std::vector<Layer>& layersIn, const Options& opt)
+size_t snapEnds(std::vector<Polyline>& lines, double tol)
+{
+	if (tol <= 0)
+		return 0;
+	struct End
+	{
+		size_t line;
+		bool last;
+	};
+	std::vector<End> ends;
+	for (size_t i = 0; i < lines.size(); ++i)
+		if (lines[i].pts.size() >= 2 && !lines[i].closed)
+			ends.push_back({i, false}), ends.push_back({i, true});
+	auto P = [&](const End& e) -> std::array<double, 3>& { return e.last ? lines[e.line].pts.back() : lines[e.line].pts.front(); };
+	size_t moved = 0;
+	// 1. ends close to each other: one point (union-find on the ends)
+	std::vector<size_t> par(ends.size());
+	for (size_t i = 0; i < par.size(); ++i)
+		par[i] = i;
+	std::function<size_t(size_t)> find = [&](size_t a) { return par[a] == a ? a : par[a] = find(par[a]); };
+	for (size_t i = 0; i < ends.size(); ++i)
+		for (size_t j = i + 1; j < ends.size(); ++j)
+		{
+			if (ends[i].line == ends[j].line && lines[ends[i].line].pts.size() < 3)
+				continue; // both ends of one short segment
+			const auto &a = P(ends[i]), &b = P(ends[j]);
+			if (std::fabs(a[0] - b[0]) <= tol && std::fabs(a[1] - b[1]) <= tol && std::hypot(std::hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2]) <= tol)
+				par[find(i)] = find(j);
+		}
+	std::vector<std::array<double, 4>> acc(ends.size(), {0, 0, 0, 0});
+	for (size_t i = 0; i < ends.size(); ++i)
+	{
+		const auto& a = P(ends[i]);
+		auto& s = acc[find(i)];
+		s[0] += a[0], s[1] += a[1], s[2] += a[2], s[3] += 1;
+	}
+	std::vector<bool> joined(ends.size(), false);
+	for (size_t i = 0; i < ends.size(); ++i)
+	{
+		const auto& s = acc[find(i)];
+		if (s[3] < 2)
+			continue;
+		P(ends[i]) = {s[0] / s[3], s[1] / s[3], s[2] / s[3]};
+		joined[i] = true;
+		++moved;
+	}
+	// 2. a free end close to another polyline: onto that polyline (T-junction)
+	for (size_t i = 0; i < ends.size(); ++i)
+	{
+		if (joined[i])
+			continue;
+		auto& a = P(ends[i]);
+		double best = tol;
+		std::array<double, 3> to = a;
+		for (size_t l = 0; l < lines.size(); ++l)
+		{
+			if (l == ends[i].line)
+				continue;
+			const auto& L = lines[l].pts;
+			const size_t ns = lines[l].closed ? L.size() : L.size() - 1;
+			for (size_t k = 0; k < ns; ++k)
+			{
+				const auto& p = L[k];
+				const auto& q = L[(k + 1) % L.size()];
+				const double d[3] = {q[0] - p[0], q[1] - p[1], q[2] - p[2]};
+				const double l2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+				double t = l2 > 0 ? ((a[0] - p[0]) * d[0] + (a[1] - p[1]) * d[1] + (a[2] - p[2]) * d[2]) / l2 : 0;
+				t = std::max(0.0, std::min(1.0, t));
+				const std::array<double, 3> x = {p[0] + d[0] * t, p[1] + d[1] * t, p[2] + d[2] * t};
+				const double dd = std::sqrt((a[0] - x[0]) * (a[0] - x[0]) + (a[1] - x[1]) * (a[1] - x[1]) + (a[2] - x[2]) * (a[2] - x[2]));
+				if (dd < best)
+					best = dd, to = x;
+			}
+		}
+		if (best < tol)
+		{
+			a = to;
+			++moved;
+		}
+	}
+	return moved;
+}
+
+std::string build(const std::vector<Polyline>& linesIn, const std::vector<Layer>& layersIn, const Options& opt, const std::vector<Point>& points)
 {
 	// 2D plan: flatten, drop elements that collapse (vertical edges), drop repeated vertices
 	std::vector<Polyline> lines;
@@ -34,6 +118,9 @@ std::string build(const std::vector<Polyline>& linesIn, const std::vector<Layer>
 			lines.push_back(std::move(P));
 	}
 
+	if (opt.snap > 0)
+		snapEnds(lines, opt.snap);
+
 	std::vector<Layer> layers = layersIn;
 	auto hasLayer = [&](const std::string& n) {
 		return std::any_of(layers.begin(), layers.end(), [&](const Layer& l) { return l.name == n; });
@@ -43,6 +130,9 @@ std::string build(const std::vector<Polyline>& linesIn, const std::vector<Layer>
 	for (const Polyline& L : lines)
 		if (!hasLayer(L.layer))
 			layers.push_back(Layer{L.layer, 7});
+	for (const Point& p : points)
+		if (!hasLayer(p.layer))
+			layers.push_back(Layer{p.layer, 7});
 
 	double mn[3] = {std::numeric_limits<double>::max(), std::numeric_limits<double>::max(), std::numeric_limits<double>::max()};
 	double mx[3] = {-mn[0], -mn[1], -mn[2]};
@@ -50,7 +140,10 @@ std::string build(const std::vector<Polyline>& linesIn, const std::vector<Layer>
 		for (const auto& p : L.pts)
 			for (int d = 0; d < 3; ++d)
 				mn[d] = std::min(mn[d], p[d]), mx[d] = std::max(mx[d], p[d]);
-	if (lines.empty())
+	for (const Point& p : points)
+		for (int d = 0; d < 3; ++d)
+			mn[d] = std::min(mn[d], p.p[d]), mx[d] = std::max(mx[d], p.p[d]);
+	if (lines.empty() && points.empty())
 		for (int d = 0; d < 3; ++d)
 			mn[d] = mx[d] = 0;
 
@@ -120,12 +213,28 @@ std::string build(const std::vector<Polyline>& linesIn, const std::vector<Layer>
 		G(0, "SEQEND");
 		G(8, L.layer);
 	}
+	for (const Point& p : points)
+	{
+		const double z = opt.flat ? opt.flatZ : p.p[2];
+		G(0, "POINT");
+		G(8, p.layer);
+		GD(10, p.p[0]), GD(20, p.p[1]), GD(30, z);
+		if (!p.text.empty())
+		{
+			G(0, "TEXT");
+			G(8, p.layer);
+			GD(10, p.p[0] + 0.3 * p.textHeight), GD(20, p.p[1] + 0.3 * p.textHeight), GD(30, z);
+			GD(40, p.textHeight);
+			G(1, p.text);
+		}
+	}
 	G(0, "ENDSEC");
 	G(0, "EOF");
 	return o.str();
 }
 
-bool write(const std::string& path, const std::vector<Polyline>& lines, const std::vector<Layer>& layers, const Options& opt, std::string& error)
+bool write(const std::string& path, const std::vector<Polyline>& lines, const std::vector<Layer>& layers, const Options& opt, std::string& error,
+           const std::vector<Point>& points)
 {
 	std::ofstream f(path, std::ios::binary);
 	if (!f)
@@ -133,7 +242,7 @@ bool write(const std::string& path, const std::vector<Polyline>& lines, const st
 		error = "Cannot write " + path;
 		return false;
 	}
-	f << build(lines, layers, opt);
+	f << build(lines, layers, opt, points);
 	if (!f)
 	{
 		error = "Write error: " + path;

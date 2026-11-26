@@ -59,7 +59,7 @@ struct Input
 	//! working points (and a sample for the checks) are ever asked, so the caller can read straight
 	//! from its scalar field without an n x 8 byte copy. Must be thread-safe (read-only).
 	std::function<double(size_t)> time;
-	const Trajectory* trajectory = nullptr;
+	const Trajectory* trajectory = nullptr; //!< null: orientation from GPS-time bins (if `time` is set) or from the geometry
 };
 
 struct Output
@@ -91,6 +91,7 @@ struct Report
 	double timeInside = 0, rangeP50 = 0, rangeP99 = 0;
 	double trajDtMedian = 0, pointTimeSpan = 0, trajTimeSpan = 0;
 	double seconds = 0;
+	std::string orientation; //!< "trajectory", "time" (scanner positions from GPS-time bins) or "geometry"
 	std::vector<std::pair<std::string, double>> stageSeconds;
 };
 

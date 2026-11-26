@@ -16,6 +16,15 @@ struct Polyline
 	std::vector<std::array<double, 3>> pts; //!< global coordinates
 };
 
+//! a point with an optional label (spot heights)
+struct Point
+{
+	std::string layer;
+	std::array<double, 3> p{{0, 0, 0}};
+	std::string text;       //!< empty = no label
+	double textHeight = 0.25; //!< (m)
+};
+
 struct Layer
 {
 	std::string name;
@@ -27,12 +36,18 @@ struct Options
 	bool flat = false;    //!< 2D plan: every vertex at Z = flatZ, vertical elements dropped
 	double flatZ = 0.0;
 	int decimals = 4;
+	double snap = 0.0;    //!< > 0: polyline ends closer than this are joined into one point (clean topology)
 };
 
+//! joins polyline ends closer than `tol` (cluster average) and moves ends lying within `tol` of
+//! another polyline onto it (T-junctions); returns the number of moved ends
+size_t snapEnds(std::vector<Polyline>& lines, double tol);
+
 //! the whole DXF file as text; layers used by the polylines but not listed get colour 7
-std::string build(const std::vector<Polyline>& lines, const std::vector<Layer>& layers, const Options& opt);
+std::string build(const std::vector<Polyline>& lines, const std::vector<Layer>& layers, const Options& opt, const std::vector<Point>& points = {});
 
 //! build() written to a file (the plugin writes through QFile instead: Unicode paths on Windows)
-bool write(const std::string& path, const std::vector<Polyline>& lines, const std::vector<Layer>& layers, const Options& opt, std::string& error);
+bool write(const std::string& path, const std::vector<Polyline>& lines, const std::vector<Layer>& layers, const Options& opt, std::string& error,
+           const std::vector<Point>& points = {});
 
 } // namespace edgedxf

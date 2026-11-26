@@ -64,19 +64,23 @@ SlamNormalsDialog::SlamNormalsDialog(QWidget* parent, ccPointCloud* firstCloud, 
 	auto* gIn = new QGroupBox("Vstup");
 	auto* fIn = new QFormLayout(gIn);
 	m_traj = new QComboBox;
+	m_traj->addItem("— bez trajektórie —");
+	m_traj->setItemData(0, "Poloha skenera sa odhadne z bodov: body nasnímané v tú istú chvíľu (GPS čas) obklopujú skener.\n"
+	                       "Bez poľa GPS času sa normály orientujú podľa geometrie (menej spoľahlivo).",
+	                    Qt::ToolTipRole);
 	int pick = -1;
 	for (size_t i = 0; i < m_trajCandidates.size(); ++i)
 	{
 		ccPointCloud* t = m_trajCandidates[i];
 		m_traj->addItem(QString("%1 (%2 bodov)").arg(t->getName()).arg(t->size()));
 		if (pick < 0 && t->getName().contains("traj", Qt::CaseInsensitive))
-			pick = int(i);
+			pick = int(i) + 1;
 	}
-	if (pick >= 0)
-		m_traj->setCurrentIndex(pick);
+	m_traj->setCurrentIndex(pick >= 0 ? pick : (m_trajCandidates.empty() ? 0 : 1));
 	fIn->addRow("Trajektória:", m_traj);
 
 	m_cloudTime = new QComboBox;
+	m_cloudTime->addItem("— žiadny —");
 	if (firstCloud)
 		for (unsigned i = 0; i < firstCloud->getNumberOfScalarFields(); ++i)
 			m_cloudTime->addItem(sfName(firstCloud, i));
@@ -137,14 +141,29 @@ SlamNormalsDialog::SlamNormalsDialog(QWidget* parent, ccPointCloud* firstCloud, 
 	connect(bb, &QDialogButtonBox::accepted, this, &QDialog::accept);
 	connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
 	connect(bb->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, this, [this]() { restoreDefaults(); });
-	bb->button(QDialogButtonBox::Ok)->setEnabled(!m_trajCandidates.empty() && m_cloudTime->count() > 0);
 	main->addWidget(bb);
-
-	if (m_trajCandidates.empty())
-		main->addWidget(new QLabel("<b>V databáze nie je žiadne iné mračno, ktoré by mohlo byť trajektória.</b><br>"
-		                           "Otvor súbor trajektórie (napr. *_traj.las) a spusti nástroj znova."));
-	else if (m_cloudTime->count() == 0)
-		main->addWidget(new QLabel("<b>Mračno nemá žiadny scalar field (chýba GPS čas).</b>"));
+	auto* note = new QLabel;
+	note->setWordWrap(true);
+	main->addWidget(note);
+	auto check = [this, bb, note]() {
+		const bool noTraj = trajectory() == nullptr;
+		const bool hasTime = m_cloudTime->currentIndex() > 0;
+		m_trajTime->setEnabled(!noTraj);
+		bb->button(QDialogButtonBox::Ok)->setEnabled(noTraj || hasTime);
+		if (noTraj && hasTime)
+			note->setText("Bez trajektórie: poloha skenera sa odhadne z GPS času bodov (body z tej istej chvíle obklopujú skener). "
+			              "Na overovacích dátach súhlasí 97 % znamienok s výpočtom s trajektóriou.");
+		else if (noTraj)
+			note->setText("<font color='#c06000'>Bez trajektórie aj bez GPS času sa normály orientujú len podľa geometrie (smer do prázdneho priestoru) – "
+			              "znamienka budú miestami opačné. Smer (rovina) normál je v poriadku.</font>");
+		else if (!hasTime)
+			note->setText("<font color='red'>S trajektóriou treba aj pole GPS času v mračne.</font>");
+		else
+			note->setText(QString());
+	};
+	connect(m_traj, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [check](int) { check(); });
+	connect(m_cloudTime, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [check](int) { check(); });
+	check();
 
 	// stored settings
 	restoreDefaults();
@@ -187,13 +206,13 @@ void SlamNormalsDialog::fillTrajectoryFields()
 
 ccPointCloud* SlamNormalsDialog::trajectory() const
 {
-	const int i = m_traj->currentIndex();
+	const int i = m_traj->currentIndex() - 1; // item 0 = without a trajectory
 	return (i >= 0 && size_t(i) < m_trajCandidates.size()) ? m_trajCandidates[size_t(i)] : nullptr;
 }
 
 QString SlamNormalsDialog::cloudTimeField() const
 {
-	return m_cloudTime->currentText();
+	return m_cloudTime->currentIndex() > 0 ? m_cloudTime->currentText() : QString();
 }
 
 QString SlamNormalsDialog::trajectoryTimeField() const

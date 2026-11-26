@@ -23,7 +23,7 @@ int main(int argc, char** argv)
 		float c[3] = {float(atof(argv[k])), float(atof(argv[k + 1])), float(atof(argv[k + 2]))};
 		auto W = edgecore::growPlane(idx, c, edgecore::GrowParams{});
 		auto O = edgecore::findOpenings(idx, W, edgecore::OpeningParams{});
-		printf("wall at (%.2f %.2f %.2f): %zu pts, ok=%d %s, openings %zu\n", c[0], c[1], c[2], W.members.size(), O.ok, O.error.c_str(), O.list.size());
+		printf("wall at (%.2f %.2f %.2f): %zu pts, ok=%d %s, openings %zu (holes %d: small %d border %d shape %d shadow %d)\n", c[0], c[1], c[2], W.members.size(), O.ok, O.error.c_str(), O.list.size(), O.holes, O.rejSmall, O.rejBorder, O.rejShape, O.rejShadow);
 		for (auto& o : O.list)
 			printf("   %s w=%.3f h=%.3f sill=%.3f behind=%.2f%s  corner0 (%.3f %.3f %.3f) corner2 (%.3f %.3f %.3f)\n", o.door ? "door  " : "window", o.width, o.height, o.sill,
 			       o.behindShare, o.uncertain ? " (?)" : "", o.corners[0][0], o.corners[0][1], o.corners[0][2], o.corners[2][0], o.corners[2][1], o.corners[2][2]);

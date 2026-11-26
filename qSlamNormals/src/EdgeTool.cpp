@@ -1993,7 +1993,7 @@ bool EdgeTool::makeShape(const std::vector<int>& sideIdx, QString& summary, QStr
 		QApplication::restoreOverrideCursor();
 	}
 	else
-		S = edgecore::closedShape(sides, *base, top, !m_clickOrder->isChecked());
+		S = edgecore::closedShape(sides, *base, top, !m_clickOrder->isChecked(), 10.0, m_index.get());
 	if (!S.ok)
 	{
 		const int a = S.badA >= 0 ? sideIdx[size_t(S.badA)] + 1 : 0, b = S.badB >= 0 ? sideIdx[size_t(S.badB)] + 1 : 0;

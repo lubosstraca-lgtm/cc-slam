@@ -39,6 +39,7 @@ struct Plane
 	//! not a plane but the terrain (classified ground points) clicked at `c`; n = (0,0,1),
 	//! members = terrain points around the click (for the preview)
 	bool terrain = false;
+	int parts = 1; //!< number of surfaces merged into this plane
 };
 
 struct EdgeParams
@@ -162,7 +163,13 @@ struct Shape
 	double area = 0, perimeter = 0;      //!< of the bottom loop
 };
 
-Shape closedShape(const std::vector<const Plane*>& sides, const Plane& base, const Plane* top, bool autoOrder, double minAngleDeg = 10.0);
+Shape closedShape(const std::vector<const Plane*>& sides, const Plane& base, const Plane* top, bool autoOrder, double minAngleDeg = 10.0, const Index* idx = nullptr);
+
+//! one plane from the points of two (coplanar pieces of one wall split by the segmentation)
+Plane mergePlanes(const Index& idx, const Plane& a, const Plane& b);
+//! segmentation regions coplanar with P (angle, offset of their centroid) within maxDist of P's points
+std::vector<int32_t> coplanarRegions(const Index& idx, const Segmentation& seg, const Plane& P, double angleDeg = 2.0, double offset = 0.02,
+                                     double maxDist = 2.0);
 
 //! Douglas-Peucker simplification of an open polyline
 std::vector<Vertex> simplifyPolyline(const std::vector<Vertex>& pts, double tol);
@@ -230,11 +237,16 @@ struct Room
 	bool ok = false;
 	std::string error;
 	Plane floor, ceiling;        //!< ceiling.ok = false when not found / not wanted
-	std::vector<Plane> walls;    //!< merged wall planes in outline order (n, c, rms; members empty)
+	std::vector<Plane> walls;    //!< wall planes in outline order (members = their points)
+	std::vector<Plane> candidates; //!< every wall candidate of the storey (for adding walls by hand)
+	size_t wallsFound = 0;
+	double openRays = 0;         //!< share of directions from the click that hit no wall
 	Shape shape;
 };
 
 Room roomFromClick(const Index& idx, const Segmentation& rigidSeg, const float click[3], const RoomParams& p);
+//! the room outline from a given set of walls (e.g. after adding / removing walls by hand)
+Room roomFromWalls(const Index& idx, const Plane& floor, const Plane& ceiling, const std::vector<Plane>& walls, const float click[3], const RoomParams& p);
 
 //! openings (doors, windows) in a wall: holes in the wall's points through which the scanner saw
 //! beyond the wall (occlusion shadows of furniture in front of the wall are rejected)
@@ -264,9 +276,36 @@ struct Openings
 	std::string error;
 	double origin[3] = {0, 0, 0}, u[3] = {1, 0, 0}, v[3] = {0, 0, 1}; //!< wall frame
 	std::vector<Opening> list;
+	// diagnostics: holes in the wall big enough, and why the rejected ones were rejected
+	int holes = 0, rejSmall = 0, rejBorder = 0, rejShape = 0, rejShadow = 0;
 };
 
 Openings findOpenings(const Index& idx, const Plane& wall, const OpeningParams& p);
+
+//! floor plan of the whole storey: every wall crossing a horizontal cut above the clicked floor
+//! becomes a segment (split at doors), segments are joined at corners into polylines
+struct FloorPlanParams
+{
+	double cutAbove = 1.0;  //!< (m) height of the cut above the floor
+	double band = 0.25;     //!< (m) wall points within this of the cut height are used
+	double gap = 0.30;      //!< (m) a gap longer than this splits a wall (door, passage)
+	double minLength = 0.20; //!< (m)
+	double joinDist = 0.50; //!< (m) ends extended / trimmed to meet at corners
+};
+struct FloorPlan
+{
+	bool ok = false;
+	std::string error;
+	double floorZ = 0, cutZ = 0;
+	std::vector<std::vector<Vertex>> lines; //!< at the cut height
+	std::vector<bool> closed;
+	size_t segments = 0, corners = 0;
+};
+FloorPlan floorPlan(const Index& idx, const Segmentation& rigidSeg, const float click[3], const FloorPlanParams& p);
+
+//! spot heights of the terrain (index ground flags) on a grid aligned to multiples of `spacing`:
+//! median height of the terrain points within `radius` of every node
+std::vector<Vertex> spotGrid(const Index& idx, double spacing, double radius = 0.3, size_t minPoints = 5);
 
 //! deviation map of a surface from a reference plane
 enum class Reference

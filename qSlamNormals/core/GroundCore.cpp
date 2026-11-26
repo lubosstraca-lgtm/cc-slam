@@ -68,6 +68,69 @@ void fillNearest(std::vector<float>& g, int nx, int ny)
 	}
 }
 
+//! nearest-valid fill carrying the level label
+void fillNearestLabel(std::vector<float>& g, std::vector<int32_t>& lab, int nx, int ny)
+{
+	std::vector<int> q;
+	q.reserve(g.size());
+	for (size_t i = 0; i < g.size(); ++i)
+		if (!std::isnan(g[i]))
+			q.push_back(int(i));
+	if (q.empty())
+	{
+		std::fill(g.begin(), g.end(), 0.f);
+		return;
+	}
+	for (size_t h = 0; h < q.size(); ++h)
+	{
+		const int c = q[h], cx = c % nx, cy = c / nx;
+		for (int dy = -1; dy <= 1; ++dy)
+			for (int dx = -1; dx <= 1; ++dx)
+			{
+				const int x = cx + dx, y = cy + dy;
+				if (x < 0 || y < 0 || x >= nx || y >= ny)
+					continue;
+				const int k = y * nx + x;
+				if (std::isnan(g[size_t(k)]))
+				{
+					g[size_t(k)] = g[size_t(c)];
+					lab[size_t(k)] = lab[size_t(c)];
+					q.push_back(k);
+				}
+			}
+	}
+}
+
+//! Gaussian smoothing that only mixes cells of the same level
+void gaussSmoothLabel(std::vector<float>& g, const std::vector<int32_t>& lab, int nx, int ny)
+{
+	const float k5[5] = {0.0545f, 0.2442f, 0.4026f, 0.2442f, 0.0545f};
+	std::vector<float> tmp(g.size());
+	for (int pass = 0; pass < 2; ++pass)
+	{
+		const std::vector<float>& src = pass == 0 ? g : tmp;
+		std::vector<float>& dst = pass == 0 ? tmp : g;
+		std::vector<float> copy = src;
+		for (int y = 0; y < ny; ++y)
+			for (int x = 0; x < nx; ++x)
+			{
+				const size_t k0 = size_t(y) * size_t(nx) + size_t(x);
+				float s = 0, w = 0;
+				for (int t = -2; t <= 2; ++t)
+				{
+					const int xx = pass == 0 ? std::min(nx - 1, std::max(0, x + t)) : x;
+					const int yy = pass == 1 ? std::min(ny - 1, std::max(0, y + t)) : y;
+					const size_t k = size_t(yy) * size_t(nx) + size_t(xx);
+					if (lab[k] != lab[k0])
+						continue;
+					s += k5[t + 2] * copy[k];
+					w += k5[t + 2];
+				}
+				dst[k0] = w > 0 ? s / w : copy[k0];
+			}
+	}
+}
+
 void gaussSmooth(std::vector<float>& g, int nx, int ny)
 {
 	const float k5[5] = {0.0545f, 0.2442f, 0.4026f, 0.2442f, 0.0545f};
@@ -101,6 +164,22 @@ float Raster::height(double x, double y) const
 	const int i1 = std::min(i + 1, nx - 1), j1 = std::min(j + 1, ny - 1);
 	const double ax = fx - i, ay = fy - j;
 	auto at = [&](int a, int b) { return double(z[size_t(b) * size_t(nx) + size_t(a)]); };
+	if (!level.empty())
+	{
+		// interpolate only between cells of the level the point lies on (no blending across a
+		// retaining wall)
+		const int ci = std::min(nx - 1, std::max(0, int((x - x0) / cell))), cj = std::min(ny - 1, std::max(0, int((y - y0) / cell)));
+		const int32_t own = level[size_t(cj) * size_t(nx) + size_t(ci)];
+		double s = 0, w = 0;
+		const int ii[4] = {i, i1, i, i1}, jj[4] = {j, j, j1, j1};
+		const double ww[4] = {(1 - ax) * (1 - ay), ax * (1 - ay), (1 - ax) * ay, ax * ay};
+		for (int q = 0; q < 4; ++q)
+			if (level[size_t(jj[q]) * size_t(nx) + size_t(ii[q])] == own)
+				s += ww[q] * at(ii[q], jj[q]), w += ww[q];
+		if (w > 1e-9)
+			return float(s / w);
+		return float(at(ci, cj));
+	}
 	return float(at(i, j) * (1 - ax) * (1 - ay) + at(i1, j) * ax * (1 - ay) + at(i, j1) * (1 - ax) * ay + at(i1, j1) * ax * ay);
 }
 
@@ -194,6 +273,95 @@ Result classify(const float* xyz, size_t n, const NormalZ& normalZ, const Params
 	lo2.clear();
 	lo2.shrink_to_fit();
 
+	// ---- levels: connected patches of the lowest surface without a step above maxStep (a retaining
+	// wall, a terrace edge or the edge of a car roof separates patches; a ramp or a slope does not)
+	std::vector<int32_t> lab(cells, -1);
+	std::vector<size_t> patchArea;
+	{
+		std::vector<int> st;
+		for (size_t s0 = 0; s0 < cells; ++s0)
+		{
+			if (std::isnan(g[s0]) || lab[s0] >= 0)
+				continue;
+			const int32_t id = int32_t(patchArea.size());
+			size_t area = 0;
+			st.assign(1, int(s0));
+			lab[s0] = id;
+			while (!st.empty())
+			{
+				const int k = st.back();
+				st.pop_back();
+				++area;
+				const int x = k % D.nx, y = k / D.nx;
+				for (int dy = -1; dy <= 1; ++dy)
+					for (int dx = -1; dx <= 1; ++dx)
+					{
+						const int xx = x + dx, yy = y + dy;
+						if ((!dx && !dy) || xx < 0 || yy < 0 || xx >= D.nx || yy >= D.ny)
+							continue;
+						const size_t kk = size_t(yy) * size_t(D.nx) + size_t(xx);
+						if (lab[kk] >= 0 || std::isnan(g[kk]) || std::fabs(g[kk] - g[size_t(k)]) > float(p.maxStep))
+							continue;
+						lab[kk] = id;
+						st.push_back(int(kk));
+					}
+			}
+			patchArea.push_back(area);
+		}
+	}
+	{
+		// which patches are terrain: walked on (under the trajectory), large, or the largest one
+		const size_t np = patchArea.size();
+		std::vector<uint8_t> keep(np, 0);
+		size_t largest = 0;
+		for (size_t i = 1; i < np; ++i)
+			if (patchArea[i] > patchArea[largest])
+				largest = i;
+		if (np)
+			keep[largest] = 1;
+		const size_t minCells = size_t(std::max(1.0, p.minLevelArea / (D.cell * D.cell)));
+		for (size_t i = 0; i < np; ++i)
+			if (patchArea[i] >= minCells)
+				keep[i] = 1;
+		size_t walked = 0;
+		if (p.trajectory && !p.trajectory->empty())
+			for (const auto& s : *p.trajectory)
+			{
+				const long cc = cellOf(float(s[0]), float(s[1]));
+				if (cc < 0)
+					continue;
+				// the patch right under the scanner (it was carried 0.3 .. 3 m above the ground)
+				for (int dy = -2; dy <= 2; ++dy)
+					for (int dx = -2; dx <= 2; ++dx)
+					{
+						const long x = cc % D.nx + dx, y = cc / D.nx + dy;
+						if (x < 0 || y < 0 || x >= D.nx || y >= D.ny)
+							continue;
+						const size_t k = size_t(y) * size_t(D.nx) + size_t(x);
+						if (lab[k] < 0)
+							continue;
+						const double dz = s[2] - double(g[k]);
+						if (dz > 0.3 && dz < 3.0 && !keep[size_t(lab[k])])
+						{
+							keep[size_t(lab[k])] = 1;
+							++walked;
+						}
+					}
+			}
+		size_t kept = 0, dropped = 0;
+		for (size_t k = 0; k < cells; ++k)
+			if (lab[k] >= 0 && !keep[size_t(lab[k])])
+			{
+				g[k] = kNaN;
+				lab[k] = -1;
+				++dropped;
+			}
+		for (size_t i = 0; i < np; ++i)
+			kept += keep[i];
+		log << "Terrain levels: " << kept << " of " << np << " surface patches (" << walked << " found under the trajectory), " << dropped
+		    << " cells of objects removed\n";
+	}
+
 	// ---- window filter: cells high above (objects) or deep below (noise) their surroundings go away
 	const int half = std::max(1, int(std::round(p.window / D.cell / 2.0)));
 	// the window is sampled sparsely when it is large (the 20th percentile does not need every cell)
@@ -219,9 +387,12 @@ Result classify(const float* xyz, size_t n, const NormalZ& normalZ, const Params
 						for (double& v : r)
 							v = 0;
 					size_t m = 0;
+					const int32_t own = lab[size_t(y) * size_t(D.nx) + size_t(x)];
 					for (int j = std::max(0, y - half); j <= std::min(D.ny - 1, y + half); j += stepW)
 						for (int i = std::max(0, x - half); i <= std::min(D.nx - 1, x + half); i += stepW)
 						{
+							if (own >= 0 && lab[size_t(j) * size_t(D.nx) + size_t(i)] != own && !std::isnan(g[size_t(j) * size_t(D.nx) + size_t(i)]))
+								continue; // another level: not part of this cell's surroundings
 							const double u = double(i - x) / half, v = double(j - y) / half, z = filled[size_t(j) * size_t(D.nx) + size_t(i)];
 							const double b[6] = {1, u, v, u * u, u * v, v * v};
 							for (int r = 0; r < 6; ++r)
@@ -267,6 +438,8 @@ Result classify(const float* xyz, size_t n, const NormalZ& normalZ, const Params
 					for (int j = std::max(0, y - half); j <= std::min(D.ny - 1, y + half); j += stepW)
 						for (int i = std::max(0, x - half); i <= std::min(D.nx - 1, x + half); i += stepW)
 						{
+							if (own >= 0 && lab[size_t(j) * size_t(D.nx) + size_t(i)] != own && !std::isnan(g[size_t(j) * size_t(D.nx) + size_t(i)]))
+								continue;
 							const double u = double(i - x) / half, v = double(j - y) / half;
 							const double f = coef[0] + coef[1] * u + coef[2] * v + coef[3] * u * u + coef[4] * u * v + coef[5] * v * v;
 							buf.push_back(float(filled[size_t(j) * size_t(D.nx) + size_t(i)] - f));
@@ -283,6 +456,7 @@ Result classify(const float* xyz, size_t n, const NormalZ& normalZ, const Params
 			if (!std::isnan(g[c]) && (g[c] > ref[c] + float(p.maxStep) || g[c] < ref[c] - float(p.maxDrop)))
 			{
 				g[c] = kNaN;
+				lab[c] = -1;
 				changed = true;
 			}
 		if (!changed)
@@ -300,9 +474,12 @@ Result classify(const float* xyz, size_t n, const NormalZ& normalZ, const Params
 		R.error = "no terrain found";
 		return R;
 	}
-	fillNearest(g, D.nx, D.ny);
-	gaussSmooth(g, D.nx, D.ny);
+	// fill the gaps from the nearest terrain (the level travels with the value) and smooth within
+	// each level only, so the step at a retaining wall stays sharp
+	fillNearestLabel(g, lab, D.nx, D.ny);
+	gaussSmoothLabel(g, lab, D.nx, D.ny);
 	D.z = g;
+	D.level = lab;
 	log << "Terrain model: " << D.nx << " x " << D.ny << " cells of " << D.cell << " m, terrain seen in " << observed << " cells\n";
 
 	// ---- external terrain (e.g. airborne lidar ground)

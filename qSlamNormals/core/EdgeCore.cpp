@@ -580,6 +580,71 @@ Plane planeFromRegion(const Index& index, const Segmentation& seg, int32_t regio
 	return finalizePlane(X, std::move(mem), nRef, seg.params.followShape);
 }
 
+Plane mergePlanes(const Index& index, const Plane& a, const Plane& b)
+{
+	std::vector<uint32_t> mem = a.members;
+	mem.insert(mem.end(), b.members.begin(), b.members.end());
+	std::sort(mem.begin(), mem.end());
+	mem.erase(std::unique(mem.begin(), mem.end()), mem.end());
+	double ref[3] = {a.n[0], a.n[1], a.n[2]}; // a's orientation is kept
+	Plane out = finalizePlane(index.xyz(), std::move(mem), ref, false);
+	out.parts = std::max(1, a.parts) + std::max(1, b.parts);
+	return out;
+}
+
+std::vector<int32_t> coplanarRegions(const Index& index, const Segmentation& seg, const Plane& P, double angleDeg, double offset, double maxDist)
+{
+	std::vector<int32_t> out;
+	if (!seg.valid() || !P.ok || P.members.empty())
+		return out;
+	const float* X = index.xyz();
+	const float* Nn = index.normals();
+	const double cosA = std::cos(angleDeg * kPi / 180.0);
+	// bounding box of the plane's points, enlarged
+	double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+	for (uint32_t j : P.members)
+		for (int d = 0; d < 3; ++d)
+			lo[d] = std::min(lo[d], double(X[3 * size_t(j) + d])), hi[d] = std::max(hi[d], double(X[3 * size_t(j) + d]));
+	for (int d = 0; d < 3; ++d)
+		lo[d] -= maxDist, hi[d] += maxDist;
+	std::vector<uint8_t> own(seg.regionCount(), 0);
+	for (uint32_t j : P.members)
+		if (j < seg.label.size() && seg.label[j] >= 0)
+			own[size_t(seg.label[j])] = 1;
+	for (size_t r = 0; r < seg.regionCount(); ++r)
+	{
+		if (own[r])
+			continue;
+		const uint32_t b = seg.offsets[r], e = seg.offsets[r + 1];
+		if (e - b < 30)
+			continue;
+		double ns[3] = {0, 0, 0}, cs[3] = {0, 0, 0};
+		size_t inBox = 0, m = 0;
+		for (uint32_t k = b; k < e; k += 3)
+		{
+			const float* Q = X + 3 * size_t(seg.members[k]);
+			const float* nq = Nn + 3 * size_t(seg.members[k]);
+			const double s = (nq[0] * P.n[0] + nq[1] * P.n[1] + nq[2] * P.n[2]) < 0 ? -1.0 : 1.0;
+			for (int d = 0; d < 3; ++d)
+				ns[d] += s * nq[d], cs[d] += Q[d];
+			++m;
+			inBox += Q[0] >= lo[0] && Q[0] <= hi[0] && Q[1] >= lo[1] && Q[1] <= hi[1] && Q[2] >= lo[2] && Q[2] <= hi[2];
+		}
+		if (!m || inBox == 0)
+			continue;
+		const double l = std::sqrt(dot3(ns, ns));
+		if (!(l > 0) || std::fabs(dot3(ns, P.n)) / l < cosA)
+			continue;
+		for (double& v : cs)
+			v /= double(m);
+		const double off = std::fabs((cs[0] - P.c[0]) * P.n[0] + (cs[1] - P.c[1]) * P.n[1] + (cs[2] - P.c[2]) * P.n[2]);
+		if (off > offset)
+			continue;
+		out.push_back(int32_t(r));
+	}
+	return out;
+}
+
 bool planesAdjacent(const Index& index, const Plane& A, const Plane& B, float band)
 {
 	EdgeParams ep;
@@ -1080,7 +1145,7 @@ std::vector<Station> footProfile(const std::vector<GroundPt>& G, const WallLow& 
 {
 	std::vector<Station> out;
 	const double half = 0.5 * (tr.window > 0 ? double(tr.window) : std::max(step, 0.3));
-	const size_t ns = std::max<size_t>(1, size_t(std::ceil((s1 - s0) / std::max(0.01, step))));
+	const size_t ns = std::max<size_t>(1, size_t(std::ceil(std::fabs(s1 - s0) / std::max(0.01, step))));
 	for (size_t k = 0; k <= ns; ++k)
 	{
 		const double sk = s0 + (s1 - s0) * double(k) / double(ns);
@@ -1244,9 +1309,15 @@ Shape closedShapeOnTerrain(const Index& idx, const std::vector<const Plane*>& si
 	base.n[0] = 0, base.n[1] = 0, base.n[2] = 1;
 	for (int i = 0; i < 3; ++i)
 		base.c[i] = terrain.c[i];
-	Shape S = closedShape(sides, base, top, autoOrder, minAngleDeg);
+	Shape S = closedShape(sides, base, top, autoOrder, minAngleDeg, &idx);
 	if (!S.ok)
 		return S;
+	if (S.bottom.size() != sides.size())
+	{
+		S.ok = false;
+		S.error = "jog on terrain";
+		return S;
+	}
 	S.ok = false;
 	const size_t k = sides.size();
 	const double z0 = terrain.c[2];
@@ -1356,7 +1427,7 @@ Shape closedShapeOnTerrain(const Index& idx, const std::vector<const Plane*>& si
 }
 
 // ===================================================================================== closed shapes
-Shape closedShape(const std::vector<const Plane*>& sides, const Plane& base, const Plane* top, bool autoOrder, double minAngleDeg)
+Shape closedShape(const std::vector<const Plane*>& sides, const Plane& base, const Plane* top, bool autoOrder, double minAngleDeg, const Index* idx)
 {
 	Shape s;
 	const size_t k = sides.size();
@@ -1388,7 +1459,76 @@ Shape closedShape(const std::vector<const Plane*>& sides, const Plane& base, con
 	s.order.resize(k);
 	for (size_t i = 0; i < k; ++i)
 		s.order[i] = int(i);
-	if (autoOrder)
+	// plan segment of every side (from its points), for the order along the outline and for jogs
+	// between parallel neighbours
+	struct Seg2
+	{
+		bool ok = false;
+		double c[2], u[2], s0 = 0, s1 = 0;
+		std::array<double, 2> at(double s) const { return {c[0] + u[0] * s, c[1] + u[1] * s}; }
+	};
+	std::vector<Seg2> seg2(k);
+	if (idx)
+		for (size_t i = 0; i < k; ++i)
+		{
+			const Plane& P = *sides[i];
+			if (P.members.empty())
+				continue;
+			// side direction in the base plane: n_side x n_base
+			double d[3] = {P.n[1] * base.n[2] - P.n[2] * base.n[1], P.n[2] * base.n[0] - P.n[0] * base.n[2], P.n[0] * base.n[1] - P.n[1] * base.n[0]};
+			double u2[2] = {dot3(d, e1), dot3(d, e2)};
+			const double l = std::hypot(u2[0], u2[1]);
+			if (!(l > 0))
+				continue;
+			Seg2& S = seg2[i];
+			S.u[0] = u2[0] / l, S.u[1] = u2[1] / l;
+			S.c[0] = dot3(P.c, e1), S.c[1] = dot3(P.c, e2);
+			S.s0 = 1e300, S.s1 = -1e300;
+			const float* X = idx->xyz();
+			for (uint32_t j : P.members)
+			{
+				const double q[3] = {X[3 * size_t(j)], X[3 * size_t(j) + 1], X[3 * size_t(j) + 2]};
+				const double s = (dot3(q, e1) - S.c[0]) * S.u[0] + (dot3(q, e2) - S.c[1]) * S.u[1];
+				S.s0 = std::min(S.s0, s), S.s1 = std::max(S.s1, s);
+			}
+			S.ok = S.s1 > S.s0;
+		}
+	bool allSeg = true;
+	for (const Seg2& S : seg2)
+		allSeg &= S.ok;
+	if (autoOrder && allSeg)
+	{
+		// walk around the outline: from the end of the current side to the side whose end is
+		// nearest (works for any simple polygon: L, U, T shapes, not only convex ones)
+		auto d2 = [](const std::array<double, 2>& a, const std::array<double, 2>& b) { return std::hypot(a[0] - b[0], a[1] - b[1]); };
+		std::vector<int> ord{0};
+		std::vector<bool> used(k, false);
+		used[0] = true;
+		std::array<double, 2> cur = seg2[0].at(seg2[0].s1);
+		for (size_t step = 1; step < k; ++step)
+		{
+			double best = 1e300;
+			int bj = -1, bend = 0;
+			for (size_t j = 0; j < k; ++j)
+			{
+				if (used[j])
+					continue;
+				for (int e = 0; e < 2; ++e)
+				{
+					const double dd = d2(cur, seg2[j].at(e ? seg2[j].s1 : seg2[j].s0));
+					if (dd < best)
+						best = dd, bj = int(j), bend = e;
+				}
+			}
+			used[size_t(bj)] = true;
+			ord.push_back(bj);
+			// leave the side at its other end
+			cur = seg2[size_t(bj)].at(bend ? seg2[size_t(bj)].s0 : seg2[size_t(bj)].s1);
+		}
+		for (size_t i = 0; i < k; ++i)
+			s.order[i] = ord[i];
+	}
+	else if (autoOrder)
 	{
 		double m[2] = {0, 0};
 		std::vector<std::array<double, 2>> p(k);
@@ -1401,16 +1541,57 @@ Shape closedShape(const std::vector<const Plane*>& sides, const Plane& base, con
 			return std::atan2(p[size_t(a)][1] - m[1], p[size_t(a)][0] - m[0]) < std::atan2(p[size_t(b)][1] - m[1], p[size_t(b)][0] - m[0]);
 		});
 	}
+	std::vector<int> cornerIdx;
 	auto loop = [&](const Plane& P, std::vector<Vertex>& out) {
+		cornerIdx.clear();
 		for (size_t i = 0; i < k; ++i)
 		{
-			const Plane& A = *sides[size_t(s.order[i])];
-			const Plane& B = *sides[size_t(s.order[(i + 1) % k])];
+			const int ia = s.order[i], ib = s.order[(i + 1) % k];
+			const Plane& A = *sides[size_t(ia)];
+			const Plane& B = *sides[size_t(ib)];
 			if (std::fabs(dot3(A.n, B.n)) > cosMin)
 			{
-				s.error = "neighbouring sides parallel";
-				s.badA = s.order[i], s.badB = s.order[(i + 1) % k];
-				return false;
+				// parallel neighbours (a jog of the facade / wall): two vertices joined by a
+				// connecting segment across, half way between the ends of the two sides
+				const Seg2 &SA = seg2[size_t(ia)], &SB = seg2[size_t(ib)];
+				if (!SA.ok || !SB.ok)
+				{
+					s.error = "neighbouring sides parallel";
+					s.badA = ia, s.badB = ib;
+					return false;
+				}
+				// ends facing each other: the end of A nearest to B, the end of B nearest to A
+				auto nearEnd = [](const Seg2& S, const Seg2& O) {
+					const auto a = S.at(S.s0), b = S.at(S.s1);
+					double da = 1e300, db = 1e300;
+					for (double t : {O.s0, O.s1})
+					{
+						const auto q = O.at(t);
+						da = std::min(da, std::hypot(a[0] - q[0], a[1] - q[1]));
+						db = std::min(db, std::hypot(b[0] - q[0], b[1] - q[1]));
+					}
+					return da < db ? a : b;
+				};
+				const auto ea = nearEnd(SA, SB), eb = nearEnd(SB, SA);
+				const std::array<double, 2> mid = {0.5 * (ea[0] + eb[0]), 0.5 * (ea[1] + eb[1])};
+				// the joint line through `mid`, perpendicular to the sides
+				const double nx = SA.u[0], ny = SA.u[1];
+				for (const Plane* S : {&A, &B})
+				{
+					// point on S and P with (q - mid) . u = 0 in the base frame
+					double jn[3] = {nx * e1[0] + ny * e2[0], nx * e1[1] + ny * e2[1], nx * e1[2] + ny * e2[2]};
+					const double jd = mid[0] * nx + mid[1] * ny;
+					double x[3];
+					if (!solve3(S->n, dot3(S->n, S->c), P.n, dot3(P.n, P.c), jn, jd, x))
+					{
+						s.error = "neighbouring sides parallel";
+						s.badA = ia, s.badB = ib;
+						return false;
+					}
+					out.push_back(Vertex{x[0], x[1], x[2]});
+				}
+				cornerIdx.push_back(int(out.size()) - 2);
+				continue;
 			}
 			double x[3];
 			if (!solve3(A.n, dot3(A.n, A.c), B.n, dot3(B.n, B.c), P.n, dot3(P.n, P.c), x))
@@ -1419,25 +1600,27 @@ Shape closedShape(const std::vector<const Plane*>& sides, const Plane& base, con
 				s.badA = s.order[i], s.badB = s.order[(i + 1) % k];
 				return false;
 			}
+			cornerIdx.push_back(int(out.size()));
 			out.push_back(Vertex{x[0], x[1], x[2]});
 		}
 		return true;
 	};
 	if (!loop(base, s.bottom) || (top && !loop(*top, s.top)))
 		return s;
+	const size_t nv = s.bottom.size();
 	// 2D checks: simple polygon, area, angles
-	std::vector<std::array<double, 2>> q(k);
-	for (size_t i = 0; i < k; ++i)
+	std::vector<std::array<double, 2>> q(nv);
+	for (size_t i = 0; i < nv; ++i)
 		q[i] = {dot3(s.bottom[i].data(), e1), dot3(s.bottom[i].data(), e2)};
 	auto cross2 = [](const std::array<double, 2>& o, const std::array<double, 2>& a, const std::array<double, 2>& b) {
 		return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
 	};
-	for (size_t i = 0; i < k; ++i)
-		for (size_t j = i + 1; j < k; ++j)
+	for (size_t i = 0; i < nv; ++i)
+		for (size_t j = i + 1; j < nv; ++j)
 		{
-			if (j == i + 1 || (i == 0 && j == k - 1))
+			if (j == i + 1 || (i == 0 && j == nv - 1))
 				continue; // adjacent edges
-			const auto &a = q[i], &b = q[(i + 1) % k], &c = q[j], &d = q[(j + 1) % k];
+			const auto &a = q[i], &b = q[(i + 1) % nv], &c = q[j], &d = q[(j + 1) % nv];
 			const double d1 = cross2(a, b, c), d2 = cross2(a, b, d), d3 = cross2(c, d, a), d4 = cross2(c, d, b);
 			if (((d1 > 0) != (d2 > 0)) && ((d3 > 0) != (d4 > 0)))
 			{
@@ -1446,22 +1629,22 @@ Shape closedShape(const std::vector<const Plane*>& sides, const Plane& base, con
 			}
 		}
 	double area2 = 0;
-	for (size_t i = 0; i < k; ++i)
+	for (size_t i = 0; i < nv; ++i)
 	{
-		const auto &a = q[i], &b = q[(i + 1) % k];
+		const auto &a = q[i], &b = q[(i + 1) % nv];
 		area2 += a[0] * b[1] - a[1] * b[0];
 		const double L = std::hypot(b[0] - a[0], b[1] - a[1]);
 		s.sideLengths.push_back(L);
 		s.perimeter += L;
 	}
 	s.area = std::fabs(area2) / 2.0;
-	s.corners.resize(k);
-	for (size_t i = 0; i < k; ++i)
+	s.corners.resize(nv);
+	for (size_t i = 0; i < nv; ++i)
 		s.corners[i] = int(i);
 	const double orient = area2 >= 0 ? 1.0 : -1.0;
-	for (size_t i = 0; i < k; ++i)
+	for (size_t i = 0; i < nv; ++i)
 	{
-		const auto &p0 = q[(i + k - 1) % k], &p1 = q[i], &p2 = q[(i + 1) % k];
+		const auto &p0 = q[(i + nv - 1) % nv], &p1 = q[i], &p2 = q[(i + 1) % nv];
 		const double ax = p0[0] - p1[0], ay = p0[1] - p1[1], bx = p2[0] - p1[0], by = p2[1] - p1[1];
 		double ang = std::atan2(ax * by - ay * bx, ax * bx + ay * by) * 180.0 / kPi; // signed angle from a to b
 		ang = orient > 0 ? (ang < 0 ? -ang : 360.0 - ang) : (ang > 0 ? ang : 360.0 + ang);
@@ -1722,7 +1905,7 @@ Room roomFromClick(const Index& index, const Segmentation& seg, const float clic
 			hCeil = bestH;
 		}
 	}
-	// candidate walls: vertical regions facing the click, tall enough
+	// candidate walls: vertical regions (normal signs are not trusted: oriented toward the click)
 	struct Wall
 	{
 		Moments m;
@@ -1739,8 +1922,14 @@ Room roomFromClick(const Index& index, const Segmentation& seg, const float clic
 			continue;
 		double ns[3] = {0, 0, 0};
 		for (uint32_t k = b; k < e; ++k)
+		{
+			const float* nk = Nn + 3 * size_t(seg.members[k]);
+			// sign-free mean: flip toward the first normal
+			const float* n0 = Nn + 3 * size_t(seg.members[b]);
+			const double s = (nk[0] * n0[0] + nk[1] * n0[1] + nk[2] * n0[2]) < 0 ? -1.0 : 1.0;
 			for (int d = 0; d < 3; ++d)
-				ns[d] += Nn[3 * size_t(seg.members[k]) + d];
+				ns[d] += s * nk[d];
+		}
 		const double l = std::sqrt(dot3(ns, ns));
 		if (!(l > 0) || std::fabs(ns[2] / l) > 0.25)
 			continue;
@@ -1758,28 +1947,27 @@ Room roomFromClick(const Index& index, const Segmentation& seg, const float clic
 		const double ref[3] = {ns[0] / l, ns[1] / l, ns[2] / l};
 		if (!w.m.fit(w.n, w.c, ref))
 			continue;
-		// facing the click, reaching from near the floor up to the wall height
-		if ((px - w.c[0]) * w.n[0] + (py - w.c[1]) * w.n[1] <= 0)
+		if ((px - w.c[0]) * w.n[0] + (py - w.c[1]) * w.n[1] < 0)
+			for (double& v : w.n)
+				v = -v;
+		// only what overlaps the storey of the click at all
+		const double top = R.ceiling.ok ? hCeil : hFloor + 3.0;
+		if (w.zmax < hFloor + 0.3 || w.zmin > top - 0.3)
 			continue;
-		if (w.zmin > hFloor + 0.5 || w.zmax < hFloor + p.minWallHeight)
-			continue;
-		if (R.ceiling.ok && w.zmax < hCeil - 0.3)
-			continue; // wardrobes / partitions that stop below the ceiling are not room walls
 		w.size = double(e - b);
 		w.regions.push_back(int32_t(r));
 		cand.push_back(std::move(w));
 	}
-	// merge coplanar pieces (a wall split by a passage or a column), biggest first
+	// merge coplanar pieces (a wall split by a passage, a picture, furniture...), biggest first
 	std::sort(cand.begin(), cand.end(), [](const Wall& a, const Wall& b) { return a.size > b.size; });
 	const double cosMerge = std::cos(p.mergeAngleDeg * kPi / 180.0);
-	std::vector<Wall> walls;
+	std::vector<Wall> merged;
 	for (Wall& w : cand)
 	{
-		bool merged = false;
-		for (Wall& W : walls)
+		bool done = false;
+		for (Wall& W : merged)
 			if (dot3(w.n, W.n) > cosMerge && std::fabs((w.c[0] - W.c[0]) * W.n[0] + (w.c[1] - W.c[1]) * W.n[1] + (w.c[2] - W.c[2]) * W.n[2]) < p.mergeOffset)
 			{
-				// moments relative to different origins: shift w's sums onto W's origin
 				const double dO[3] = {w.m.o[0] - W.m.o[0], w.m.o[1] - W.m.o[1], w.m.o[2] - W.m.o[2]};
 				for (int a = 0; a < 3; ++a)
 					for (int b2 = a; b2 < 3; ++b2)
@@ -1794,13 +1982,47 @@ Room roomFromClick(const Index& index, const Segmentation& seg, const float clic
 				W.zmin = std::min(W.zmin, w.zmin), W.zmax = std::max(W.zmax, w.zmax);
 				W.size += w.size;
 				W.regions.insert(W.regions.end(), w.regions.begin(), w.regions.end());
-				merged = true;
+				done = true;
 				break;
 			}
-		if (!merged)
-			walls.push_back(std::move(w));
+		if (!done)
+			merged.push_back(std::move(w));
 	}
-	// plan lines + extents along the wall
+	// a room wall rises high enough above the floor (furniture, skirting, a suspended ceiling may
+	// hide its bottom or top); low partitions / wardrobes / parapets are not room walls
+	const double roomH = R.ceiling.ok ? hCeil - hFloor : 2.5;
+	for (const Wall& W : merged)
+	{
+		if (W.zmax < hFloor + std::min(p.minWallHeight, 0.6 * roomH))
+			continue;
+		if (W.zmin > hFloor + 0.5 * roomH)
+			continue;
+		if (R.ceiling.ok && W.zmax < hCeil - std::max(0.3, 0.3 * roomH))
+			continue;
+		Plane P;
+		P.ok = true;
+		for (int k = 0; k < 3; ++k)
+			P.n[k] = W.n[k], P.c[k] = W.c[k];
+		for (int32_t r : W.regions)
+			for (uint32_t k = seg.offsets[size_t(r)]; k < seg.offsets[size_t(r) + 1]; ++k)
+				P.members.push_back(seg.members[k]);
+		R.candidates.push_back(std::move(P));
+	}
+	if (!p.ceiling)
+		R.ceiling = Plane{};
+	Room S = roomFromWalls(index, R.floor, R.ceiling, R.candidates, click, p);
+	S.candidates = std::move(R.candidates);
+	return S;
+}
+
+Room roomFromWalls(const Index& index, const Plane& floor, const Plane& ceiling, const std::vector<Plane>& walls, const float click[3], const RoomParams& p)
+{
+	Room R;
+	R.floor = floor;
+	R.ceiling = ceiling;
+	const float* X = index.xyz();
+	const double px = click[0], py = click[1];
+	// plan lines + extents along the wall (normals toward the click)
 	struct Line
 	{
 		double n2[2], u[2], c[2], s0, s1;
@@ -1809,28 +2031,36 @@ Room roomFromClick(const Index& index, const Segmentation& seg, const float clic
 	std::vector<size_t> lineWall;
 	for (size_t i = 0; i < walls.size(); ++i)
 	{
-		const Wall& W = walls[i];
+		const Plane& W = walls[i];
 		const double h = std::hypot(W.n[0], W.n[1]);
+		if (!(h > 0.5))
+			continue;
 		Line L;
 		L.n2[0] = W.n[0] / h, L.n2[1] = W.n[1] / h;
+		if ((px - W.c[0]) * L.n2[0] + (py - W.c[1]) * L.n2[1] < 0)
+			L.n2[0] = -L.n2[0], L.n2[1] = -L.n2[1];
 		L.u[0] = -L.n2[1], L.u[1] = L.n2[0];
 		L.c[0] = W.c[0], L.c[1] = W.c[1];
 		L.s0 = 1e300, L.s1 = -1e300;
-		for (int32_t r : W.regions)
-			for (uint32_t k = seg.offsets[size_t(r)]; k < seg.offsets[size_t(r) + 1]; ++k)
-			{
-				const float* Q = X + 3 * size_t(seg.members[k]);
-				const double s = (Q[0] - L.c[0]) * L.u[0] + (Q[1] - L.c[1]) * L.u[1];
-				L.s0 = std::min(L.s0, s), L.s1 = std::max(L.s1, s);
-			}
+		for (uint32_t k : W.members)
+		{
+			const float* Q = X + 3 * size_t(k);
+			const double s = (Q[0] - L.c[0]) * L.u[0] + (Q[1] - L.c[1]) * L.u[1];
+			L.s0 = std::min(L.s0, s), L.s1 = std::max(L.s1, s);
+		}
+		if (W.members.empty())
+			L.s0 = -1e6, L.s1 = 1e6;
 		if (L.s1 - L.s0 < p.minWallLength)
 			continue;
 		lines.push_back(L);
 		lineWall.push_back(i);
 	}
+	R.wallsFound = lines.size();
 	if (lines.size() < 3)
 	{
 		R.error = "too few walls";
+		for (size_t i : lineWall)
+			R.walls.push_back(walls[i]);
 		return R;
 	}
 	// rays: nearest wall facing the click in every direction
@@ -1843,13 +2073,13 @@ Room roomFromClick(const Index& index, const Segmentation& seg, const float clic
 		{
 			const Line& L = lines[i];
 			const double den = L.n2[0] * dx + L.n2[1] * dy;
-			if (den >= -1e-9) // must run against the normal (toward the face)
+			if (den >= -1e-9)
 				continue;
 			const double t = (L.n2[0] * (L.c[0] - px) + L.n2[1] * (L.c[1] - py)) / den;
 			if (t <= 0 || t >= best)
 				continue;
 			const double s = (px + t * dx - L.c[0]) * L.u[0] + (py + t * dy - L.c[1]) * L.u[1];
-			if (s < L.s0 - 0.10 || s > L.s1 + 0.10)
+			if (s < L.s0 - 0.25 || s > L.s1 + 0.25)
 				continue;
 			best = t;
 			hit[size_t(k)] = int(i);
@@ -1859,7 +2089,6 @@ Room roomFromClick(const Index& index, const Segmentation& seg, const float clic
 	for (int h : hit)
 		if (h >= 0)
 			++count[size_t(h)];
-	// cyclic sequence of walls, rare hits dropped
 	std::vector<int> seq;
 	for (int h : hit)
 	{
@@ -1870,26 +2099,23 @@ Room roomFromClick(const Index& index, const Segmentation& seg, const float clic
 	}
 	while (seq.size() > 1 && seq.front() == seq.back())
 		seq.pop_back();
+	for (int i : seq)
+		R.walls.push_back(walls[lineWall[size_t(i)]]);
 	if (seq.size() < 3)
 	{
 		R.error = "too few walls";
 		return R;
 	}
-	for (int i : seq)
-	{
-		const Wall& W = walls[lineWall[size_t(i)]];
-		Plane P;
-		P.ok = true;
-		for (int k = 0; k < 3; ++k)
-			P.n[k] = W.n[k], P.c[k] = W.c[k];
-		R.walls.push_back(P);
-	}
-	if (!p.ceiling)
-		R.ceiling = Plane{};
+	// a direction no wall closes (an open passage, a missing wall): reported, the outline is still
+	// closed by the neighbouring walls
+	size_t open = 0;
+	for (int h : hit)
+		open += h < 0;
+	R.openRays = double(open) / double(p.rays);
 	std::vector<const Plane*> sides;
 	for (const Plane& W : R.walls)
 		sides.push_back(&W);
-	R.shape = closedShape(sides, R.floor, R.ceiling.ok ? &R.ceiling : nullptr, false);
+	R.shape = closedShape(sides, R.floor, R.ceiling.ok ? &R.ceiling : nullptr, false, 10.0, &index);
 	if (!R.shape.ok)
 	{
 		R.error = R.shape.error;
@@ -1914,7 +2140,8 @@ Openings findOpenings(const Index& index, const Plane& wall, const OpeningParams
 		return O;
 	}
 	const float* X = index.xyz();
-	// wall frame: u horizontal along the wall, v up the wall, n toward the room
+	// wall frame: u horizontal along the wall, v up the wall, n toward the room (the normals point
+	// toward the scanner)
 	const double* n = wall.n;
 	double u[3] = {-n[1], n[0], 0.0};
 	{
@@ -1929,13 +2156,28 @@ Openings findOpenings(const Index& index, const Plane& wall, const OpeningParams
 		a = dot3(q, u), b = dot3(q, v), d = dot3(q, n);
 	};
 	double a0 = 1e300, a1 = -1e300, b0 = 1e300, b1 = -1e300;
-	std::vector<std::array<double, 2>> wp(wall.members.size());
 	for (size_t i = 0; i < wall.members.size(); ++i)
 	{
 		double a, b, d;
 		toUV(X + 3 * size_t(wall.members[i]), a, b, d);
-		wp[i] = {a, b};
 		a0 = std::min(a0, a), a1 = std::max(a1, a), b0 = std::min(b0, b), b1 = std::max(b1, b);
+	}
+	// the wall's points: every point on the plane inside its extent (not only the clicked segment:
+	// a lintel or a narrow pier the segmentation split off would otherwise open the hole to a side)
+	std::vector<std::array<double, 2>> wp;
+	{
+		const float* Nw = index.normals();
+		const double tol = std::max(0.02, 2.0 * wall.rms);
+		for (size_t j = 0; j < index.size(); ++j)
+		{
+			double a, b, d;
+			toUV(X + 3 * j, a, b, d);
+			if (a < a0 || a > a1 || b < b0 || b > b1 || std::fabs(d) > tol)
+				continue;
+			if (Nw && std::fabs(Nw[3 * j] * n[0] + Nw[3 * j + 1] * n[1] + Nw[3 * j + 2] * n[2]) < 0.85)
+				continue;
+			wp.push_back({a, b});
+		}
 	}
 	const double cell = p.cell;
 	const int W = int((a1 - a0) / cell) + 1, H = int((b1 - b0) / cell) + 1;
@@ -2026,18 +2268,32 @@ Openings findOpenings(const Index& index, const Plane& wall, const OpeningParams
 #ifdef EDGE_DEBUG
 		fprintf(stderr, "comp %d cells %zu i %d-%d j %d-%d side %d top %d nb %llu nf %llu\n", nc, cells, i0, i1, j0, j1, touchSide, touchTop, (unsigned long long)nb, (unsigned long long)nf);
 #endif
-		if (touchSide || touchTop)
-			continue;
 		double ou0 = a0 + i0 * cell, ou1 = a0 + (i1 + 1) * cell, ov0 = b0 + j0 * cell, ov1 = b0 + (j1 + 1) * cell;
 		if (ou1 - ou0 < p.minWidth || ov1 - ov0 < p.minHeight)
+		{
+			if (cells >= 4)
+				++O.rejSmall;
 			continue;
+		}
+		++O.holes;
+		if (touchSide || touchTop)
+		{
+			++O.rejBorder;
+			continue;
+		}
 		// a hole mostly empty inside its bounding box (not an L-shaped occlusion pattern)
 		if (double(cells) < 0.6 * double(i1 - i0 + 1) * double(j1 - j0 + 1))
+		{
+			++O.rejShape;
 			continue;
+		}
 		const double share = (nb + nf) ? double(nb) / double(nb + nf) : 0.0;
 		const bool nothing = (nb + nf) == 0;
 		if (!nothing && share < p.minBehind)
+		{
+			++O.rejShadow;
 			continue; // shadow of something in front of the wall
+		}
 		// refine the edges from the wall points framing the hole
 		const double mu = 0.5 * (ou0 + ou1), mv = 0.5 * (ov0 + ov1), reach = 2.5 * cell;
 		double L = ou0 - reach, Rr = ou1 + reach, B = ov0 - reach, T = ov1 + reach;
@@ -2082,6 +2338,165 @@ Openings findOpenings(const Index& index, const Plane& wall, const OpeningParams
 	std::sort(O.list.begin(), O.list.end(), [](const Opening& a, const Opening& b) { return a.u0 < b.u0; });
 	O.ok = true;
 	return O;
+}
+
+// ===================================================================================== floor plan
+FloorPlan floorPlan(const Index& index, const Segmentation& seg, const float click[3], const FloorPlanParams& p)
+{
+	FloorPlan F;
+	if (!seg.valid())
+	{
+		F.error = "no segmentation";
+		return F;
+	}
+	const int32_t fr = regionAt(index, seg, click);
+	if (fr < 0)
+	{
+		F.error = "click on the floor";
+		return F;
+	}
+	const Plane floor = planeFromRegion(index, seg, fr, click, 0);
+	if (!floor.ok || std::fabs(floor.n[2]) < 0.866)
+	{
+		F.error = "click on the floor";
+		return F;
+	}
+	const double hFloor = floor.c[2] - (floor.n[0] * (click[0] - floor.c[0]) + floor.n[1] * (click[1] - floor.c[1])) / floor.n[2];
+	const double hc = hFloor + p.cutAbove;
+	F.floorZ = hFloor;
+	F.cutZ = hc;
+	const float* X = index.xyz();
+	const float* Nn = index.normals();
+	std::vector<std::vector<Vertex>> segs;
+	for (size_t r = 0; r < seg.regionCount(); ++r)
+	{
+		const uint32_t b = seg.offsets[r], e = seg.offsets[r + 1];
+		if (e - b < 30)
+			continue;
+		// vertical surfaces crossing the cut
+		double ns[3] = {0, 0, 0};
+		const float* n0 = Nn + 3 * size_t(seg.members[b]);
+		Moments m;
+		const float* O = X + 3 * size_t(seg.members[b]);
+		m.o[0] = O[0], m.o[1] = O[1], m.o[2] = O[2];
+		std::vector<uint32_t> band;
+		for (uint32_t k = b; k < e; ++k)
+		{
+			const uint32_t j = seg.members[k];
+			const float* nk = Nn + 3 * size_t(j);
+			const double s = (nk[0] * n0[0] + nk[1] * n0[1] + nk[2] * n0[2]) < 0 ? -1.0 : 1.0;
+			for (int d = 0; d < 3; ++d)
+				ns[d] += s * nk[d];
+			m.add(X + 3 * size_t(j));
+			if (std::fabs(X[3 * size_t(j) + 2] - hc) <= p.band)
+				band.push_back(j);
+		}
+		const double l = std::sqrt(dot3(ns, ns));
+		if (!(l > 0) || std::fabs(ns[2] / l) > 0.25 || band.size() < 10)
+			continue;
+		const double ref[3] = {ns[0] / l, ns[1] / l, ns[2] / l};
+		double n[3], cc[3];
+		if (!m.fit(n, cc, ref))
+			continue;
+		const double a = std::hypot(n[0], n[1]);
+		const double nh[2] = {n[0] / a, n[1] / a}, u[2] = {-nh[1], nh[0]};
+		// the wall's line at the cut height
+		const double t = -n[2] * (hc - cc[2]) / a;
+		const double p0[2] = {cc[0] + nh[0] * t, cc[1] + nh[1] * t};
+		std::vector<double> s;
+		s.reserve(band.size());
+		for (uint32_t j : band)
+			s.push_back((X[3 * size_t(j)] - p0[0]) * u[0] + (X[3 * size_t(j) + 1] - p0[1]) * u[1]);
+		std::sort(s.begin(), s.end());
+		// runs without a gap (doors split the wall)
+		size_t k0 = 0;
+		for (size_t k = 1; k <= s.size(); ++k)
+			if (k == s.size() || s[k] - s[k - 1] > p.gap)
+			{
+				const double s0 = s[k0], s1 = s[k - 1];
+				if (s1 - s0 >= p.minLength)
+					segs.push_back({Vertex{p0[0] + u[0] * s0, p0[1] + u[1] * s0, hc}, Vertex{p0[0] + u[0] * s1, p0[1] + u[1] * s1, hc}});
+				k0 = k;
+			}
+	}
+	F.segments = segs.size();
+	if (segs.empty())
+	{
+		F.error = "no walls at the cut";
+		return F;
+	}
+	JoinParams jp;
+	jp.maxExtend = p.joinDist;
+	jp.maxSkew = 0.02;
+	jp.minAngleDeg = 20.0;
+	jp.chain = true;
+	const JoinResult J = joinEdges(segs, jp);
+	F.lines = J.lines;
+	F.closed = J.closed;
+	F.corners = J.corners;
+	F.ok = true;
+	return F;
+}
+
+// ===================================================================================== spot heights
+std::vector<Vertex> spotGrid(const Index& index, double spacing, double radius, size_t minPoints)
+{
+	std::vector<Vertex> out;
+	if (!index.hasGround() || spacing <= 0 || radius <= 0)
+		return out;
+	const float* X = index.xyz();
+	double lo[2] = {1e300, 1e300}, hi[2] = {-1e300, -1e300};
+	std::vector<uint32_t> g;
+	for (size_t i = 0; i < index.size(); ++i)
+		if (index.isGround(uint32_t(i)))
+		{
+			g.push_back(uint32_t(i));
+			for (int d = 0; d < 2; ++d)
+				lo[d] = std::min(lo[d], double(X[3 * i + d])), hi[d] = std::max(hi[d], double(X[3 * i + d]));
+		}
+	if (g.empty())
+		return out;
+	// 2D buckets of the terrain points (cell = radius)
+	const int nx = int((hi[0] - lo[0]) / radius) + 1, ny = int((hi[1] - lo[1]) / radius) + 1;
+	if (double(nx) * ny > 5e7)
+		return out;
+	std::vector<uint32_t> start(size_t(nx) * size_t(ny) + 1, 0), items(g.size());
+	auto cellOf = [&](uint32_t i) { return size_t(int((X[3 * size_t(i) + 1] - lo[1]) / radius)) * size_t(nx) + size_t(int((X[3 * size_t(i)] - lo[0]) / radius)); };
+	for (uint32_t i : g)
+		start[cellOf(i) + 1]++;
+	for (size_t k = 1; k < start.size(); ++k)
+		start[k] += start[k - 1];
+	std::vector<uint32_t> fill(start.begin(), start.end() - 1);
+	for (uint32_t i : g)
+		items[fill[cellOf(i)]++] = i;
+	// nodes on multiples of the spacing
+	const double x0 = std::ceil(lo[0] / spacing) * spacing, y0 = std::ceil(lo[1] / spacing) * spacing;
+	std::vector<float> z;
+	for (double y = y0; y <= hi[1]; y += spacing)
+		for (double x = x0; x <= hi[0]; x += spacing)
+		{
+			z.clear();
+			const int cx = int((x - lo[0]) / radius), cy = int((y - lo[1]) / radius);
+			for (int dy = -1; dy <= 1; ++dy)
+				for (int dx = -1; dx <= 1; ++dx)
+				{
+					const int xx = cx + dx, yy = cy + dy;
+					if (xx < 0 || yy < 0 || xx >= nx || yy >= ny)
+						continue;
+					const size_t k = size_t(yy) * size_t(nx) + size_t(xx);
+					for (uint32_t q = start[k]; q < start[k + 1]; ++q)
+					{
+						const float* P = X + 3 * size_t(items[q]);
+						if (std::hypot(P[0] - x, P[1] - y) <= radius)
+							z.push_back(P[2]);
+					}
+				}
+			if (z.size() < minPoints)
+				continue;
+			std::nth_element(z.begin(), z.begin() + long(z.size() / 2), z.end());
+			out.push_back(Vertex{x, y, z[z.size() / 2]});
+		}
+	return out;
 }
 
 } // namespace edgecore

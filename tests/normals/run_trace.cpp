@@ -1,5 +1,6 @@
 // Synthetic checks of the line tracer (curb foot along a curve with an occluded stretch) and of
 // the pipe follower (pipe with a 90 degree elbow, only the half facing the scanner visible).
+#include "LineCore.h"
 #include "TraceCore.h"
 
 #include <cmath>
@@ -87,9 +88,10 @@ int main()
 		}
 		edgecore::Index idx;
 		idx.build(C.xyz.data(), C.nrm.data(), C.size(), 0.02f);
+		const edgecore::IndexSource src(idx);
 		edgecore::LineTraceParams p;
 		const Vertex a = {1.0, 0.0, 0.0}, b = {1.6, 0.0, 0.0};
-		edgecore::LineTemplate T = edgecore::makeLineTemplate(idx, a, b, p);
+		edgecore::LineTemplate T = edgecore::makeLineTemplate(src, a, b, p);
 		if (!T.ok)
 		{
 			printf("template failed: %s\n", T.error.c_str());
@@ -97,7 +99,7 @@ int main()
 		}
 		const Vertex fwd = {1, 0, 0}, back = {-1, 0, 0};
 		edgecore::LineTemplate T2 = edgecore::mirroredTemplate(T);
-		edgecore::LineTraceResult F = edgecore::traceLine(idx, T, b, fwd, p);
+		edgecore::LineTraceResult F = edgecore::traceLine(src, T, b, fwd, p);
 		// the parked car stops the line; a click beyond it (3 cm off the foot) continues it
 		if (F.stop == "no points" || F.stop == "lost")
 		{
@@ -107,7 +109,7 @@ int main()
 			curbAt(10.6, x, y, tx, ty);
 			const Vertex q = {x + 0.03 * ty, y - 0.03 * tx, 0.02};
 			const Vertex ed = {end[0] - prev[0], end[1] - prev[1], end[2] - prev[2]};
-			const edgecore::LineExtension X = edgecore::extendLine(idx, T, end, ed, q, p);
+			const edgecore::LineExtension X = edgecore::extendLine(src, T, end, ed, q, p);
 			double addLen = 0;
 			Vertex pp = end;
 			for (const Vertex& v : X.pts)
@@ -118,7 +120,7 @@ int main()
 			F.pts.insert(F.pts.end(), X.pts.begin(), X.pts.end());
 			F.stop = X.forward.stop;
 		}
-		const edgecore::LineTraceResult B = edgecore::traceLine(idx, T2, a, back, p);
+		const edgecore::LineTraceResult B = edgecore::traceLine(src, T2, a, back, p);
 		double worst = 0, sum = 0;
 		for (const edgecore::LineTraceResult* r : {static_cast<const edgecore::LineTraceResult*>(&F), &B})
 			for (const Vertex& v : r->pts)
@@ -141,7 +143,7 @@ int main()
 			double x, y, tx, ty;
 			curbAt(12.0, x, y, tx, ty);
 			q = {x - 0.03 * -ty, y - 0.03 * tx, 0.05}; // 3 cm off, 5 cm up
-			const float conf = edgecore::snapToLine(idx, T, Vertex{tx, ty, 0}, p, q);
+			const float conf = edgecore::snapToLine(src, T, Vertex{tx, ty, 0}, p, q);
 			printf("  snap: confidence %.2f, distance to the curb foot after snap %.4f m\n", conf, distToTruth(q));
 			if (distToTruth(q) > 0.015)
 				++fails;
@@ -168,11 +170,12 @@ int main()
 				C.add(5, y, z, 1, 0, 0);
 		edgecore::Index idx;
 		idx.build(C.xyz.data(), C.nrm.data(), C.size(), 0.02f);
+		const edgecore::IndexSource src(idx);
 		edgecore::LineTraceParams p;
-		edgecore::LineTemplate T = edgecore::makeLineTemplate(idx, Vertex{1, 0, 0}, Vertex{1.6, 0, 0}, p);
-		const edgecore::LineTraceResult F = edgecore::traceLine(idx, T, Vertex{1.6, 0, 0}, Vertex{1, 0, 0}, p);
+		edgecore::LineTemplate T = edgecore::makeLineTemplate(src, Vertex{1, 0, 0}, Vertex{1.6, 0, 0}, p);
+		const edgecore::LineTraceResult F = edgecore::traceLine(src, T, Vertex{1.6, 0, 0}, Vertex{1, 0, 0}, p);
 		const Vertex end = F.pts.empty() ? Vertex{1.6, 0, 0} : F.pts.back();
-		const edgecore::LineExtension X = edgecore::extendLine(idx, T, end, Vertex{1, 0, 0}, Vertex{5.02, 2.0, 0.01}, p);
+		const edgecore::LineExtension X = edgecore::extendLine(src, T, end, Vertex{1, 0, 0}, Vertex{5.02, 2.0, 0.01}, p);
 		double worst = 0, cornerErr = 1e9, ymax = 0;
 		for (const Vertex& v : X.pts)
 		{
@@ -184,6 +187,80 @@ int main()
 		printf("corner: first leg ends at x %.2f (%s), continuation: corner %d (closest vertex to the true corner %.3f m), reaches y %.2f (%s), worst %.4f\n", end[0],
 		       F.stop.c_str(), X.corner, cornerErr, ymax, X.forward.stop.c_str(), worst);
 		if (!X.corner || cornerErr > 0.02 || ymax < 5.0 || worst > 0.02)
+			++fails;
+	}
+	// ------------------------------------------------------------------ road marking by intensity (flat: no geometry)
+	{
+		std::vector<float> X;
+		std::vector<float> I;
+		auto lineY = [](double x) { return 0.8 * std::sin(x / 3.0); }; // S-curve
+		for (double x = -1; x <= 16; x += 0.012)
+			for (double y = -3; y <= 3; y += 0.012)
+			{
+				X.insert(X.end(), {float(x), float(y), float(0.003 * noise(rng))});
+				const bool paint = std::fabs(y - lineY(x)) < 0.06;
+				I.push_back(float((paint ? 200.0 : 40.0) + 8.0 * noise(rng) / 0.003));
+			}
+		edgecore::TileSource::Access acc;
+		acc.xyz = X.data();
+		acc.n = X.size() / 3;
+		acc.intensity = [&I](size_t i) { return I[i]; };
+		const edgecore::TileSource src(acc, 0.01, 6.0);
+		edgecore::LineTraceParams p;
+		p.channels = edgecore::CH_INTENSITY;
+		const Vertex a = {1.0, lineY(1.0), 0}, b = {1.5, lineY(1.5), 0};
+		edgecore::LineTemplate T = edgecore::makeLineTemplate(src, a, b, p);
+		const Vertex d = {b[0] - a[0], b[1] - a[1], 0};
+		const double dl = std::hypot(d[0], d[1]);
+		const edgecore::LineTraceResult F = edgecore::traceLine(src, T, b, Vertex{d[0] / dl, d[1] / dl, 0}, p);
+		double worst = 0, sum = 0;
+		for (const Vertex& v : F.pts)
+		{
+			const double e = std::fabs(v[1] - lineY(v[0])) * std::cos(std::atan(0.8 / 3.0 * std::cos(v[0] / 3.0)));
+			worst = std::max(worst, e);
+			sum += e;
+		}
+		printf("marking (intensity only): template ok %d self %.2f, traced %.2f m (%s), mean dev %.4f, worst %.4f, tiles %zu\n", T.ok, T.selfScore, F.length,
+		       F.stop.c_str(), sum / double(std::max<size_t>(1, F.pts.size())), worst, src.tilesBuilt());
+		if (!T.ok || F.length < 13.5 || worst > 0.02)
+			++fails;
+	}
+	// ------------------------------------------------------------------ two lines at once: curb foot + top, lowered at a driveway
+	{
+		Cloud C;
+		const double h = 0.012;
+		auto curbH = [](double x) { return x < 8 ? 0.14 : (x < 9 ? 0.14 - 0.11 * (x - 8) : (x < 11 ? 0.03 : (x < 12 ? 0.03 + 0.11 * (x - 11) : 0.14))); };
+		for (double x = -0.5; x <= 18; x += h)
+		{
+			const double H = curbH(x);
+			for (double w = 0.005; w <= 2.0; w += h) // road (y < 0)
+				C.add(x, -w, 0, 0, 0, 1);
+			for (double z = 0; z <= H; z += h) // curb face
+				C.add(x, 0, z, 0, -1, 0);
+			for (double w = 0.0; w <= 1.5; w += h) // sidewalk
+				C.add(x, w, H, 0, 0, 1);
+		}
+		edgecore::Index idx;
+		idx.build(C.xyz.data(), C.nrm.data(), C.size(), 0.012f);
+		const edgecore::IndexSource src(idx);
+		edgecore::LineTraceParams p;
+		const Vertex a = {1.0, 0, 0}, b = {1.6, 0, 0};
+		edgecore::LineTemplate T = edgecore::makeLineTemplate(src, a, b, p, {{0.0, 0.0}, {0.0, 0.14}});
+		const edgecore::LineTraceResult F = edgecore::traceLine(src, T, b, Vertex{1, 0, 0}, p);
+		double wFoot = 0, wTop = 0;
+		for (size_t k = 0; k < F.pts.size(); ++k)
+		{
+			const Vertex& f = F.lines[0][k];
+			const Vertex& t = F.lines[1][k];
+			wFoot = std::max(wFoot, std::hypot(f[1], f[2]));
+			wTop = std::max(wTop, std::hypot(t[1], t[2] - curbH(t[0])));
+		}
+		if (getenv("DBG"))
+			for (size_t k = 0; k < F.pts.size(); k += 3)
+				printf("   x %.2f conf %.2f foot (%.3f %.3f) top (%.3f %.3f) true top %.3f\n", F.pts[k][0], F.score[k], F.lines[0][k][1], F.lines[0][k][2], F.lines[1][k][1],
+				       F.lines[1][k][2], curbH(F.lines[1][k][0]));
+		printf("curb foot + top: traced %.2f m (%s), worst foot %.4f m, worst top %.4f m (lowered from 14 to 3 cm)\n", F.length, F.stop.c_str(), wFoot, wTop);
+		if (F.length < 15.0 || wFoot > 0.02 || wTop > 0.025)
 			++fails;
 	}
 	// ------------------------------------------------------------------ pipe with an elbow
