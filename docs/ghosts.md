@@ -5,12 +5,18 @@ Zrkadlový odraz vzniká tak, že lúč sa na zrkadle odrazí, ale skener ho zap
 bod sa objaví **za** zrkadlom. Plugin pre každý bod zistí polohu skenera v čase merania (trajektória +
 GPS čas) a ak úsečka skener → bod prešla obrysom zrkadla, bod je ghost.
 
-Plugin je pre Windows 64-bit a **CloudCompare 2.14.beta** (build z 21. 11. 2026, Qt 6) → release
-[plugin-beta](../../releases/tag/plugin-beta).
+Plugin je pre Windows 64-bit, v dvoch verziách – DLL musí sedieť s verziou CloudCompare:
+
+| CloudCompare | Release |
+|---|---|
+| **2.14.beta** (build z 21. 11. 2026, Qt 6) | [plugin-beta](../../releases/tag/plugin-beta) |
+| **2.14.alpha** (build z 11. 5. 2025, Qt 5) | [plugin-latest](../../releases/tag/plugin-latest) |
+
+Verziu zistíš v CloudCompare cez *Help → About*.
 
 ## Inštalácia
 
-1. Stiahni `QGHOSTFILTER_PLUGIN.dll` z release.
+1. Stiahni `QGHOSTFILTER_PLUGIN.dll` z release pre tvoju verziu CloudCompare.
 2. Skopíruj ho do priečinka `plugins` v adresári CloudCompare, alebo bez admin práv do
    `%APPDATA%\CCCorp\CloudCompare\plugins` (drž len jednu kópiu).
 3. Spusti CloudCompare – v menu *Plugins* pribudne **Ghosty – zrkadlá a odrazy**.

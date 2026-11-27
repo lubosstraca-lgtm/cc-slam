@@ -23,6 +23,16 @@
 
 namespace
 {
+//! mouse position in widget coordinates (Qt 5: localPos, Qt 6: position)
+inline QPointF mousePos(const QMouseEvent* e)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+	return e->position();
+#else
+	return e->localPos();
+#endif
+}
+
 const QColor kSideColor[2] = {QColor(255, 140, 0), QColor(0, 170, 255)};
 const char* kSideName[2] = {"oranžová", "modrá"};
 } // namespace
@@ -231,17 +241,17 @@ void MapView::paintEvent(QPaintEvent*)
 
 void MapView::mousePressEvent(QMouseEvent* e)
 {
-	m_mouse = e->position();
+	m_mouse = mousePos(e);
 	if (e->button() == Qt::LeftButton)
 	{
 		double u, v;
-		toPlane(e->position(), u, v);
+		toPlane(mousePos(e), u, v);
 		if (m_tool == AUTO)
 			emit autoClicked(u, v);
 		else if (m_tool == RECT)
 		{
 			m_dragRect = true;
-			m_dragStart = e->position();
+			m_dragStart = mousePos(e);
 		}
 		else if (m_tool == POLY)
 		{
@@ -256,7 +266,7 @@ void MapView::mousePressEvent(QMouseEvent* e)
 	else if (e->button() == Qt::RightButton || e->button() == Qt::MiddleButton)
 	{
 		m_panning = true;
-		m_panStart = e->position();
+		m_panStart = mousePos(e);
 		setCursor(Qt::ClosedHandCursor);
 	}
 }
@@ -265,12 +275,12 @@ void MapView::mouseMoveEvent(QMouseEvent* e)
 {
 	if (m_panning)
 	{
-		const QPointF d = e->position() - m_panStart;
+		const QPointF d = mousePos(e) - m_panStart;
 		m_cu -= d.x() / m_scale;
 		m_cv += d.y() / m_scale;
-		m_panStart = e->position();
+		m_panStart = mousePos(e);
 	}
-	m_mouse = e->position();
+	m_mouse = mousePos(e);
 	double u, v;
 	toPlane(m_mouse, u, v);
 	emit cursorMoved(u, v);
@@ -290,7 +300,7 @@ void MapView::mouseReleaseEvent(QMouseEvent* e)
 		m_dragRect = false;
 		double u0, v0, u1, v1;
 		toPlane(m_dragStart, u0, v0);
-		toPlane(e->position(), u1, v1);
+		toPlane(mousePos(e), u1, v1);
 		if (std::abs(u1 - u0) * m_scale > 3 && std::abs(v1 - v0) * m_scale > 3)
 		{
 			const double ua = std::min(u0, u1), ub = std::max(u0, u1), va = std::min(v0, v1), vb = std::max(v0, v1);
