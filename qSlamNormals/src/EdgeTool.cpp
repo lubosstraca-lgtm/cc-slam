@@ -4138,12 +4138,12 @@ void EdgeTool::spotClick(const float click[3])
 	QString how = "bod";
 	if (m_spotFromGround->isChecked() && m_index->hasGround())
 	{
-		std::vector<uint32_t> near;
+		std::vector<uint32_t> nb;
 		const double r = m_spotRadius->value();
-		m_index->radius(click, float(r + 0.5), near);
+		m_index->radius(click, float(r + 0.5), nb);
 		std::vector<float> zs;
 		const float* X = m_index->xyz();
-		for (uint32_t j : near)
+		for (uint32_t j : nb)
 			if (m_index->isGround(j) && std::hypot(X[3 * size_t(j)] - click[0], X[3 * size_t(j) + 1] - click[1]) <= r)
 				zs.push_back(X[3 * size_t(j) + 2]);
 		if (zs.size() >= 3)
