@@ -5,6 +5,20 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QWheelEvent>
+#include <QtGlobal>
+
+namespace
+{
+//! mouse position: QMouseEvent::position() in Qt 6, pos() in Qt 5
+inline QPointF mousePos(const QMouseEvent* e)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+	return e->position();
+#else
+	return QPointF(e->pos());
+#endif
+}
+} // namespace
 
 #include <algorithm>
 #include <cmath>
@@ -231,7 +245,7 @@ void ProfileView::mousePressEvent(QMouseEvent* e)
 
 void ProfileView::mouseMoveEvent(QMouseEvent* e)
 {
-	m_mouseWorld = toWorld(e->position());
+	m_mouseWorld = toWorld(mousePos(e));
 	m_mouseIn = true;
 	if (m_button != Qt::NoButton)
 	{
@@ -250,7 +264,7 @@ void ProfileView::mouseReleaseEvent(QMouseEvent* e)
 {
 	if (!m_dragging && e->button() == m_button && onClick)
 	{
-		const QPointF w = toWorld(e->position());
+		const QPointF w = toWorld(mousePos(e));
 		onClick(w.x(), w.y(), e->button(), e->modifiers());
 	}
 	m_button = Qt::NoButton;

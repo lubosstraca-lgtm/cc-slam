@@ -7,7 +7,8 @@ vektorizáciu (hrany, útvary, miestnosti, otvory, pôdorys, línie, rezy, kóty
 Pluginy sú pre Windows 64-bit:
 - **CloudCompare 2.14.beta** (build z 21. 11. 2026, Qt 6) → release [plugin-beta](../../releases/tag/plugin-beta)
 - **CloudCompare 2.14.alpha** (build z 11. 5. 2025, Qt 5) → release [plugin-latest](../../releases/tag/plugin-latest)
-  (staršia verzia nástrojov; nové nástroje sa dorobia neskôr)
+
+Obe verzie majú rovnaké nástroje, líšia sa len verziou CloudCompare, pre ktorú sú zostavené.
 
 ## Inštalácia
 
@@ -269,4 +270,5 @@ pôdorys), miestnosti, otvory, terén s terasami, sledovanie línie (obrubník s
 ## Build
 
 GitHub Actions (`.github/workflows/build-windows.yml`) zostaví obe DLL oproti CloudCompare `99d4ad28`
-(2.14.beta, Qt 6.8.3, MSVC 2022) a zverejní ich ako release `plugin-beta`.
+(2.14.beta, Qt 6.8.3, MSVC 2022) → release `plugin-beta`, a oproti `cc2fc1a6` (2.14.alpha, Qt 5.15.2) →
+release `plugin-latest`.
