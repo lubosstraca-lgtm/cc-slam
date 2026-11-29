@@ -204,7 +204,7 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	m_btnInside->setChecked(true);
 	m_btnToActive = button("→ Aktívny (1)", "Body priradiť aktívnemu stromu");
 	m_btnToNew = button("→ Nový strom (2)", "Z bodov vytvoriť nový strom");
-	m_btnToUncl = button("→ Nezaradené (3)", "Body nepatria žiadnemu stromu: TreeID 0, TreeClass 0 (stena, plot, kríky, …)");
+	m_btnToUncl = button("→ Nezaradené (3)", "Body nepatria žiadnemu stromu: TreeID 0, TreeClass 0 (stena, plot, kríky, …). Kláves 3 alebo Delete.");
 
 	m_splitParts = new QSpinBox;
 	m_splitParts->setRange(0, 20);
@@ -212,7 +212,7 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	m_splitParts->setToolTip("Počet častí (auto = citlivejšia detekcia kmeňov)");
 	auto* split = button("Rozdeliť", "Automaticky rozdeliť aktívny strom");
 	auto* renum = button("Prečíslovať…", "Prečíslovať všetky stromy podľa polohy");
-	auto* delTree = button("Zrušiť strom", "Aktívny strom prestane byť stromom: body budú nezaradené (TreeID 0, TreeClass 0), nie podrast.\n"
+	auto* delTree = button("Zrušiť strom", "Aktívny strom prestane byť stromom: body budú nezaradené (TreeID 0, TreeClass 0), nie podrast. (Delete)\n"
 	                                      "Napr. stĺp, budova alebo iný objekt, ktorý nie je strom ani podrast.");
 	auto* stemBtn = button("Prepočítať kmeň", "Aktívny strom: znova nájsť kmeň (aj keď nebol upravený), vyradiť body stien a plotov,\n"
 	                                         "prepočítať výšku, DBH a os kmeňa");
@@ -412,6 +412,16 @@ bool TreeEditTool::start()
 
 	ccPointCloud* pc = m_cloud;
 	const unsigned n = pc->size();
+
+	// the edited cloud (and the folders above it) can't be deleted while the editor is open
+	// (CloudCompare refuses to delete locked objects: Delete key, toolbar, menu Edit)
+	m_locks.clear();
+	for (ccHObject* o = pc; o && o->getParent(); o = o->getParent())
+	{
+		m_locks.emplace_back(o, o->isLocked());
+		o->setLocked(true);
+	}
+
 	pc->pushDisplayState();
 	m_hadColors = pc->hasColors();
 	m_colorBackup.clear();
@@ -502,6 +512,9 @@ bool TreeEditTool::start()
 
 void TreeEditTool::stop(bool accepted)
 {
+	for (auto& l : m_locks)
+		l.first->setLocked(l.second);
+	m_locks.clear();
 	if (m_associatedWin)
 	{
 		m_associatedWin->signalEmitter()->disconnect(this);
@@ -1009,6 +1022,7 @@ bool TreeEditTool::editorKey(const QKeyEvent* k) const
 	case Qt::Key_PageUp:
 	case Qt::Key_PageDown:
 	case Qt::Key_Escape:
+	case Qt::Key_Delete:
 		return mods == Qt::NoModifier;
 	default:
 		return false;
@@ -1040,6 +1054,15 @@ void TreeEditTool::handleKey(const QKeyEvent* k)
 	case Qt::Key_3:
 		if (polygonReady())
 			assignPolygon(0);
+		break;
+	case Qt::Key_Delete:
+		// never CloudCompare's "delete entity" while editing: polygon -> unassigned, otherwise delete the active tree
+		if (polygonReady())
+			assignPolygon(0);
+		else if (m_active > 0)
+			deleteActiveTree();
+		else
+			updateInfo("Delete: nakresli polygón alebo vyber strom.");
 		break;
 	case Qt::Key_K:
 		toggleReviewed();

@@ -181,6 +181,7 @@ private:
 	std::set<int> m_reviewed; // trees marked as checked by the user
 	bool m_outside = false;   // polygon acts on the points outside
 	std::set<QWidget*> m_topLevel; // windows filtered by ccOverlayDialog
+	std::vector<std::pair<ccHObject*, bool>> m_locks; // objects locked while editing (and their previous state)
 
 	// preview of the stem axis and the DBH circle of the active tree
 	ccPolyline* m_axisLine = nullptr;

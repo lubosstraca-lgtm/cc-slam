@@ -93,7 +93,7 @@ Interaktívny nástroj priamo v 3D okne (panel vpravo hore). Úpravy sa zapisuj�
 - **Prečíslovať…**: prečísluje stromy od zadaného čísla podľa polohy (zo severu na juh, zo západu na východ).
 - **Späť** (Ctrl+Z) vráti ľubovoľný počet krokov. **Hotovo** editor ukončí a obnoví pôvodné farby mračna.
 
-Klávesy: medzerník polygón / otáčanie, Tab vnútri / vonku, 1 / 2 / 3 akcia polygónu, PageUp / PageDown predchádzajúci / ďalší strom, F priblížiť, Q ďalší podozrivý, K skontrolovaný, Ctrl+Z späť, Esc zrušiť polygón. Klávesy nefungujú, kým sa píše hodnota do políčka.
+Klávesy: medzerník polygón / otáčanie, Tab vnútri / vonku, 1 / 2 / 3 akcia polygónu, Delete s polygónom → nezaradené, bez polygónu zrušiť aktívny strom, PageUp / PageDown predchádzajúci / ďalší strom, F priblížiť, Q ďalší podozrivý, K skontrolovaný, Ctrl+Z späť, Esc zrušiť polygón. Klávesy nefungujú, kým sa píše hodnota do políčka. Kým je editor otvorený, upravované mračno a jeho priečinok v DB Tree sú zamknuté: CloudCompare ich nezmaže klávesom Delete, z panela nástrojov ani z menu Edit. Po *Hotovo* sa zámok zruší.
 
 ### Kontrola kvality (QC)
 
