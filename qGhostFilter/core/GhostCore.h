@@ -103,10 +103,15 @@ bool insideOrNear(const Polygon& poly, double u, double v, double buffer);
 //! crossings inside the polygon (cell centers) per side
 std::array<uint64_t, 2> polygonSums(const CrossMap& map, const Polygon& poly);
 //! the dense crossing region around (u, v): connected cells above relThreshold x the local maximum,
-//! returned as their convex hull, or as the bounding rectangle in (u, v) when `rectangle`
-//! (mirrors are mostly rectangles aligned with the plane axes); side -1 = both sides summed.
+//! returned as their convex hull, or as a rectangle in (u, v) when `rectangle` (mirrors are mostly
+//! rectangles aligned with the plane axes; the outermost 1 % of the cells per side is ignored).
+//! side -1 = both sides summed. For side 0 / 1, cells where the other side reaches more than
+//! maxOtherRatio x this side are excluded (lit from both sides = an opening next to the mirror).
 //! Empty if nothing found.
-Polygon autoRegion(const CrossMap& map, int side, double u, double v, double relThreshold = 0.2, bool rectangle = false);
+Polygon autoRegion(const CrossMap& map, int side, double u, double v, double relThreshold = 0.2, bool rectangle = false,
+                   double maxOtherRatio = 0.5);
+//! convex hull of points (counter-clockwise)
+Polygon hullOf(const std::vector<std::array<double, 2>>& pts);
 //! side with more crossings inside the polygon (0 or 1), -1 if none
 int dominantSide(const CrossMap& map, const Polygon& poly);
 
@@ -186,6 +191,35 @@ bool scoreRegions(const Input& in, const Plane& plane, const std::vector<Region>
 //! informative samples)
 bool suggestMirrors(const Input& in, const Plane& plane, const CrossMap& map, const SuggestParams& p, std::vector<Suggestion>& out,
                     std::vector<Suggestion>* rejected = nullptr, const Progress& progress = nullptr);
+
+//! Mirror plane from a few points known to be ghosts (clicked by the user). The rays to the ghosts
+//! pass through the mirror, which sits on the first real surface they cross (a wall, a cabinet front,
+//! a water surface); that surface surrounds the place where the rays cross it. Vertical planes (every
+//! 2 deg, refined) and the horizontal one are tested at offsets between the scanners and the ghosts; a plane
+//! scores by how much of a 30 cm ring around the crossings of the ghost samples' rays (samples =
+//! points around the seeds) is covered by real points on it. A point counts only if its own ray does
+//! not cross the plane (ghosts behind a mirror fill the space behind it). Of the strong offsets of the
+//! best normal, the one nearest to the scanners is taken.
+struct EstimateParams
+{
+	double seedRadius = 0.3;    //!< samples = points within this radius of the seeds
+	size_t maxSamples = 3000;
+	double minDepth = 0.15;     //!< a ghost lies at least this far behind the mirror
+	double excludeRadius = 0.5; //!< points this close to a seed are not "real" support
+	size_t maxSupport = 600000; //!< support points kept (subsampled above)
+};
+struct PlaneEstimate
+{
+	bool ok = false;
+	Plane plane;              //!< origin = centre of the crossings, extent in (u, v) below
+	bool horizontal = false;
+	double score = 0;         //!< ring coverage 0..1 (weighted by the share of samples in front)
+	double second = 0;        //!< best clearly different plane (confidence = score vs second)
+	uint64_t samples = 0, confirmed = 0; //!< samples / samples with the plane between scanner and ghost
+	double u0 = 0, u1 = 0, v0 = 0, v1 = 0; //!< extent of the confirmed crossings
+};
+bool estimateMirrorPlane(const Input& in, const std::vector<uint32_t>& seeds, const EstimateParams& p, PlaneEstimate& out,
+                         const Progress& progress = nullptr);
 
 //! refines a vertical plane drawn roughly along a wall (two points of a line in plan view):
 //! rotation (+-maxAngleDeg) and offset (+-band) so that the plane lies on the wall face nearest

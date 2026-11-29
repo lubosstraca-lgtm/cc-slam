@@ -7,6 +7,7 @@
 #include <ccOverlayDialog.h>
 
 // std
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -18,6 +19,7 @@ class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
+class QListWidget;
 class QPushButton;
 class QSpinBox;
 
@@ -51,14 +53,13 @@ private:
 		P_LINE = 0,   //!< vertical plane from a line drawn in plan view (screen clicks)
 		P_VERTICAL,   //!< vertical plane through 2 picked points
 		P_HORIZONTAL, //!< horizontal plane through 1 picked point
-		P_GENERAL     //!< plane through 3 picked points
+		P_GENERAL,    //!< plane through 3 picked points
+		P_GHOSTS      //!< picked ghost points: rays shown, the mirror plane estimated
 	};
 	struct Mirror
 	{
 		int id = 0;
-		unsigned polylineID = 0;
 		size_t count = 0;
-		std::vector<std::pair<uint32_t, float>> oldClass; //!< classification before (for undo)
 	};
 
 	void onItemPicked(ccHObject* entity, unsigned subEntityID, int x, int y, const CCVector3& P, const CCVector3d& uvw);
@@ -77,6 +78,16 @@ private:
 	bool ensureTrajectory(QString& error);
 	bool makeInput(ghost::Input& in, QString& error);
 	void runPlane();
+	void openMap(ghost::Input& in, const ghost::Plane& plane, const ghost::MapParams& mp, const std::vector<std::array<double, 2>>& marks,
+	             const QString& planeText);
+	void estimateFromGhosts();
+	void showRay(uint32_t index);
+	void clearRays();
+	void showPlaneShape(const ghost::Plane& plane, double u0, double u1, double v0, double v1);
+	void refreshMirrorList();
+	void deleteMirrors(const std::set<int>& ids);
+	void zoomToMirror(int id);
+	std::vector<ccPolyline*> outlinesOfCloud() const;
 	long long showPreview(const ghost::Plane& plane, const std::vector<ghost::Region>& regions, const ghost::FilterParams& fp);
 	void clearPreview();
 	void applyGhosts(const ghost::Plane& plane, const std::vector<ghost::Region>& regions, const ghost::FilterParams& fp,
@@ -96,6 +107,10 @@ private:
 	std::vector<CCVector3d> m_clicks; //!< local coordinates of the cloud
 	ccPointCloud* m_marks = nullptr;  //!< clicked points shown in the view
 	ccPointCloud* m_preview = nullptr; //!< preview of the ghosts (red)
+	std::vector<uint32_t> m_clickIdx;  //!< point index of each click (picking modes), or UINT32_MAX
+	std::vector<ccPolyline*> m_rays;   //!< scanner -> clicked ghost (window's own DB)
+	ccPointCloud* m_rayScanners = nullptr;
+	ccPolyline* m_planeShape = nullptr; //!< estimated mirror plane (window's own DB)
 	double m_zRef = 0;                //!< height of the plan-view clicks
 
 	// screen click (press + release without dragging)
@@ -108,7 +123,7 @@ private:
 	unsigned m_trajSize = 0;
 	QString m_cloudTimeField;
 
-	std::vector<Mirror> m_mirrors; //!< created in this session (for undo)
+	std::vector<Mirror> m_mirrors; //!< created in this session (for Ctrl+Z)
 	unsigned m_groupID = 0;
 	bool m_mapOpen = false;
 	bool m_keyFilter = false;
@@ -128,4 +143,9 @@ private:
 	QPushButton* m_btnUndo = nullptr;
 	QPushButton* m_btnSplit = nullptr;
 	QPushButton* m_btnApplySaved = nullptr;
+	QPushButton* m_btnEstimate = nullptr;
+	QPushButton* m_btnClearRays = nullptr;
+	QListWidget* m_mirrorList = nullptr;
+	QPushButton* m_btnDelete = nullptr;
+	QPushButton* m_btnZoom = nullptr;
 };

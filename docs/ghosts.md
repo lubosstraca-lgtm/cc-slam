@@ -33,6 +33,12 @@ Verziu zistíš v CloudCompare cez *Help → About*.
    - **Zvislá – 2 body (pick)**: klasický pick dvoch bodov na stene (prichytenie funguje tiež).
    - **Vodorovná – 1 bod (pick)**: vodná plocha, lesklá podlaha – klikni bod na úrovni hladiny.
    - **Všeobecná – 3 body (pick)**: šikmé sklo, strešné okno.
+   - **Z ghost bodov (pick)** – keď nevieš, kde zrkadlo je: klikni 1–5 bodov, o ktorých vieš, že sú odraz
+     (najlepšie zjavné, napr. za stenou). Pri každom sa ukáže **lúč** od polohy skenera k bodu (žltý,
+     skener tyrkysovo). **Nájsť rovinu zrkadla** odhadne rovinu (vyznačí ju tyrkysovým obdĺžnikom) a otvorí
+     jej mapu prechodov; v mape krížiky ukazujú, kde lúče kliknutých bodov rovinu pretínajú.
+     Odhad hľadá prvý reálny povrch, ktorým lúče k ghostom prechádzajú (stenu, čelo skrine, hladinu),
+     zvislý alebo vodorovný. Pri neistom odhade sa plugin opýta, či pokračovať – vtedy pridaj ďalšie ghosty.
 3. Otvorí sa **mapa prechodov lúčov** – pohľad na rovinu, v ktorom svieti každé miesto, kadiaľ lúče
    skenera prešli rovinou k bodom za ňou:
    - oranžová = lúče z jednej strany, modrá = z druhej, sivá = body v rovine (stena, rám),
@@ -40,11 +46,14 @@ Verziu zistíš v CloudCompare cez *Help → About*.
 4. Označ **jeden alebo viac obrysov** (každý = jedno zrkadlo s vlastným číslom):
    - **Navrhnúť všetky zrkadlá** – nájde svetlé oblasti a odlíši zrkadlá od skutočných otvorov
      (dvere, okná – ukážu sa sivo čiarkovane ako „otvor“); návrhy sa pridajú do zoznamu,
-   - **1 · Automaticky** – klik do svetlej oblasti pridá obrys (klik do existujúceho ho vyberie),
+   - **1 · Automaticky** – klik do svetlej oblasti začne obrys, **ďalšie kliky ho rozširujú**;
+     **Nový obrys (N)** začne ďalší. Klik do existujúceho obrysu ho vyberie. Bunky, kam svietia lúče
+     z oboch strán (dvere, okno vedľa zrkadla), sa do obrysu nepridajú.
    - **2 · Obdĺžnik** – ťahaj myšou,
    - **3 · Polygón** – klikaj vrcholy, dvojklik / Enter uzavrie, pravé tlačidlo / Backspace zmaže posledný.
 
-   Vybraný obrys (v zozname alebo klikom) sa dá odstrániť (Backspace) alebo mu nastaviť stranu lúčov.
+   Vybraný obrys (v zozname alebo klikom) má **biele úchyty**: pri obdĺžniku sa ťahajú rohy a hrany, pri
+   polygóne vrcholy. Dá sa aj odstrániť (Backspace) alebo mu nastaviť stranu lúčov.
    Koliesko = zoom, pravé (stredné) tlačidlo = posun.
 5. **Náhľad v 3D** zafarbí ghosty v 3D okne načerveno – okno sa dá počas toho otáčať; nič sa nezapíše.
 6. **Odfiltrovať** (Enter): body dostanú v poli `Ghost` číslo zrkadla (1, 2, …), čisté body majú 0.
@@ -55,8 +64,12 @@ Verziu zistíš v CloudCompare cez *Help → About*.
      Pri veľmi veľkom mračne môže byť zobrazenie so skrytými bodmi pomalšie.
    - **Zapísať do klasifikácie** – ghosty dostanú triedu (predvolene 7 = low noise, prípadne 18 = high noise)
      v poli `Classification`, ktoré CloudCompare zapíše do LAS. Ak pole neexistuje, vytvorí sa
-     (ostatné body = 1, unclassified).
-   - **Späť (Ctrl+Z)** zruší posledné zrkadlo vrátane pôvodnej triedy bodov.
+     (ostatné body = 1, unclassified). Pôvodná trieda sa uloží do poľa `Ghost prev class`, takže sa dá
+     vrátiť aj po uložení a znovuotvorení mračna (formát .bin).
+   - **Zrkadlá tohto mračna** – zoznam všetkých zrkadiel (aj z predchádzajúcich relácií) s počtom bodov
+     a rozmerom. **Zmazať vybrané** (viac naraz cez Ctrl / Shift): body prestanú byť ghostami, vráti sa
+     im pôvodná trieda a obrysy sa zmažú. **Ukázať** / dvojklik priblíži zrkadlo v 3D okne.
+   - **Späť (Ctrl+Z)** zmaže posledné zrkadlo z tejto relácie.
    - **Rozdeliť** vytvorí mračná *čisté* a *ghosty* a pôvodné skryje.
    - **Použiť uložené obrysy…** – obrysy zrkadiel z iného mračna (napr. zriedeného, na ktorom sa pracuje
      rýchlejšie) aplikuje na toto mračno. Použijú sa obrysy vybrané v strome, inak všetky obrysy iných mračien.
@@ -71,6 +84,7 @@ Verziu zistíš v CloudCompare cez *Help → About*.
 | Ctrl+Z | späť posledné zrkadlo | – |
 | Enter | – | odfiltrovať |
 | 1 / 2 / 3 | – | nástroj (automaticky / obdĺžnik / polygón) |
+| N | – | nový obrys |
 
 **Delete sa nepoužíva.** Kým nástroj beží, Delete aj Backspace sú pre CloudCompare zablokované
 (v CloudCompare obe mažú vybraný objekt v strome), takže sa mračno omylom nezmaže.
@@ -94,6 +108,14 @@ opačných stranách roviny (ďalej ako *odstup*), spočíta sa priesečník ús
 ak priesečník leží v obryse (+ rezerva) a lúč prišiel z vybranej strany. Mapa prechodov je histogram
 týchto priesečníkov. Výpočet je viacvláknový a nedrží v pamäti nič na bod (polohy skenera sa počítajú
 priebežne).
+
+**Rovina z ghost bodov.** Lúč k ghostu prechádza zrkadlom, ktoré visí na prvom reálnom povrchu na
+ceste od skenera. Pre zvislé roviny (po 2°, spresnené na 0,2°) a vodorovnú sa skúšajú posuny medzi skenermi
+a ghostmi; skóre je, koľko prstenca 30 cm okolo miesta, kde lúče rovinu pretínajú, pokrývajú reálne body
+v rovine. Bod sa počíta len vtedy, keď jeho vlastný lúč rovinu nepretína – ghosty za zrkadlom vypĺňajú
+priestor za ním (aj vnútro steny) a tak sa vylúčia. Z výrazných kandidátov sa berie ten najbližší ku skeneru
+(lúče prechádzajú aj zadným lícom steny). Na test5 7 z 8 výberov ghostov trafilo zrkadlo s presnosťou ±1 cm
+a 0–4° – ukázalo sa pritom, že zrkadlo je 24 cm pred lícom steny; reálne body za dverami dali skóre 0,06.
 
 **Zrkadlo alebo otvor?** Body videné cez otvor (dvere, okno) sú reálne – potvrdzujú ich iné merania na
 mieste, kde ležia. Body „videné“ cez zrkadlo sú virtuálny obraz geometrie na strane skenera – potvrdí ich

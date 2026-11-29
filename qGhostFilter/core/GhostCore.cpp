@@ -429,6 +429,11 @@ std::array<uint64_t, 2> polygonSums(const CrossMap& map, const Polygon& poly)
 	return s;
 }
 
+Polygon hullOf(const std::vector<std::array<double, 2>>& pts)
+{
+	return convexHull(pts);
+}
+
 int dominantSide(const CrossMap& map, const Polygon& poly)
 {
 	const auto s = polygonSums(map, poly);
@@ -437,13 +442,12 @@ int dominantSide(const CrossMap& map, const Polygon& poly)
 	return s[0] >= s[1] ? 0 : 1;
 }
 
-Polygon autoRegion(const CrossMap& map, int side, double u, double v, double relThreshold, bool rectangle)
+namespace
 {
-	Polygon none;
+//! 3x3 box-smoothed counts of one side (-1 = both)
+std::vector<float> smoothedSide(const CrossMap& map, int side)
+{
 	const int nu = map.nu, nv = map.nv;
-	if (nu < 3 || nv < 3 || map.side[0].empty())
-		return none;
-	// counts of the chosen side, smoothed 3x3
 	std::vector<float> raw(size_t(nu) * size_t(nv)), g(raw.size(), 0.f);
 	for (size_t k = 0; k < raw.size(); ++k)
 		raw[k] = float(side == 0 ? map.side[0][k] : side == 1 ? map.side[1][k] : map.side[0][k] + map.side[1][k]);
@@ -463,7 +467,62 @@ Polygon autoRegion(const CrossMap& map, int side, double u, double v, double rel
 				}
 			g[map.index(iu, iv)] = s / float(c);
 		}
-	const int su = int((u - map.u0) / map.cell), sv = int((v - map.v0) / map.cell);
+	return g;
+}
+
+//! outline of a set of cells: convex hull, or a rectangle whose edges ignore the outermost
+//! 1 % of the cells on each side (single stray cells do not stretch it)
+Polygon outlineOfCells(const CrossMap& map, const std::vector<size_t>& cells, bool rectangle)
+{
+	if (cells.size() < 4)
+		return {};
+	const int nu = map.nu;
+	if (rectangle)
+	{
+		std::vector<int> us, vs;
+		us.reserve(cells.size());
+		vs.reserve(cells.size());
+		for (size_t k : cells)
+			us.push_back(int(k % size_t(nu))), vs.push_back(int(k / size_t(nu)));
+		std::sort(us.begin(), us.end());
+		std::sort(vs.begin(), vs.end());
+		const size_t trim = cells.size() >= 200 ? cells.size() / 100 : 0;
+		const int iu0 = us[trim], iu1 = us[us.size() - 1 - trim], iv0 = vs[trim], iv1 = vs[vs.size() - 1 - trim];
+		const double u0 = map.u0 + iu0 * map.cell, u1 = map.u0 + (iu1 + 1) * map.cell;
+		const double v0 = map.v0 + iv0 * map.cell, v1 = map.v0 + (iv1 + 1) * map.cell;
+		return Polygon{{u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}};
+	}
+	std::vector<std::array<double, 2>> corners;
+	corners.reserve(4 * cells.size());
+	for (size_t k : cells)
+	{
+		const double u0 = map.u0 + double(k % size_t(nu)) * map.cell, v0 = map.v0 + double(k / size_t(nu)) * map.cell;
+		corners.push_back({u0, v0});
+		corners.push_back({u0 + map.cell, v0});
+		corners.push_back({u0, v0 + map.cell});
+		corners.push_back({u0 + map.cell, v0 + map.cell});
+	}
+	return convexHull(std::move(corners));
+}
+} // namespace
+
+Polygon autoRegion(const CrossMap& map, int side, double u, double v, double relThreshold, bool rectangle, double maxOtherRatio)
+{
+	Polygon none;
+	const int nu = map.nu, nv = map.nv;
+	if (nu < 3 || nv < 3 || map.side[0].empty())
+		return none;
+	const std::vector<float> g = smoothedSide(map, side);
+	// cells lit from both sides belong to an opening (door, window), not to a mirror
+	std::vector<float> other;
+	if (side >= 0 && maxOtherRatio > 0)
+		other = smoothedSide(map, 1 - side);
+	auto usable = [&](size_t k, float thr) {
+		if (g[k] < thr)
+			return false;
+		return other.empty() || other[k] <= float(maxOtherRatio) * g[k];
+	};
+	const int su = int(std::floor((u - map.u0) / map.cell)), sv = int(std::floor((v - map.v0) / map.cell));
 	if (su < 0 || sv < 0 || su >= nu || sv >= nv)
 		return none;
 	// local maximum around the click (the click may land on a sparse spot)
@@ -471,16 +530,20 @@ Polygon autoRegion(const CrossMap& map, int side, double u, double v, double rel
 	float peak = 0;
 	for (int iv = std::max(0, sv - r); iv <= std::min(nv - 1, sv + r); ++iv)
 		for (int iu = std::max(0, su - r); iu <= std::min(nu - 1, su + r); ++iu)
-			peak = std::max(peak, g[map.index(iu, iv)]);
+		{
+			const size_t k = map.index(iu, iv);
+			if (other.empty() || other[k] <= float(maxOtherRatio) * g[k])
+				peak = std::max(peak, g[k]);
+		}
 	if (peak <= 0)
 		return none;
 	const float thr = float(relThreshold) * peak;
-	// seed: the cell nearest to the click above the threshold
+	// seed: the usable cell nearest to the click
 	int seed = -1;
 	double best = 1e300;
 	for (int iv = std::max(0, sv - r); iv <= std::min(nv - 1, sv + r); ++iv)
 		for (int iu = std::max(0, su - r); iu <= std::min(nu - 1, su + r); ++iu)
-			if (g[map.index(iu, iv)] >= thr)
+			if (usable(map.index(iu, iv), thr))
 			{
 				const double d = double(iu - su) * (iu - su) + double(iv - sv) * (iv - sv);
 				if (d < best)
@@ -489,44 +552,28 @@ Polygon autoRegion(const CrossMap& map, int side, double u, double v, double rel
 	if (seed < 0)
 		return none;
 	std::vector<uint8_t> seen(g.size(), 0);
-	std::vector<int> stack = {seed};
+	std::vector<size_t> stack = {size_t(seed)}, cells;
 	seen[size_t(seed)] = 1;
-	std::vector<std::array<double, 2>> corners;
-	size_t count = 0;
 	while (!stack.empty())
 	{
-		const int k = stack.back();
+		const size_t k = stack.back();
 		stack.pop_back();
-		++count;
-		const int iu = k % nu, iv = k / nu;
-		const double u0 = map.u0 + iu * map.cell, v0 = map.v0 + iv * map.cell;
-		corners.push_back({u0, v0});
-		corners.push_back({u0 + map.cell, v0});
-		corners.push_back({u0, v0 + map.cell});
-		corners.push_back({u0 + map.cell, v0 + map.cell});
+		cells.push_back(k);
+		const int iu = int(k % size_t(nu)), iv = int(k / size_t(nu));
 		const int nb[4][2] = {{iu - 1, iv}, {iu + 1, iv}, {iu, iv - 1}, {iu, iv + 1}};
 		for (const auto& q : nb)
 		{
 			if (q[0] < 0 || q[1] < 0 || q[0] >= nu || q[1] >= nv)
 				continue;
 			const size_t kk = map.index(q[0], q[1]);
-			if (!seen[kk] && g[kk] >= thr)
+			if (!seen[kk] && usable(kk, thr))
 			{
 				seen[kk] = 1;
-				stack.push_back(int(kk));
+				stack.push_back(kk);
 			}
 		}
 	}
-	if (count < 4)
-		return none;
-	if (rectangle)
-	{
-		double umin = corners[0][0], umax = umin, vmin = corners[0][1], vmax = vmin;
-		for (const auto& q : corners)
-			umin = std::min(umin, q[0]), umax = std::max(umax, q[0]), vmin = std::min(vmin, q[1]), vmax = std::max(vmax, q[1]);
-		return Polygon{{umin, vmin}, {umax, vmin}, {umax, vmax}, {umin, vmax}};
-	}
-	return convexHull(std::move(corners));
+	return outlineOfCells(map, cells, rectangle);
 }
 
 // =====================================================================================
@@ -1123,6 +1170,384 @@ bool suggestMirrors(const Input& in, const Plane& plane, const CrossMap& map, co
 		else if (rejected)
 			rejected->push_back(all[k]);
 	}
+	return true;
+}
+
+// =====================================================================================
+// mirror plane from clicked ghost points
+
+bool estimateMirrorPlane(const Input& in, const std::vector<uint32_t>& seeds, const EstimateParams& p, PlaneEstimate& out,
+                         const Progress& progress)
+{
+	out = PlaneEstimate{};
+	if (!in.xyz || !in.time || !in.traj || seeds.empty())
+		return false;
+	const unsigned threads = threadCount(in.threads, in.n);
+	std::vector<std::array<double, 3>> sp;
+	double slo[3] = {1e300, 1e300, 1e300}, shi[3] = {-1e300, -1e300, -1e300};
+	for (uint32_t i : seeds)
+	{
+		if (i >= in.n)
+			continue;
+		const float* q = in.xyz + 3 * size_t(i);
+		sp.push_back({q[0], q[1], q[2]});
+		for (int d = 0; d < 3; ++d)
+			slo[d] = std::min(slo[d], double(q[d])), shi[d] = std::max(shi[d], double(q[d]));
+	}
+	if (sp.empty())
+		return false;
+	const double R = std::max(p.seedRadius, p.excludeRadius);
+	auto nearSeed = [&](const float* q, double r) {
+		if (q[0] < slo[0] - r || q[0] > shi[0] + r || q[1] < slo[1] - r || q[1] > shi[1] + r || q[2] < slo[2] - r || q[2] > shi[2] + r)
+			return false;
+		for (const auto& s : sp)
+		{
+			const double dx = q[0] - s[0], dy = q[1] - s[1], dz = q[2] - s[2];
+			if (dx * dx + dy * dy + dz * dz <= r * r)
+				return true;
+		}
+		return false;
+	};
+
+	// samples: points around the seeds, with their scanner positions
+	std::vector<std::vector<uint32_t>> near(threads);
+	if (!parallelRange(in.n, threads, "Odhad roviny", progress, [&](size_t b, size_t e, unsigned ti) {
+		    for (size_t i = b; i < e; ++i)
+			    if (nearSeed(in.xyz + 3 * i, p.seedRadius))
+				    near[ti].push_back(uint32_t(i));
+	    }))
+		return false;
+	std::vector<uint32_t> cand;
+	for (auto& v : near)
+		cand.insert(cand.end(), v.begin(), v.end());
+	std::sort(cand.begin(), cand.end());
+	struct Sample
+	{
+		double g[3], s[3];
+	};
+	std::vector<Sample> smp;
+	const size_t stride = std::max<size_t>(1, cand.size() / std::max<size_t>(1, p.maxSamples));
+	size_t hint = 0;
+	for (size_t k = 0; k < cand.size(); k += stride)
+	{
+		const uint32_t i = cand[k];
+		Sample S;
+		if (!in.traj->poseAt(in.time(i), hint, S.s))
+			continue;
+		const float* q = in.xyz + 3 * size_t(i);
+		S.g[0] = q[0], S.g[1] = q[1], S.g[2] = q[2];
+		smp.push_back(S);
+	}
+	out.samples = smp.size();
+	if (smp.size() < 3)
+		return false;
+
+	// support: points around the scanners (reflections land within |g - s| of the scanner)
+	double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+	for (const Sample& S : smp)
+	{
+		const double L = std::sqrt((S.g[0] - S.s[0]) * (S.g[0] - S.s[0]) + (S.g[1] - S.s[1]) * (S.g[1] - S.s[1]) + (S.g[2] - S.s[2]) * (S.g[2] - S.s[2]));
+		for (int d = 0; d < 3; ++d)
+			lo[d] = std::min(lo[d], S.s[d] - L), hi[d] = std::max(hi[d], S.s[d] + L);
+	}
+	auto inBox = [&](const float* q) {
+		return q[0] >= lo[0] && q[0] <= hi[0] && q[1] >= lo[1] && q[1] <= hi[1] && q[2] >= lo[2] && q[2] <= hi[2];
+	};
+	std::vector<uint64_t> cnt(threads, 0);
+	if (!parallelRange(in.n, threads, "Odhad roviny", progress, [&](size_t b, size_t e, unsigned ti) {
+		    for (size_t i = b; i < e; ++i)
+		    {
+			    const float* q = in.xyz + 3 * i;
+			    if (inBox(q) && !nearSeed(q, R))
+				    ++cnt[ti];
+		    }
+	    }))
+		return false;
+	uint64_t total = 0;
+	for (uint64_t c : cnt)
+		total += c;
+	const uint64_t sstride = std::max<uint64_t>(1, total / std::max<size_t>(1, p.maxSupport));
+	const double vc = 0.10, vf = 0.05; // coarse / fine voxels
+	auto key = [&](double x, double y, double z, double v) {
+		const int64_t a = int64_t(std::floor((x - lo[0]) / v)), b = int64_t(std::floor((y - lo[1]) / v)), c = int64_t(std::floor((z - lo[2]) / v));
+		return ((a & 0x1FFFFF) << 42) | ((b & 0x1FFFFF) << 21) | (c & 0x1FFFFF);
+	};
+	std::vector<std::vector<int64_t>> kc(threads), kf(threads);
+	if (!parallelRange(in.n, threads, "Odhad roviny", progress, [&](size_t b, size_t e, unsigned ti) {
+		    uint64_t k = 0;
+		    for (size_t i = b; i < e; ++i)
+		    {
+			    const float* q = in.xyz + 3 * i;
+			    if (!inBox(q) || nearSeed(q, R) || (k++ % sstride) != 0)
+				    continue;
+			    kc[ti].push_back(key(q[0], q[1], q[2], vc));
+			    kf[ti].push_back(key(q[0], q[1], q[2], vf));
+		    }
+	    }))
+		return false;
+	std::unordered_set<int64_t> occC, occF;
+	for (auto& v : kc)
+	{
+		occC.insert(v.begin(), v.end());
+		std::vector<int64_t>().swap(v);
+	}
+	for (auto& v : kf)
+	{
+		occF.insert(v.begin(), v.end());
+		std::vector<int64_t>().swap(v);
+	}
+	if (occC.empty())
+		return false;
+
+	// The rays to the ghosts pass through the mirror; the mirror sits on the first real surface they
+	// cross (a wall, a cabinet front, a water surface), and that surface surrounds the place where the
+	// rays cross it. A candidate plane (vertical every 1 deg, or horizontal; offsets every 2 cm between
+	// the scanners and the ghosts) is scored by the COVERAGE of a 30 cm ring around the crossings with
+	// real points on the plane (+-2.5 cm, 5 cm cells), times the share of samples it lies in front of.
+	// "Real" = the point's own ray does not cross the candidate plane: the ghosts behind a mirror fill
+	// the space behind it (also inside the wall) and are excluded this way. Of the strong offsets of
+	// the best normal, the one nearest to the scanners wins (rays cross the wall's other face too).
+	struct SupPt
+	{
+		float p[3], s[3];
+		bool posed;
+	};
+	std::vector<SupPt> sup;
+	{
+		std::vector<std::vector<SupPt>> ps(threads);
+		if (!parallelRange(in.n, threads, "Odhad roviny", progress, [&](size_t b, size_t e, unsigned ti) {
+			    uint64_t k = 0;
+			    size_t h = 0;
+			    for (size_t i = b; i < e; ++i)
+			    {
+				    const float* q = in.xyz + 3 * i;
+				    if (!inBox(q) || nearSeed(q, R) || (k++ % sstride) != 0)
+					    continue;
+				    SupPt sp;
+				    sp.p[0] = q[0], sp.p[1] = q[1], sp.p[2] = q[2];
+				    double S3[3];
+				    sp.posed = in.traj->poseAt(in.time(i), h, S3);
+				    sp.s[0] = float(S3[0]), sp.s[1] = float(S3[1]), sp.s[2] = float(S3[2]);
+				    if (!sp.posed)
+					    sp.s[0] = sp.s[1] = sp.s[2] = 0.f;
+				    ps[ti].push_back(sp);
+			    }
+		    }))
+			return false;
+		for (auto& v : ps)
+			sup.insert(sup.end(), v.begin(), v.end());
+	}
+	(void)occC;
+	(void)occF;
+	if (sup.size() < 50)
+		return true;
+
+	const double slab = 0.025, margin = 0.3, cellC = 0.05;
+	struct Off
+	{
+		double d, cov, front; //!< offset, coverage score, mean distance from the scanners along the rays
+	};
+	auto dot = [](const double n[3], const float q[3]) { return double(q[0]) * n[0] + double(q[1]) * n[1] + double(q[2]) * n[2]; };
+	auto dotd = [](const double n[3], const double q[3]) { return q[0] * n[0] + q[1] * n[1] + q[2] * n[2]; };
+	auto scanNormal = [&](const double n[3], const double t1[3], const double t2[3], double dStep, double dLo, double dHi, bool useRange) {
+		struct PP
+		{
+			float d, u, v, sd;
+			bool posed;
+		};
+		std::vector<PP> pp(sup.size());
+		for (size_t k = 0; k < sup.size(); ++k)
+			pp[k] = {float(dot(n, sup[k].p)), float(dot(t1, sup[k].p)), float(dot(t2, sup[k].p)), float(dot(n, sup[k].s)), sup[k].posed};
+		std::sort(pp.begin(), pp.end(), [](const PP& x, const PP& y) { return x.d < y.d; });
+		struct SP
+		{
+			double a, b, ua, ub, va, vb;
+		};
+		std::vector<SP> sm(smp.size());
+		double dmin = 1e300, dmax = -1e300;
+		for (size_t k = 0; k < smp.size(); ++k)
+		{
+			const Sample& S = smp[k];
+			sm[k] = {dotd(n, S.s), dotd(n, S.g), dotd(t1, S.s), dotd(t1, S.g), dotd(t2, S.s), dotd(t2, S.g)};
+			dmin = std::min(dmin, std::min(sm[k].a, sm[k].b)), dmax = std::max(dmax, std::max(sm[k].a, sm[k].b));
+		}
+		if (useRange)
+			dmin = dLo, dmax = dHi;
+		std::vector<Off> res;
+		std::vector<uint8_t> occ;
+		for (double d = dmin; d <= dmax + 1e-9; d += dStep)
+		{
+			uint32_t valid = 0;
+			double u0 = 1e300, u1 = -1e300, v0 = 1e300, v1 = -1e300, front = 0;
+			for (const SP& o : sm)
+			{
+				const double sg = o.b > o.a ? 1.0 : -1.0;
+				if ((d - o.a) * sg < 0.1 || (o.b - d) * sg < p.minDepth)
+					continue;
+				const double l = (d - o.a) / (o.b - o.a);
+				const double u = o.ua + l * (o.ub - o.ua), v = o.va + l * (o.vb - o.va);
+				u0 = std::min(u0, u), u1 = std::max(u1, u), v0 = std::min(v0, v), v1 = std::max(v1, v);
+				front += (d - o.a) * sg;
+				++valid;
+			}
+			if (valid < std::max<size_t>(3, sm.size() / 2))
+				continue;
+			front /= valid;
+			const double iu0 = u0, iu1 = u1, iv0 = v0, iv1 = v1;
+			u0 -= margin, u1 += margin, v0 -= margin, v1 += margin;
+			const int nu = std::max(1, int(std::ceil((u1 - u0) / cellC))), nv = std::max(1, int(std::ceil((v1 - v0) / cellC)));
+			if (size_t(nu) * size_t(nv) > 4000000)
+				continue; // absurdly spread crossings
+			occ.assign(size_t(nu) * size_t(nv), 0);
+			auto lo = std::lower_bound(pp.begin(), pp.end(), float(d - slab), [](const PP& x, float v) { return x.d < v; });
+			for (auto it = lo; it != pp.end() && it->d <= float(d + slab); ++it)
+			{
+				if (it->u < u0 || it->u > u1 || it->v < v0 || it->v > v1)
+					continue;
+				if (it->posed && (double(it->sd) - d) * (double(it->d) - d) <= 0)
+					continue; // its ray crosses the candidate: seen through it (a ghost), not part of it
+				const int cu = std::min(nu - 1, int((it->u - u0) / cellC)), cv = std::min(nv - 1, int((it->v - v0) / cellC));
+				occ[size_t(cv) * size_t(nu) + size_t(cu)] = 1;
+			}
+			uint64_t ring = 0, hit = 0;
+			for (int jv = 0; jv < nv; ++jv)
+				for (int ju = 0; ju < nu; ++ju)
+				{
+					const double cu = u0 + (ju + 0.5) * cellC, cv = v0 + (jv + 0.5) * cellC;
+					if (cu >= iu0 && cu <= iu1 && cv >= iv0 && cv <= iv1)
+						continue; // the mirror itself
+					++ring;
+					hit += occ[size_t(jv) * size_t(nu) + size_t(ju)];
+				}
+			if (ring)
+				res.push_back({d, double(hit) / double(ring) * double(valid) / double(sm.size()), front});
+		}
+		return res;
+	};
+	//! strongest coverage of a normal, and its chosen offset: the strong peak nearest to the scanners
+	auto choose = [](const std::vector<Off>& r, double& maxCov) {
+		maxCov = 0;
+		for (const Off& o : r)
+			maxCov = std::max(maxCov, o.cov);
+		int pick = -1;
+		for (int k = 0; k < int(r.size()); ++k)
+		{
+			if (r[size_t(k)].cov < 0.35 * maxCov)
+				continue;
+			if ((k > 0 && r[size_t(k - 1)].cov > r[size_t(k)].cov) || (k + 1 < int(r.size()) && r[size_t(k + 1)].cov > r[size_t(k)].cov))
+				continue; // not a local maximum
+			if (pick < 0 || r[size_t(k)].front < r[size_t(pick)].front)
+				pick = k;
+		}
+		return pick;
+	};
+	const double deg = 3.14159265358979 / 180.0;
+	struct NormalBest
+	{
+		double n[3], cov, d;
+	};
+	std::vector<NormalBest> nb;
+	for (int a = 0; a < 181; a += (a < 180 ? 2 : 1))
+	{
+		double n[3], t1[3], t2[3];
+		if (a < 180)
+		{
+			n[0] = std::cos(a * deg), n[1] = std::sin(a * deg), n[2] = 0;
+			t1[0] = -std::sin(a * deg), t1[1] = std::cos(a * deg), t1[2] = 0;
+			t2[0] = 0, t2[1] = 0, t2[2] = 1;
+		}
+		else
+		{
+			n[0] = 0, n[1] = 0, n[2] = 1;
+			t1[0] = 1, t1[1] = 0, t1[2] = 0;
+			t2[0] = 0, t2[1] = 1, t2[2] = 0;
+		}
+		const std::vector<Off> r = scanNormal(n, t1, t2, 0.02, 0, 0, false);
+		double mc = 0;
+		const int k = choose(r, mc);
+		if (k >= 0)
+			nb.push_back({{n[0], n[1], n[2]}, mc, r[size_t(k)].d});
+		if (progress && (a % 20) == 0 && !progress("Odhad roviny", 0.75 + 0.2 * a / 181.0))
+			return false;
+	}
+	if (nb.empty())
+		return true; // no surface between the scanners and the ghosts
+	size_t bi = 0;
+	for (size_t k = 1; k < nb.size(); ++k)
+		if (nb[k].cov > nb[bi].cov)
+			bi = k;
+	for (size_t k = 0; k < nb.size(); ++k)
+	{
+		const double c = std::abs(nb[k].n[0] * nb[bi].n[0] + nb[k].n[1] * nb[bi].n[1] + nb[k].n[2] * nb[bi].n[2]);
+		if (c < std::cos(10 * deg))
+			out.second = std::max(out.second, nb[k].cov);
+	}
+	// refine around the chosen offset: normal +-2 deg every 0.2 deg (vertical), offset +-6 cm every 5 mm
+	const bool horizontal = std::abs(nb[bi].n[2]) > 0.5;
+	double bnx = nb[bi].n[0], bny = nb[bi].n[1], bnz = nb[bi].n[2], bd = nb[bi].d, bcov = -1;
+	const double a0 = std::atan2(nb[bi].n[1], nb[bi].n[0]);
+	for (double da = horizontal ? 0.0 : -2.0; da <= (horizontal ? 0.0 : 2.0) + 1e-9; da += 0.2)
+	{
+		double n[3], t1[3], t2[3] = {0, 0, 1};
+		if (horizontal)
+		{
+			n[0] = 0, n[1] = 0, n[2] = 1, t1[0] = 1, t1[1] = 0, t1[2] = 0, t2[0] = 0, t2[1] = 1, t2[2] = 0;
+		}
+		else
+		{
+			const double an = a0 + da * deg;
+			n[0] = std::cos(an), n[1] = std::sin(an), n[2] = 0, t1[0] = -std::sin(an), t1[1] = std::cos(an), t1[2] = 0;
+		}
+		for (const Off& o : scanNormal(n, t1, t2, 0.005, nb[bi].d - 0.06, nb[bi].d + 0.06, true))
+			if (o.cov > bcov)
+				bcov = o.cov, bnx = n[0], bny = n[1], bnz = n[2], bd = o.d;
+	}
+	out.score = std::max(bcov, nb[bi].cov);
+	out.horizontal = horizontal;
+	{
+		uint64_t c = 0;
+		for (const Sample& S : smp)
+		{
+			const double a = S.s[0] * bnx + S.s[1] * bny + S.s[2] * bnz, b = S.g[0] * bnx + S.g[1] * bny + S.g[2] * bnz;
+			const double sg = b > a ? 1.0 : -1.0;
+			if ((bd - a) * sg >= 0.1 && (b - bd) * sg >= p.minDepth)
+				++c;
+		}
+		out.confirmed = c;
+	}
+
+	// plane frame and the extent of the crossings of the confirmed samples
+	const double nrm[3] = {bnx, bny, bnz};
+	double o0[3] = {bnx * bd, bny * bd, bnz * bd};
+	Plane pl;
+	if (!Plane::fromPointNormal(o0, nrm, pl))
+		return false;
+	std::vector<std::array<double, 2>> uv;
+	double cu = 0, cv = 0;
+	for (const Sample& S : smp)
+	{
+		Crossing c;
+		if (!crossing(pl, S.s, S.g, 0.0, c))
+			continue;
+		uv.push_back({c.u, c.v});
+		cu += c.u, cv += c.v;
+	}
+	if (uv.empty())
+		return false;
+	cu /= double(uv.size()), cv /= double(uv.size());
+	double X[3];
+	pl.fromUV(cu, cv, X);
+	for (int k = 0; k < 3; ++k)
+		pl.o[k] = X[k];
+	std::vector<double> us, vs;
+	for (const auto& q : uv)
+		us.push_back(q[0] - cu), vs.push_back(q[1] - cv);
+	std::sort(us.begin(), us.end());
+	std::sort(vs.begin(), vs.end());
+	const size_t tr = us.size() / 50; // ignore 2 % on each side
+	out.u0 = us[tr], out.u1 = us[us.size() - 1 - tr], out.v0 = vs[tr], out.v1 = vs[vs.size() - 1 - tr];
+	out.plane = pl;
+	out.ok = true;
 	return true;
 }
 

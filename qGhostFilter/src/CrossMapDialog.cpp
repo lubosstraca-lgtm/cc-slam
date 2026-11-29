@@ -75,12 +75,79 @@ void MapView::setTool(Tool t)
 	update();
 }
 
-void MapView::setOutlines(const std::vector<ghost::Polygon>* outlines, const std::vector<ghost::Polygon>* openings, int selected)
+void MapView::setOutlines(const std::vector<ghost::Polygon>* outlines, const std::vector<bool>* rects, const std::vector<ghost::Polygon>* openings,
+                          int selected)
 {
 	m_outlines = outlines;
+	m_rects = rects;
 	m_openings = openings;
 	m_selected = selected;
+	m_dragHandle = -1;
 	update();
+}
+
+std::vector<QPointF> MapView::handles() const
+{
+	std::vector<QPointF> h;
+	if (!m_outlines || m_selected < 0 || m_selected >= int(m_outlines->size()))
+		return h;
+	const ghost::Polygon& poly = m_dragHandle >= 0 ? m_editPoly : (*m_outlines)[size_t(m_selected)];
+	for (const auto& q : poly)
+		h.push_back(toScreen(q[0], q[1]));
+	const bool rect = m_rects && size_t(m_selected) < m_rects->size() && (*m_rects)[size_t(m_selected)] && poly.size() == 4;
+	if (rect)
+		for (size_t i = 0; i < 4; ++i) // edge midpoints: bottom, right, top, left
+		{
+			const auto& a = poly[i];
+			const auto& b = poly[(i + 1) % 4];
+			h.push_back(toScreen(0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])));
+		}
+	return h;
+}
+
+void MapView::applyDrag(double u, double v)
+{
+	const bool rect = m_rects && size_t(m_selected) < m_rects->size() && (*m_rects)[size_t(m_selected)] && m_editPoly.size() == 4;
+	if (!rect)
+	{
+		if (m_dragHandle < int(m_editPoly.size()))
+			m_editPoly[size_t(m_dragHandle)] = {u, v};
+		return;
+	}
+	// rectangle (u0 v0, u1 v0, u1 v1, u0 v1): corners move two edges, edge handles one
+	double u0, u1, v0, v1;
+	u0 = std::min(m_editPoly[0][0], m_editPoly[2][0]), u1 = std::max(m_editPoly[0][0], m_editPoly[2][0]);
+	v0 = std::min(m_editPoly[0][1], m_editPoly[2][1]), v1 = std::max(m_editPoly[0][1], m_editPoly[2][1]);
+	switch (m_dragHandle)
+	{
+	case 0:
+		u0 = u, v0 = v;
+		break;
+	case 1:
+		u1 = u, v0 = v;
+		break;
+	case 2:
+		u1 = u, v1 = v;
+		break;
+	case 3:
+		u0 = u, v1 = v;
+		break;
+	case 4:
+		v0 = v;
+		break;
+	case 5:
+		u1 = u;
+		break;
+	case 6:
+		v1 = v;
+		break;
+	case 7:
+		u0 = u;
+		break;
+	default:
+		break;
+	}
+	m_editPoly = ghost::Polygon{{u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}};
 }
 
 void MapView::cancelDraft()
@@ -236,10 +303,10 @@ void MapView::paintEvent(QPaintEvent*)
 		p.setFont(f);
 		for (size_t i = 0; i < m_outlines->size(); ++i)
 		{
-			const auto& poly = (*m_outlines)[i];
+			const bool sel = int(i) == m_selected;
+			const auto& poly = (sel && m_dragHandle >= 0) ? m_editPoly : (*m_outlines)[i];
 			if (poly.size() < 3)
 				continue;
-			const bool sel = int(i) == m_selected;
 			p.setPen(QPen(sel ? QColor(255, 255, 255) : QColor(255, 235, 0), sel ? 3 : 2));
 			p.setBrush(Qt::NoBrush);
 			p.drawPath(path(poly, true));
@@ -247,6 +314,11 @@ void MapView::paintEvent(QPaintEvent*)
 			bboxOf(poly, u0, u1, v0, v1);
 			p.drawText(toScreen(u0, v1) + QPointF(4, 15), QString::number(i + 1));
 		}
+		// handles of the selected outline (drag to adjust)
+		p.setPen(QPen(Qt::black, 1));
+		p.setBrush(QColor(255, 255, 255));
+		for (const QPointF& h : handles())
+			p.drawRect(QRectF(h - QPointF(4, 4), QSizeF(8, 8)));
 	}
 	if (!m_draft.empty())
 	{
@@ -280,6 +352,19 @@ void MapView::paintEvent(QPaintEvent*)
 void MapView::mousePressEvent(QMouseEvent* e)
 {
 	m_mouse = mousePos(e);
+	if (e->button() == Qt::LeftButton && m_draft.empty())
+	{
+		// a handle of the selected outline: start dragging it
+		const std::vector<QPointF> hs = handles();
+		for (size_t i = 0; i < hs.size(); ++i)
+			if (std::abs(hs[i].x() - m_mouse.x()) <= 7 && std::abs(hs[i].y() - m_mouse.y()) <= 7)
+			{
+				m_dragHandle = int(i);
+				m_editPoly = (*m_outlines)[size_t(m_selected)];
+				setCursor(Qt::SizeAllCursor);
+				return;
+			}
+	}
 	if (e->button() == Qt::LeftButton)
 	{
 		double u, v;
@@ -311,6 +396,12 @@ void MapView::mousePressEvent(QMouseEvent* e)
 
 void MapView::mouseMoveEvent(QMouseEvent* e)
 {
+	if (m_dragHandle >= 0)
+	{
+		double u, v;
+		toPlane(mousePos(e), u, v);
+		applyDrag(u, v);
+	}
 	if (m_panning)
 	{
 		const QPointF d = mousePos(e) - m_panStart;
@@ -327,6 +418,15 @@ void MapView::mouseMoveEvent(QMouseEvent* e)
 
 void MapView::mouseReleaseEvent(QMouseEvent* e)
 {
+	if (m_dragHandle >= 0 && e->button() == Qt::LeftButton)
+	{
+		const int sel = m_selected;
+		const ghost::Polygon poly = m_editPoly;
+		m_dragHandle = -1;
+		setCursor(Qt::CrossCursor);
+		emit outlineEdited(sel, poly);
+		return;
+	}
 	if (m_panning && (e->button() == Qt::RightButton || e->button() == Qt::MiddleButton))
 	{
 		m_panning = false;
@@ -399,7 +499,7 @@ CrossMapDialog::CrossMapDialog(QWidget* parent, const ghost::CrossMap& map, cons
 	                                  "sivá = body v rovine (stena, rám). <b>Zrkadlo</b> svieti jednou farbou; skutočné otvory "
 	                                  "(dvere, okná, sivé čiarkované „otvor“) neoznačuj.<br>"
 	                                  "Koliesko = zoom, pravé tlačidlo = posun. Klávesy: 1 / 2 / 3 = nástroj, Enter = odfiltrovať, "
-	                                  "Backspace = posledný vrchol / vybraný obrys, Esc = zrušiť rozkreslený obrys.")
+	                                  "N = nový obrys, Backspace = posledný vrchol / vybraný obrys, Esc = zrušiť rozkreslený obrys.")
 	                              .arg(planeText));
 	legend->setWordWrap(true);
 	legend->setMinimumWidth(330);
@@ -408,7 +508,7 @@ CrossMapDialog::CrossMapDialog(QWidget* parent, const ghost::CrossMap& map, cons
 
 	auto* gTool = new QGroupBox("Obrysy zrkadiel");
 	auto* lTool = new QVBoxLayout(gTool);
-	m_toolAuto = new QRadioButton("1 · Automaticky – klikni do svetlej oblasti");
+	m_toolAuto = new QRadioButton("1 · Automaticky – klik do svetlej oblasti");
 	m_toolRect = new QRadioButton("2 · Obdĺžnik – ťahaj myšou");
 	m_toolPoly = new QRadioButton("3 · Polygón – klikaj, dvojklik uzavrie");
 	m_toolAuto->setChecked(true);
@@ -421,11 +521,14 @@ CrossMapDialog::CrossMapDialog(QWidget* parent, const ghost::CrossMap& map, cons
 	fAuto->addRow(m_autoRect);
 	m_autoThr = new QDoubleSpinBox;
 	m_autoThr->setRange(2, 90);
-	m_autoThr->setValue(20);
+	m_autoThr->setValue(15);
 	m_autoThr->setSuffix(" %");
 	m_autoThr->setToolTip("Hranica oblasti: bunky s hustotou prechodov aspoň toľko % z maxima okolo kliknutia");
 	fAuto->addRow("Prah hustoty:", m_autoThr);
 	lTool->addLayout(fAuto);
+	m_btnNew = new QPushButton("Nový obrys (N)");
+	m_btnNew->setToolTip("Ďalší klik do svetlej oblasti začne nový obrys (inak rozširuje vybraný)");
+	lTool->addWidget(m_btnNew);
 	lTool->addWidget(m_toolRect);
 	lTool->addWidget(m_toolPoly);
 	auto* btnSuggest = new QPushButton("Navrhnúť všetky zrkadlá");
@@ -483,6 +586,10 @@ CrossMapDialog::CrossMapDialog(QWidget* parent, const ghost::CrossMap& map, cons
 	fPar->addRow(rowGrow);
 	side->addWidget(gPar);
 
+	m_hint = new QLabel;
+	m_hint->setWordWrap(true);
+	m_hint->setMaximumWidth(360);
+	side->addWidget(m_hint);
 	m_info = new QLabel;
 	m_info->setWordWrap(true);
 	m_info->setMaximumWidth(360);
@@ -520,9 +627,18 @@ CrossMapDialog::CrossMapDialog(QWidget* parent, const ghost::CrossMap& map, cons
 		m_view->setTool(m_toolAuto->isChecked() ? MapView::AUTO : m_toolRect->isChecked() ? MapView::RECT : MapView::POLY);
 	};
 	connect(m_toolAuto, &QRadioButton::toggled, this, toolChanged);
+	connect(m_toolAuto, &QRadioButton::toggled, this, [this](bool) { refresh(); });
 	connect(m_toolRect, &QRadioButton::toggled, this, toolChanged);
 	connect(m_toolPoly, &QRadioButton::toggled, this, toolChanged);
-	connect(m_view, &MapView::outlineDrawn, this, [this](const ghost::Polygon& p) { addOutline(p); });
+	connect(m_btnNew, &QPushButton::clicked, this, &CrossMapDialog::newOutline);
+	connect(m_view, &MapView::outlineDrawn, this, [this](const ghost::Polygon& p) { addOutline(p, m_toolRect->isChecked()); });
+	connect(m_view, &MapView::outlineEdited, this, [this](int i, const ghost::Polygon& p) {
+		if (i < 0 || i >= int(m_items.size()) || p.size() < 3)
+			return;
+		m_items[size_t(i)].poly = p;
+		m_items[size_t(i)].suggested = false;
+		refresh();
+	});
 	connect(m_view, &MapView::autoClicked, this, &CrossMapDialog::onAutoClick);
 	connect(m_view, &MapView::cursorMoved, this, [this](double u, double v) {
 		m_cursor->setText(QString("u = %1 m, v = %2 m").arg(u, 0, 'f', 2).arg(v, 0, 'f', 2));
@@ -546,12 +662,20 @@ CrossMapDialog::CrossMapDialog(QWidget* parent, const ghost::CrossMap& map, cons
 	refresh();
 }
 
-void CrossMapDialog::addOutline(const ghost::Polygon& poly, bool suggested, double support)
+void CrossMapDialog::newOutline()
+{
+	m_view->cancelDraft();
+	m_selected = -1;
+	refresh();
+}
+
+void CrossMapDialog::addOutline(const ghost::Polygon& poly, bool rect, bool suggested, double support)
 {
 	if (poly.size() < 3)
 		return;
 	Item it;
 	it.poly = poly;
+	it.rect = rect;
 	it.suggested = suggested;
 	it.support = support;
 	m_items.push_back(it);
@@ -570,7 +694,7 @@ void CrossMapDialog::removeSelected()
 
 void CrossMapDialog::onAutoClick(double u, double v)
 {
-	// a click inside an existing outline selects it
+	// a click inside an outline selects it
 	for (size_t i = 0; i < m_items.size(); ++i)
 		if (ghost::insideOrNear(m_items[i].poly, u, v, 0.0))
 		{
@@ -578,8 +702,40 @@ void CrossMapDialog::onAutoClick(double u, double v)
 			refresh();
 			return;
 		}
-	// region from the brighter side at the click
 	const double thr = m_autoThr->value() / 100.0;
+	if (m_selected >= 0 && m_selected < int(m_items.size()))
+	{
+		// extend the selected outline by the area at the click (its side)
+		Item& it = m_items[size_t(m_selected)];
+		int side = resolvedSide(it);
+		if (side < 0)
+		{
+			const ghost::Polygon a = ghost::autoRegion(m_map, 0, u, v, thr, it.rect);
+			const ghost::Polygon b = ghost::autoRegion(m_map, 1, u, v, thr, it.rect);
+			side = (a.empty() ? 0 : ghost::polygonSums(m_map, a)[0]) >= (b.empty() ? 0 : ghost::polygonSums(m_map, b)[1]) ? 0 : 1;
+		}
+		const ghost::Polygon add = ghost::autoRegion(m_map, side, u, v, thr, it.rect);
+		if (add.empty())
+		{
+			m_info->setText("<span style='color:#d33'>Na tomto mieste nie sú prechody z rovnakej strany ako vybraný obrys.</span>");
+			return;
+		}
+		std::vector<std::array<double, 2>> pts(it.poly.begin(), it.poly.end());
+		pts.insert(pts.end(), add.begin(), add.end());
+		if (it.rect)
+		{
+			double u0 = pts[0][0], u1 = u0, v0 = pts[0][1], v1 = v0;
+			for (const auto& q : pts)
+				u0 = std::min(u0, q[0]), u1 = std::max(u1, q[0]), v0 = std::min(v0, q[1]), v1 = std::max(v1, q[1]);
+			it.poly = ghost::Polygon{{u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}};
+		}
+		else
+			it.poly = ghost::hullOf(pts);
+		it.suggested = false;
+		refresh();
+		return;
+	}
+	// a new outline from the brighter side at the click
 	const ghost::Polygon a = ghost::autoRegion(m_map, 0, u, v, thr, m_autoRect->isChecked());
 	const ghost::Polygon b = ghost::autoRegion(m_map, 1, u, v, thr, m_autoRect->isChecked());
 	const uint64_t sa = a.empty() ? 0 : ghost::polygonSums(m_map, a)[0];
@@ -589,7 +745,7 @@ void CrossMapDialog::onAutoClick(double u, double v)
 		m_info->setText("<span style='color:#d33'>Na tomto mieste nie sú žiadne prechody lúčov.</span>");
 		return;
 	}
-	addOutline(sa >= sb ? a : b);
+	addOutline(sa >= sb ? a : b, m_autoRect->isChecked());
 }
 
 void CrossMapDialog::onSuggest()
@@ -615,6 +771,7 @@ void CrossMapDialog::onSuggest()
 			continue;
 		Item it;
 		it.poly = s.region.poly;
+		it.rect = s.region.poly.size() == 4;
 		it.sideMode = s.region.side == 0 ? 1 : 2;
 		it.suggested = true;
 		it.support = s.support;
@@ -655,9 +812,20 @@ int CrossMapDialog::resolvedSide(const Item& it) const
 void CrossMapDialog::refresh()
 {
 	m_outlinePolys.clear();
+	m_outlineRects.clear();
 	for (const Item& it : m_items)
+	{
 		m_outlinePolys.push_back(it.poly);
-	m_view->setOutlines(&m_outlinePolys, &m_openings, m_selected);
+		m_outlineRects.push_back(it.rect && it.poly.size() == 4);
+	}
+	m_view->setOutlines(&m_outlinePolys, &m_outlineRects, &m_openings, m_selected);
+	if (m_selected >= 0)
+		m_hint->setText(QString("<b>Vybraný obrys %1</b> – ťahaj biele úchyty (rohy, hrany)%2. <b>N</b> = nový obrys.")
+		                    .arg(m_selected + 1)
+		                    .arg(m_toolAuto->isChecked() ? QString("; klik do svetlej oblasti ho rozšíri") : QString()));
+	else
+		m_hint->setText(m_toolAuto->isChecked() ? QString("Klik do svetlej oblasti začne <b>nový obrys</b>; ďalšie kliky ho rozširujú.")
+		                                        : QString());
 
 	m_list->blockSignals(true);
 	m_list->clear();
@@ -740,6 +908,9 @@ void CrossMapDialog::keyPressEvent(QKeyEvent* e)
 	case Qt::Key_3:
 		m_toolPoly->setChecked(true);
 		return;
+	case Qt::Key_N:
+		newOutline();
+		return;
 	case Qt::Key_Return:
 	case Qt::Key_Enter:
 		if (m_view->hasDraft())
@@ -775,7 +946,7 @@ void CrossMapDialog::loadSettings()
 	QSettings s;
 	s.beginGroup("qGhostFilter");
 	m_autoRect->setChecked(s.value("autoRect", true).toBool());
-	m_autoThr->setValue(s.value("autoThreshold", 20.0).toDouble());
+	m_autoThr->setValue(s.value("autoThreshold", 15.0).toDouble());
 	m_buffer->setValue(s.value("buffer", 5.0).toDouble());
 	m_eps->setValue(s.value("eps", 3.0).toDouble());
 	m_grow->setChecked(s.value("grow", true).toBool());

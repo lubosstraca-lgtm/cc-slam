@@ -241,6 +241,28 @@ int main()
 		check(ghost::filterGhosts(in, pl, sug[0].region.poly, fp, res) && res.ghosts.empty(), "opposite side flags nothing");
 	}
 
+	// mirror plane from 3 clicked ghosts (deep ones); and from real points behind the door (no mirror)
+	{
+		std::vector<uint32_t> seeds;
+		// obvious ghosts, like a user would click: behind room B's far wall (the image of room A's wall)
+		for (size_t i = 0; i < isGhost.size() && seeds.size() < 3; i += 97)
+			if (isGhost[i] && xyz[3 * i + 1] < -3.2f && xyz[3 * i + 2] > 0.5f && xyz[3 * i + 2] < 2.5f)
+				seeds.push_back(uint32_t(i));
+		ghost::PlaneEstimate e;
+		check(seeds.size() == 3 && ghost::estimateMirrorPlane(in, seeds, ghost::EstimateParams(), e) && e.ok, "estimate the mirror plane from 3 ghosts");
+		if (e.ok)
+		{
+			const double tilt = std::acos(std::min(1.0, std::abs(e.plane.n[1]))) * 180.0 / 3.14159265358979;
+			std::printf("estimated plane: y %.3f, tilt %.2f deg, score %.2f (second %.2f), crossings u %.2f..%.2f v %.2f..%.2f\n", e.plane.o[1], tilt,
+			            e.score, e.second, e.u0, e.u1, e.v0, e.v1);
+			check(std::abs(e.plane.o[1]) < 0.03 && tilt < 3.0 && !e.horizontal, "estimated plane = the mirror wall (3 cm, 3 deg)");
+			double c[3];
+			e.plane.fromUV(0.5 * (e.u0 + e.u1), 0.5 * (e.v0 + e.v1), c);
+			check(c[0] > kMirror[0] - 0.1 && c[0] < kMirror[1] + 0.1 && c[2] > kMirror[2] - 0.1 && c[2] < kMirror[3] + 0.1,
+			      "the rays cross the estimated plane inside the mirror");
+		}
+	}
+
 	// planes and polygons
 	{
 		const double o[3] = {1, 2, 3}, n[3] = {0.6, 0.8, 0};

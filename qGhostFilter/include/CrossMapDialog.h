@@ -36,8 +36,9 @@ public:
 
 	void setMap(const ghost::CrossMap* map, const std::vector<std::array<double, 2>>& marks);
 	void setTool(Tool t);
-	//! outlines to draw (owned by the dialog) and the selected one (-1 none)
-	void setOutlines(const std::vector<ghost::Polygon>* outlines, const std::vector<ghost::Polygon>* openings, int selected);
+	//! outlines to draw (owned by the dialog), which of them are axis-aligned rectangles, the selected one (-1 none)
+	void setOutlines(const std::vector<ghost::Polygon>* outlines, const std::vector<bool>* rects, const std::vector<ghost::Polygon>* openings,
+	                 int selected);
 	bool hasDraft() const { return !m_draft.empty(); }
 	void cancelDraft();
 	//! closes the polygon being clicked (POLY tool); false if fewer than 3 vertices
@@ -47,6 +48,8 @@ public:
 
 Q_SIGNALS:
 	void outlineDrawn(const ghost::Polygon& poly);
+	//! a vertex / edge of the selected outline was dragged
+	void outlineEdited(int index, const ghost::Polygon& poly);
 	void autoClicked(double u, double v);
 	void cursorMoved(double u, double v);
 
@@ -63,14 +66,20 @@ private:
 	QPointF toScreen(double u, double v) const;
 	void toPlane(const QPointF& p, double& u, double& v) const;
 	void buildImage();
+	//! handles of the selected outline: vertices (and edge midpoints of a rectangle)
+	std::vector<QPointF> handles() const;
+	void applyDrag(double u, double v);
 
 	const ghost::CrossMap* m_map = nullptr;
 	std::vector<std::array<double, 2>> m_marks;
 	QImage m_img;
 	Tool m_tool = AUTO;
 	const std::vector<ghost::Polygon>* m_outlines = nullptr;
+	const std::vector<bool>* m_rects = nullptr;
 	const std::vector<ghost::Polygon>* m_openings = nullptr;
 	int m_selected = -1;
+	int m_dragHandle = -1;   //!< handle being dragged (see handles())
+	ghost::Polygon m_editPoly; //!< the selected outline while it is dragged
 	ghost::Polygon m_draft; //!< polygon being clicked
 	bool m_dragRect = false;
 	QPointF m_dragStart, m_mouse;
@@ -111,12 +120,14 @@ private:
 	struct Item
 	{
 		ghost::Polygon poly;
+		bool rect = true; //!< axis-aligned rectangle (u0 v0, u1 v0, u1 v1, u0 v1)
 		int sideMode = 0; //!< 0 auto, 1 orange (side 0), 2 blue (side 1), 3 both
 		bool suggested = false;
 		double support = -1;
 	};
 
-	void addOutline(const ghost::Polygon& poly, bool suggested = false, double support = -1);
+	void addOutline(const ghost::Polygon& poly, bool rect, bool suggested = false, double support = -1);
+	void newOutline();
 	void removeSelected();
 	void onAutoClick(double u, double v);
 	void onSuggest();
@@ -130,6 +141,7 @@ private:
 	Callbacks m_cb;
 	std::vector<Item> m_items;
 	std::vector<ghost::Polygon> m_outlinePolys; //!< mirror of m_items for the view
+	std::vector<bool> m_outlineRects;
 	std::vector<ghost::Polygon> m_openings;     //!< rejected suggestions (drawn for information)
 	int m_selected = -1;
 
@@ -150,5 +162,7 @@ private:
 	QPushButton* m_ok = nullptr;
 	QPushButton* m_btnPreview = nullptr;
 	QPushButton* m_btnRemove = nullptr;
+	QPushButton* m_btnNew = nullptr;
+	QLabel* m_hint = nullptr;
 	bool m_blockSide = false;
 };
