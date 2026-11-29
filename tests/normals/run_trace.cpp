@@ -220,9 +220,41 @@ int main()
 			worst = std::max(worst, e);
 			sum += e;
 		}
+		{
+			edgecore::LineTraceParams pa;
+			const edgecore::ChannelChoice ch = edgecore::chooseLineChannels(src, a, b, pa);
+			printf("marking: automatic channels %d (geometry q %.2f c %.2f u %.2f, intensity q %.2f c %.2f u %.2f)\n", ch.channels, ch.quality[0], ch.consistency[0],
+			       ch.uniqueness[0], ch.quality[1], ch.consistency[1], ch.uniqueness[1]);
+			if (!(ch.channels & edgecore::CH_INTENSITY))
+				++fails;
+		}
 		printf("marking (intensity only): template ok %d self %.2f, traced %.2f m (%s), mean dev %.4f, worst %.4f, tiles %zu\n", T.ok, T.selfScore, F.length,
 		       F.stop.c_str(), sum / double(std::max<size_t>(1, F.pts.size())), worst, src.tilesBuilt());
 		if (!T.ok || F.length < 13.5 || worst > 0.02)
+			++fails;
+	}
+	// ------------------------------------------------------------------ automatic channels on a curb with uninformative intensity
+	{
+		std::vector<float> X, I;
+		for (double x = -0.5; x <= 4; x += 0.012)
+		{
+			for (double w = 0.005; w <= 2.0; w += 0.012)
+				X.insert(X.end(), {float(x), float(-w), 0.f}), I.push_back(float(60 + 40 * noise(rng) / 0.003));
+			for (double z = 0; z <= 0.14; z += 0.012)
+				X.insert(X.end(), {float(x), 0.f, float(z)}), I.push_back(float(60 + 40 * noise(rng) / 0.003));
+			for (double w = 0.0; w <= 1.5; w += 0.012)
+				X.insert(X.end(), {float(x), float(w), 0.14f}), I.push_back(float(60 + 40 * noise(rng) / 0.003));
+		}
+		edgecore::TileSource::Access acc;
+		acc.xyz = X.data();
+		acc.n = X.size() / 3;
+		acc.intensity = [&I](size_t i) { return I[i]; };
+		const edgecore::TileSource src(acc, 0.01, 6.0);
+		edgecore::LineTraceParams pa;
+		const edgecore::ChannelChoice ch = edgecore::chooseLineChannels(src, Vertex{1.0, 0, 0}, Vertex{1.6, 0, 0}, pa);
+		printf("curb: automatic channels %d (geometry q %.2f c %.2f u %.2f, intensity q %.2f c %.2f u %.2f)\n", ch.channels, ch.quality[0], ch.consistency[0],
+		       ch.uniqueness[0], ch.quality[1], ch.consistency[1], ch.uniqueness[1]);
+		if (ch.channels != edgecore::CH_GEOMETRY)
 			++fails;
 	}
 	// ------------------------------------------------------------------ two lines at once: curb foot + top, lowered at a driveway

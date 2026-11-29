@@ -150,6 +150,20 @@ struct LineTraceResult
 LineTemplate makeLineTemplate(const PointSource& src, const Vertex& a, const Vertex& b, const LineTraceParams& p,
                               const std::vector<std::array<double, 2>>& anchors = {});
 //! the same template for tracing in the opposite direction (the cross-section is seen mirrored)
+//! which channels describe the line best between two clicks on it: each available channel is tested
+//! for being the same along the line (a template at one click matches the section at the other) and
+//! for a unique position across it (no ridge in the match map); the best one, and any others nearly as good
+struct ChannelChoice
+{
+	int channels = CH_GEOMETRY;
+	bool available[3] = {true, false, false}; //!< geometry, intensity, colour
+	float consistency[3] = {0, 0, 0};
+	float uniqueness[3] = {0, 0, 0};
+	float quality[3] = {0, 0, 0};
+};
+ChannelChoice chooseLineChannels(const PointSource& src, const Vertex& a, const Vertex& b, const LineTraceParams& p,
+                                 const std::vector<std::array<double, 2>>& anchors = {});
+
 LineTemplate mirroredTemplate(const LineTemplate& t);
 
 //! traces from `from` in direction `dir` (unit). forceLength > 0: keeps going for this length even

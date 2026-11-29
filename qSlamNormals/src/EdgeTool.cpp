@@ -285,6 +285,11 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	trPickGroup->addButton(m_trPickSection);
 	m_trPickCloud->setChecked(true);
 	m_trChannels = new QComboBox;
+	m_trChannels->addItem("automaticky", 0);
+	m_trChannels->setItemData(0, "Po 2 klikoch sa každý kanál (tvar, intenzita, farba) vyskúša: vyberie sa ten, ktorého priečny profil\n"
+	                             "je medzi kliknutými bodmi rovnaký a má jednoznačnú polohu (rovná zem bez hrany nie je dobrá na tvar,\n"
+	                             "rovnomerný asfalt nie je dobrý na intenzitu). Ak sú dobré viaceré, použijú sa spolu.",
+	                          Qt::ToolTipRole);
 	m_trChannels->addItem("tvaru (geometria)", int(edgecore::CH_GEOMETRY));
 	m_trChannels->addItem("intenzity", int(edgecore::CH_INTENSITY));
 	m_trChannels->addItem("farby", int(edgecore::CH_COLOR));
@@ -293,6 +298,11 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	m_trChannels->setToolTip("Podľa čoho sa porovnáva priečny profil línie:\n"
 	                         "• tvar – obrubník, päta steny, hrana schodu,\n"
 	                         "• intenzita / farba – vodorovné značenie, hrana asfaltu a dlažby, okraj trávnika.");
+	m_trDir = new QComboBox;
+	m_trDir->addItem("len v smere kliknutia (1. → 2. bod)");
+	m_trDir->addItem("oboma smermi");
+	m_trDir->setToolTip("Jedným smerom: línia sa sleduje od 1. kliku cez 2. klik ďalej, za 1. klik nie.\n"
+	                    "Za 1. klik sa dá pokračovať aj neskôr – klikom za ten koniec.");
 	m_trIntField = new QComboBox;
 	m_trIntField->setToolTip("Skalárne pole s intenzitou");
 	m_trForce = new QPushButton("Pokračovať napriek tomu");
@@ -317,6 +327,7 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		pr->addWidget(m_trPickSection);
 		pr->addStretch();
 		af->addRow("Výber línie:", pr);
+		af->addRow("Smer:", m_trDir);
 		af->addRow("Sledovať podľa:", m_trChannels);
 		af->addRow("Intenzita z poľa:", m_trIntField);
 		auto* fr = new QHBoxLayout;
@@ -743,7 +754,7 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	auto traceUi = [this]() {
 		m_trAutoBox->setVisible(m_trAuto->isChecked());
 		const int ch = m_trChannels->currentData().toInt();
-		m_trIntField->setEnabled((ch & edgecore::CH_INTENSITY) != 0);
+		m_trIntField->setEnabled(ch == 0 || (ch & edgecore::CH_INTENSITY) != 0);
 		if (m_processing && traceMode())
 		{
 			traceDiscard();
@@ -3029,7 +3040,8 @@ void EdgeTool::loadSettings()
 	m_trForceLen->setValue(st.value("trForce", m_trForceLen->value()).toDouble());
 	(st.value("trManual", false).toBool() ? m_trManual : m_trAuto)->setChecked(true);
 	(st.value("trSection", false).toBool() ? m_trPickSection : m_trPickCloud)->setChecked(true);
-	m_trChannels->setCurrentIndex(std::max(0, m_trChannels->findData(st.value("trChannels", int(edgecore::CH_GEOMETRY)).toInt())));
+	m_trChannels->setCurrentIndex(std::max(0, m_trChannels->findData(st.value("trChannelsAuto", 0).toInt())));
+	m_trDir->setCurrentIndex(st.value("trBoth", false).toBool() ? 1 : 0);
 	m_mergeAuto->setChecked(st.value("mergeAuto", false).toBool());
 	m_planCut->setValue(st.value("planCut", m_planCut->value()).toDouble());
 	m_planGap->setValue(st.value("planGap", m_planGap->value()).toDouble());
@@ -3080,7 +3092,8 @@ void EdgeTool::saveSettings() const
 	st.setValue("trForce", m_trForceLen->value());
 	st.setValue("trManual", m_trManual->isChecked());
 	st.setValue("trSection", m_trPickSection->isChecked());
-	st.setValue("trChannels", m_trChannels->currentData().toInt());
+	st.setValue("trChannelsAuto", m_trChannels->currentData().toInt());
+	st.setValue("trBoth", m_trDir->currentIndex() == 1);
 	st.setValue("mergeAuto", m_mergeAuto->isChecked());
 	st.setValue("planCut", m_planCut->value());
 	st.setValue("planGap", m_planGap->value());
@@ -3264,6 +3277,8 @@ edgecore::LineTraceParams EdgeTool::traceParams() const
 	p.minScore = float(m_trConf->value() / 100.0);
 	p.maxGap = float(m_trGap->value());
 	p.channels = m_trChannels->currentData().toInt();
+	if (p.channels == 0) // automatic: resolved when the template is made
+		p.channels = edgecore::CH_GEOMETRY;
 	return p;
 }
 
@@ -3313,7 +3328,9 @@ QString EdgeTool::traceStopText(int end) const
 	else if (s == "closed")
 		return "uzavretá";
 	else if (s == "manual")
-		return "ručne";
+		return "orezaná";
+	else if (s == "start")
+		return QString::fromUtf8("1. klik (sleduje sa len jedným smerom)");
 	else
 		t = QString::fromStdString(s);
 	return QString("<font color='#c03030'>%1</font> (zhoda %2 %%3)")
@@ -3344,7 +3361,7 @@ void EdgeTool::traceInfo(const QString& head)
 		         .arg(m_tr.lines.size() > 1 ? QString(" (%1 línie naraz)").arg(m_tr.lines.size()) : QString())
 		         .arg(traceStopText(0), traceStopText(1));
 		if (m_tr.stage == 3)
-			t += "<br>Klikni, <b>kam má pokračovať</b> (Backspace = späť, Enter = hotovo).";
+			t += "<br>Klik na čiaru = odseknúť aj druhý koniec, klik mimo nej = <b>kam má pokračovať</b>, Enter = hotovo, Backspace = späť.";
 		else
 			t += QString("<br>Klik za koniec = pokračovať, klik na čiaru = odtiaľto znova, <b>Enter</b> = hotovo%1.")
 			         .arg(stopped ? ", „Pokračovať napriek tomu“ = potlačiť cez zlý úsek" : "");
@@ -3527,13 +3544,8 @@ void EdgeTool::traceClick(const float click[3])
 		traceStart(m_tr.p1, Q, {}, m_trHalf->value() / 100.0);
 		return;
 	}
-	if (m_tr.stage == 3)
-	{
-		tracePushUndo();
-		traceContinue(m_tr.waitEnd, Q);
-		return;
-	}
-	// stage 2: on the line = trim there, elsewhere = continue from the nearer end
+	// stage 2 / 3: on the line = cut it there (the side away from the clicks, or the nearer end
+	// between them), elsewhere = continue from the nearer end
 	const edgecore::LineTraceParams p = traceParams();
 	const size_t n = m_tr.pts.size();
 	size_t bestSeg = 0;
@@ -3579,7 +3591,8 @@ void EdgeTool::openSectionPicker()
 		return;
 	}
 	std::vector<std::array<double, 2>> anchors;
-	if (!pickSectionAnchors(m_app->getMainWindow(), pts, boxHalf, m_trChannels->currentData().toInt(), src->hasIntensity(), src->hasColor(), anchors))
+	const int shownCh = m_trChannels->currentData().toInt() ? m_trChannels->currentData().toInt() : int(edgecore::CH_INTENSITY | edgecore::CH_COLOR);
+	if (!pickSectionAnchors(m_app->getMainWindow(), pts, boxHalf, shownCh, src->hasIntensity(), src->hasColor(), anchors))
 	{
 		setInfo("Rez zrušený. Klikni <b>prvý bod</b> na línii.");
 		m_tr.stage = 0;
@@ -3601,6 +3614,22 @@ void EdgeTool::traceStart(const edgecore::Vertex& a, const edgecore::Vertex& b, 
 	edgecore::LineTraceParams p = traceParams();
 	p.halfWidth = float(halfWidth);
 	QApplication::setOverrideCursor(Qt::WaitCursor);
+	QString chosen;
+	if (m_trChannels->currentData().toInt() == 0)
+	{
+		const edgecore::ChannelChoice ch = edgecore::chooseLineChannels(*src, a, b, p, anchors);
+		p.channels = ch.channels;
+		QStringList used, all;
+		const char* names[3] = {"tvar", "intenzita", "farba"};
+		for (int k = 0; k < 3; ++k)
+		{
+			if (ch.channels & (1 << k))
+				used << names[k];
+			all << (ch.available[k] ? QString("%1 %2 %").arg(names[k]).arg(ch.quality[k] * 100.0, 0, 'f', 0) : QString::fromUtf8("%1 –").arg(names[k]));
+		}
+		chosen = QString("Sleduje sa podľa: <b>%1</b> (automaticky; vhodnosť: %2).").arg(used.join(" + "), all.join(", "));
+		m_app->dispToConsole(tag() + QString("Línia – kanály: %1 (%2)").arg(used.join(" + "), all.join(", ")));
+	}
 	edgecore::LineTemplate T = edgecore::makeLineTemplate(*src, a, b, p, anchors);
 	if (!T.ok)
 	{
@@ -3615,7 +3644,15 @@ void EdgeTool::traceStart(const edgecore::Vertex& a, const edgecore::Vertex& b, 
 	m_tr.tplB = edgecore::mirroredTemplate(T);
 	const edgecore::Vertex dir = unit3({b[0] - a[0], b[1] - a[1], b[2] - a[2]});
 	const edgecore::LineTraceResult F = edgecore::traceLine(*src, m_tr.tplF, b, dir, p);
-	const edgecore::LineTraceResult B = edgecore::traceLine(*src, m_tr.tplB, a, {-dir[0], -dir[1], -dir[2]}, p, F.pts.empty() ? nullptr : &F.pts.back());
+	const bool both = m_trDir->currentIndex() == 1;
+	edgecore::LineTraceResult B;
+	if (both)
+		B = edgecore::traceLine(*src, m_tr.tplB, a, {-dir[0], -dir[1], -dir[2]}, p, F.pts.empty() ? nullptr : &F.pts.back());
+	else
+	{
+		B.stop = "start";
+		B.lines.assign(T.anchors.size(), {});
+	}
 	QApplication::restoreOverrideCursor();
 	// stations: back part (reversed), the two clicks, forward part
 	edgecore::Vertex h, v;
@@ -3643,6 +3680,8 @@ void EdgeTool::traceStart(const edgecore::Vertex& a, const edgecore::Vertex& b, 
 	m_tr.stop[1] = F.stop, m_tr.stopScore[1] = F.stopScore, m_tr.stopTurn[1] = F.stopTurnDeg;
 	m_tr.stage = 2;
 	QString head = "Línia nájdená.";
+	if (!chosen.isEmpty())
+		head += "<br>" + chosen;
 	if (T.channels != p.channels)
 		head += "<br><font color='#c06000'>Mračno nemá zvolenú intenzitu / farbu – sleduje sa podľa toho, čo má.</font>";
 	if (T.selfScore < 0.6f)

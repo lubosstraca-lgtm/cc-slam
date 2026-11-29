@@ -288,7 +288,7 @@ void nccMap(const std::vector<float>& T, int tn, const std::vector<float>& S, in
 
 //! best match of the template channels (tn x tn) centred inside the section (sn >= tn)
 Match bestMatch(const std::vector<std::vector<float>>& T, int tn, const Raster& S, const std::vector<double>& wch, int centreA = 0, int centreB = 0, int maxShiftIn = -1,
-                const std::vector<float>* Wm = nullptr)
+                const std::vector<float>* Wm = nullptr, std::vector<float>* mapOut = nullptr, int* mapWidth = nullptr)
 {
 	Match M;
 	const int sn = S.n;
@@ -306,6 +306,10 @@ Match bestMatch(const std::vector<std::vector<float>>& T, int tn, const Raster& 
 	}
 	for (float& v : map)
 		v = float(v / wsum);
+	if (mapOut)
+		*mapOut = map;
+	if (mapWidth)
+		*mapWidth = w;
 	for (int sy = 0; sy < w; ++sy)
 		for (int sx = 0; sx < w; ++sx)
 			if (map[size_t(sy) * size_t(w) + size_t(sx)] > M.score)
@@ -676,6 +680,69 @@ LineTemplate makeLineTemplate(const PointSource& src, const Vertex& a, const Ver
 	T.selfScore = std::max(0.2f, M.score);
 	T.ok = true;
 	return T;
+}
+
+ChannelChoice chooseLineChannels(const PointSource& src, const Vertex& a, const Vertex& b, const LineTraceParams& p, const std::vector<std::array<double, 2>>& anchors)
+{
+	ChannelChoice R;
+	const double L = dist(a, b);
+	if (L < 0.02)
+		return R;
+	const Vertex t = mul(sub(b, a), 1.0 / L);
+	const Frame F(t);
+	const double slabHalf = 0.5 * std::max(double(p.step), 0.12);
+	const int flags[3] = {CH_GEOMETRY, CH_INTENSITY, CH_COLOR};
+	const bool avail[3] = {true, src.hasIntensity(), src.hasColor()};
+	// a short template at one click, compared with the section at the other click:
+	// a good channel is (1) the same along the line and (2) has one clear position across it
+	auto probe = [&](const Vertex& from, const Vertex& to, int f, float& score, float& unique) {
+		LineTraceParams q = p;
+		q.channels = f;
+		const Vertex e = add(from, mul(t, std::min(0.12, 0.5 * L)));
+		const LineTemplate T = makeLineTemplate(src, from, e, q, anchors);
+		score = 0, unique = 0;
+		if (!T.ok || T.channels != f)
+			return;
+		const Raster S = crossSection(src, to, F, slabHalf, T.half + p.search, T.cell, f);
+		if (S.points < 10)
+			return;
+		std::vector<float> map;
+		int w = 0;
+		const Match M = bestMatch(T.ch, T.n, S, channelWeights(f), 0, 0, -1, T.mask.empty() ? nullptr : &T.mask, &map, &w);
+		if (M.score <= 0 || w <= 0)
+			return;
+		// the best score at least 3 cells away from the peak: a ridge (flat ground in the
+		// geometry channel slides sideways) makes the position ambiguous
+		const int ms = (w - 1) / 2;
+		float second = 0;
+		for (int sy = 0; sy < w; ++sy)
+			for (int sx = 0; sx < w; ++sx)
+				if (std::max(std::abs(sx - ms - M.ia), std::abs(sy - ms - M.ib)) >= 3)
+					second = std::max(second, map[size_t(sy) * size_t(w) + size_t(sx)]);
+		score = M.score;
+		unique = std::max(0.f, (M.score - second) / std::max(1e-3f, M.score));
+	};
+	float best = 0;
+	for (int k = 0; k < 3; ++k)
+	{
+		R.available[k] = avail[k];
+		if (!avail[k])
+			continue;
+		float s1 = 0, u1 = 0, s2 = 0, u2 = 0;
+		probe(a, b, flags[k], s1, u1);
+		probe(b, a, flags[k], s2, u2);
+		R.consistency[k] = 0.5f * (std::max(0.f, s1) + std::max(0.f, s2));
+		R.uniqueness[k] = 0.5f * (u1 + u2);
+		R.quality[k] = R.consistency[k] * std::min(1.f, R.uniqueness[k] / 0.5f);
+		best = std::max(best, R.quality[k]);
+	}
+	R.channels = 0;
+	for (int k = 0; k < 3; ++k)
+		if (R.available[k] && R.quality[k] > 0.15f && R.quality[k] >= 0.75f * best)
+			R.channels |= flags[k];
+	if (!R.channels)
+		R.channels = CH_GEOMETRY;
+	return R;
 }
 
 LineTemplate mirroredTemplate(const LineTemplate& t)

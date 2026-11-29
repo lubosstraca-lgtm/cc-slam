@@ -309,6 +309,7 @@ private:
 	QRadioButton* m_trPickCloud = nullptr;
 	QRadioButton* m_trPickSection = nullptr;
 	QComboBox* m_trChannels = nullptr;
+	QComboBox* m_trDir = nullptr;
 	QComboBox* m_trIntField = nullptr;
 	QPushButton* m_trForce = nullptr;
 	QDoubleSpinBox* m_trForceLen = nullptr;

@@ -141,8 +141,14 @@ Prepínač **Automaticky / Ručne**:
     sledované body (prichytávajú sa na roh profilu do 3 cm). **Viac bodov = viac línií naraz** (napr. päta
     aj vrch obrubníka).
 
-**Sledovať podľa:** tvaru (obrubník, päta steny, schod), **intenzity** alebo **farby** (vodorovné značenie,
-hrana asfaltu a dlažby, okraj trávnika), alebo kombinácie. Body sa berú z plného mračna (dlaždice 1 cm
+**Smer:** predvolene sa línia sleduje **len v smere kliknutia** (od 1. bodu cez 2. bod ďalej); voliteľne
+oboma smermi. Za 1. klik sa dá pokračovať aj neskôr klikom za ten koniec.
+
+**Sledovať podľa:** predvolene **automaticky** – po 2 klikoch sa vyskúša tvar, intenzita aj farba a vyberie sa
+kanál, ktorého priečny profil je medzi kliknutými bodmi rovnaký a má jednoznačnú polohu (rovná zem bez hrany
+nie je dobrá na tvar, rovnomerný asfalt na intenzitu); ak sú dobré viaceré, použijú sa spolu. Výber a vhodnosť
+kanálov v % sa ukážu v paneli. Ručne sa dá zvoliť tvar (obrubník, päta steny, schod), **intenzita** alebo
+**farba** (vodorovné značenie, hrana asfaltu a dlažby, okraj trávnika), alebo kombinácia. Body sa berú z plného mračna (dlaždice 1 cm
 podľa potreby), nie z pracovného 2 cm mračna.
 
 Ako sa sleduje: každých 10 cm sa mračno prereže kolmo na líniu a hľadá sa posun, pri ktorom rez najlepšie
@@ -158,7 +164,8 @@ slabšia, červená = premostená). Červený bod = koniec, kde sa sledovanie za
 Ďalej:
 - **Klik za koniec:** bod sa prichytí na líniu, úsek ku koncu sa dosleduje odzadu, pri ostrej zmene smeru
   sa vloží roh, potom sa pokračuje.
-- **Klik na čiaru:** „odtiaľto znova“ – zvyšok sa oreže a ďalší klik určí, kam pokračovať.
+- **Klik na čiaru:** odsekne líniu v tom mieste – odpadne časť na strane odvrátenej od kliknutých bodov
+  (medzi nimi bližší koniec). Ďalší klik na čiaru odsekne aj druhý koniec, klik mimo čiary určí, kam pokračovať.
 - **Enter** uloží (vrstva LINIE), **Backspace** vráti krok, **Esc** zahodí.
 
 ### Rez (profil)
