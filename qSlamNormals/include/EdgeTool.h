@@ -354,7 +354,12 @@ private:
 	QTimer* m_clickTimer = nullptr;
 	qint64 m_pressTime = 0;
 	int m_pressX = 0, m_pressY = 0;
-	bool m_pressed = false, m_pressMoved = false, m_skipRelease = false; //!< the next click sets the clip: 1 top, 2 bottom, 3 storey
+	bool m_pressed = false, m_pressMoved = false, m_skipRelease = false;
+	//! the last point found under the resting cursor (what is highlighted): used when the depth
+	//! buffer has nothing at the click (CloudCompare redraws with fewer points while the button is down)
+	float m_lastHit[3] = {0, 0, 0};
+	int m_lastHitX = 0, m_lastHitY = 0;
+	bool m_lastHitValid = false; //!< the next click sets the clip: 1 top, 2 bottom, 3 storey
 	QWidget* m_modeRow = nullptr;
 	QWidget* m_roomPanel = nullptr;
 	QDoubleSpinBox* m_minWall = nullptr;

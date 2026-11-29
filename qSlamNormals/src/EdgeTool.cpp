@@ -1460,21 +1460,61 @@ void EdgeTool::onClickTimer()
 {
 	if (!m_associatedWin || !m_index || !m_cloud)
 		return;
-	// the visible point under the cursor (also through the clip): depth buffer of the last frame
-	CCVector3d D;
+	// the visible point under the cursor (also through the clip). 1) the point found under the
+	// resting cursor - exactly what is highlighted - when the click is where the cursor rested;
+	// 2) the depth buffer at the click and around it (after a press CloudCompare may redraw a
+	// thinned-out frame, so a single pixel can be empty)
 	const double dpr = m_associatedWin->getDevicePixelRatio();
-	if (!(m_associatedWin->*GLWinAccess::click3DPos())(int(m_pressX * dpr), int(m_pressY * dpr), D, false))
+	auto nearCloud = [this](const float q[3]) {
+		const float* S = m_index->xyz() + 3 * size_t(m_index->nearest(q));
+		return (S[0] - q[0]) * (S[0] - q[0]) + (S[1] - q[1]) * (S[1] - q[1]) + (S[2] - q[2]) * (S[2] - q[2]) <= 0.15 * 0.15;
+	};
+	float click[3] = {0, 0, 0};
+	bool found = false;
+	CCVector3d D;
+	// the last cursor point must still be under the click with the current view (zoom by the wheel
+	// does not move the mouse)
+	if (m_lastHitValid)
 	{
-		setInfo("Na kliknutom mieste nie je žiadny bod.");
+		ccGLCameraParameters cam;
+		m_associatedWin->getGLCameraParameters(cam);
+		CCVector3d s;
+		const double px = m_pressX * dpr, py = m_associatedWin->glHeight() - m_pressY * dpr;
+		if (!cam.project(CCVector3d(m_lastHit[0], m_lastHit[1], m_lastHit[2]), s) || std::hypot(s.x - px, s.y - py) > 4 * dpr)
+			m_lastHitValid = false;
+	}
+	if (m_lastHitValid && std::abs(m_pressX - m_lastHitX) + std::abs(m_pressY - m_lastHitY) <= 2)
+	{
+		click[0] = m_lastHit[0], click[1] = m_lastHit[1], click[2] = m_lastHit[2];
+		found = true;
+	}
+	for (int r = 0; !found && r <= 4; ++r)
+		for (int oy = -r; oy <= r && !found; ++oy)
+			for (int ox = -r; ox <= r && !found; ++ox)
+			{
+				if (std::max(std::abs(ox), std::abs(oy)) != r)
+					continue; // ring by ring, nearest pixels first
+				if (!(m_associatedWin->*GLWinAccess::click3DPos())(int((m_pressX + ox) * dpr), int((m_pressY + oy) * dpr), D, false))
+					continue;
+				const float q[3] = {float(D.x), float(D.y), float(D.z)};
+				if (nearCloud(q))
+				{
+					click[0] = q[0], click[1] = q[1], click[2] = q[2];
+					found = true;
+				}
+			}
+	if (!found && m_lastHitValid && std::abs(m_pressX - m_lastHitX) + std::abs(m_pressY - m_lastHitY) <= 8)
+	{
+		click[0] = m_lastHit[0], click[1] = m_lastHit[1], click[2] = m_lastHit[2];
+		found = true;
+	}
+	if (!found)
+	{
+		m_app->dispToConsole(tag() + QString("Klik %1, %2 (mierka obrazovky %3): v hĺbke obrazu nie je bod mračna").arg(m_pressX).arg(m_pressY).arg(dpr));
+		setInfo("Na kliknutom mieste nie je žiadny bod tohto mračna.");
 		return;
 	}
-	float click[3] = {float(D.x), float(D.y), float(D.z)};
-	const float* S = m_index->xyz() + 3 * size_t(m_index->nearest(click));
-	if ((S[0] - click[0]) * (S[0] - click[0]) + (S[1] - click[1]) * (S[1] - click[1]) + (S[2] - click[2]) * (S[2] - click[2]) > 0.15 * 0.15)
-	{
-		setInfo("Klik mimo mračna, s ktorým nástroj pracuje.");
-		return;
-	}
+	D = CCVector3d(click[0], click[1], click[2]);
 	// lines: the exact point of the full cloud nearest to the clicked surface
 	if (currentTool() == T_TRACE && traceAuto())
 		if (edgecore::PointSource* src = traceSource())
@@ -2956,6 +2996,7 @@ void EdgeTool::updateCursor()
 	CCVector3d P;
 	if (!(m_associatedWin->*GLWinAccess::click3DPos())(int(m_mouseX * dpr), int(m_mouseY * dpr), P, false))
 	{
+		m_lastHitValid = false;
 		hideCursor();
 		m_pendingHover = -1;
 		m_hoverTimer->start();
@@ -2965,7 +3006,13 @@ void EdgeTool::updateCursor()
 	const uint32_t j = m_index->nearest(q);
 	const float* S = m_index->xyz() + 3 * size_t(j);
 	const double dx = S[0] - P.x, dy = S[1] - P.y, dz = S[2] - P.z;
-	if (dx * dx + dy * dy + dz * dz > 0.15 * 0.15) // nothing of this cloud under the cursor
+	m_lastHitValid = dx * dx + dy * dy + dz * dz <= 0.15 * 0.15;
+	if (m_lastHitValid)
+	{
+		m_lastHit[0] = q[0], m_lastHit[1] = q[1], m_lastHit[2] = q[2];
+		m_lastHitX = m_mouseX, m_lastHitY = m_mouseY;
+	}
+	if (!m_lastHitValid) // nothing of this cloud under the cursor
 	{
 		hideCursor();
 		m_pendingHover = -1;
