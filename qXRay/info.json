@@ -1,0 +1,8 @@
+{
+	"type" : "GL",
+	"name" : "X-ray",
+	"icon" : ":/CC/plugin/qXRay/images/icon.png",
+	"description": "X-ray display of all visible point clouds: every point adds light (no occlusion), automatic exposure and Eye-Dome-Lighting-style multi-scale shading of the point density (scales 1, 1/2, 1/4 mixed with weights A0, A1, A2). Polylines are drawn on top.",
+	"authors" : [ { "name" : "lubosstraca-lgtm" } ],
+	"maintainers" : [ { "name" : "lubosstraca-lgtm" } ]
+}
