@@ -5,6 +5,8 @@
 #include <cmath>
 #include <numeric>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace ghost
 {
@@ -90,6 +92,34 @@ inline bool crossing(const Plane& pl, const double s[3], const double p[3], doub
 	c.side = ds > 0 ? 0 : 1;
 	c.depth = std::abs(dp);
 	return true;
+}
+
+//! convex hull (monotone chain), counter-clockwise
+Polygon convexHull(std::vector<std::array<double, 2>> pts)
+{
+	std::sort(pts.begin(), pts.end());
+	pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
+	if (pts.size() < 3)
+		return Polygon(pts.begin(), pts.end());
+	auto turn = [](const std::array<double, 2>& o, const std::array<double, 2>& a, const std::array<double, 2>& b) {
+		return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+	};
+	Polygon hull(2 * pts.size());
+	size_t k = 0;
+	for (size_t i = 0; i < pts.size(); ++i)
+	{
+		while (k >= 2 && turn(hull[k - 2], hull[k - 1], pts[i]) <= 0)
+			--k;
+		hull[k++] = pts[i];
+	}
+	for (size_t i = pts.size() - 1, t = k + 1; i > 0; --i)
+	{
+		while (k >= t && turn(hull[k - 2], hull[k - 1], pts[i - 1]) <= 0)
+			--k;
+		hull[k++] = pts[i - 1];
+	}
+	hull.resize(k > 0 ? k - 1 : 0);
+	return hull;
 }
 
 inline double segDist2(double px, double py, double ax, double ay, double bx, double by)
@@ -203,6 +233,34 @@ bool Plane::fromThree(const double a[3], const double b[3], const double c[3], P
 	cross3(p.n, p.u, p.v);
 	for (int d = 0; d < 3; ++d)
 		p.o[d] = (a[d] + b[d] + c[d]) / 3.0;
+	out = p;
+	return true;
+}
+
+bool Plane::fromPointNormal(const double o[3], const double n[3], Plane& out)
+{
+	Plane p;
+	for (int k = 0; k < 3; ++k)
+		p.o[k] = o[k], p.n[k] = n[k];
+	if (!normalize3(p.n))
+		return false;
+	const double Z[3] = {0, 0, 1};
+	if (std::abs(p.n[2]) < 0.9)
+	{
+		// u horizontal with n = u x Z  ->  u = Z x n
+		cross3(Z, p.n, p.u);
+		normalize3(p.u);
+	}
+	else
+	{
+		// near-horizontal plane: u along +X projected into the plane
+		const double X[3] = {1, 0, 0};
+		const double d = dot3(X, p.n);
+		for (int k = 0; k < 3; ++k)
+			p.u[k] = X[k] - d * p.n[k];
+		normalize3(p.u);
+	}
+	cross3(p.n, p.u, p.v);
 	out = p;
 	return true;
 }
@@ -468,49 +526,90 @@ Polygon autoRegion(const CrossMap& map, int side, double u, double v, double rel
 			umin = std::min(umin, q[0]), umax = std::max(umax, q[0]), vmin = std::min(vmin, q[1]), vmax = std::max(vmax, q[1]);
 		return Polygon{{umin, vmin}, {umax, vmin}, {umax, vmax}, {umin, vmax}};
 	}
-	// convex hull (monotone chain)
-	std::sort(corners.begin(), corners.end());
-	corners.erase(std::unique(corners.begin(), corners.end()), corners.end());
-	auto turn = [](const std::array<double, 2>& o, const std::array<double, 2>& a, const std::array<double, 2>& b) {
-		return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-	};
-	Polygon hull(2 * corners.size());
-	size_t k = 0;
-	for (size_t i = 0; i < corners.size(); ++i)
-	{
-		while (k >= 2 && turn(hull[k - 2], hull[k - 1], corners[i]) <= 0)
-			--k;
-		hull[k++] = corners[i];
-	}
-	for (size_t i = corners.size() - 1, t = k + 1; i > 0; --i)
-	{
-		while (k >= t && turn(hull[k - 2], hull[k - 1], corners[i - 1]) <= 0)
-			--k;
-		hull[k++] = corners[i - 1];
-	}
-	hull.resize(k > 0 ? k - 1 : 0);
-	return hull;
+	return convexHull(std::move(corners));
 }
 
 // =====================================================================================
 // filter
 
-bool filterGhosts(const Input& in, const Plane& plane, const Polygon& poly, const FilterParams& p, FilterResult& out,
-                  const Progress& progress)
+namespace
+{
+
+struct RegionBox
+{
+	double umin, umax, vmin, vmax; //!< polygon bbox grown by buffer
+	double gumin, gumax, gvmin, gvmax; //!< grown by buffer + growMargin
+};
+
+//! voxel hash of points (index list per cell) for the clean-up neighbour search
+struct VoxelHash
+{
+	double cell;
+	std::unordered_map<int64_t, std::vector<uint32_t>> cells;
+	static int64_t key(int64_t x, int64_t y, int64_t z)
+	{
+		return ((x & 0x1FFFFF) << 42) | ((y & 0x1FFFFF) << 21) | (z & 0x1FFFFF);
+	}
+	void add(const float* q, uint32_t i)
+	{
+		cells[key(int64_t(std::floor(q[0] / cell)), int64_t(std::floor(q[1] / cell)), int64_t(std::floor(q[2] / cell)))].push_back(i);
+	}
+	bool near(const float* xyz, const float* q, double r) const
+	{
+		const int64_t cx = int64_t(std::floor(q[0] / cell)), cy = int64_t(std::floor(q[1] / cell)), cz = int64_t(std::floor(q[2] / cell));
+		const double r2 = r * r;
+		for (int64_t dx = -1; dx <= 1; ++dx)
+			for (int64_t dy = -1; dy <= 1; ++dy)
+				for (int64_t dz = -1; dz <= 1; ++dz)
+				{
+					const auto it = cells.find(key(cx + dx, cy + dy, cz + dz));
+					if (it == cells.end())
+						continue;
+					for (uint32_t j : it->second)
+					{
+						const float* o = xyz + 3 * size_t(j);
+						const double ex = o[0] - q[0], ey = o[1] - q[1], ez = o[2] - q[2];
+						if (ex * ex + ey * ey + ez * ez <= r2)
+							return true;
+					}
+				}
+		return false;
+	}
+};
+
+} // namespace
+
+bool filterRegions(const Input& in, const Plane& plane, const std::vector<Region>& regions, const FilterParams& p, FilterResult& out,
+                   const Progress& progress)
 {
 	out = FilterResult{};
-	if (!in.xyz || !in.time || !in.traj || in.traj->size() < 2 || poly.size() < 3)
+	if (!in.xyz || !in.time || !in.traj || in.traj->size() < 2 || regions.empty() || regions.size() > 65535)
 		return false;
-	double umin = poly[0][0], umax = umin, vmin = poly[0][1], vmax = vmin;
-	for (const auto& q : poly)
-		umin = std::min(umin, q[0]), umax = std::max(umax, q[0]), vmin = std::min(vmin, q[1]), vmax = std::max(vmax, q[1]);
-	umin -= p.buffer, umax += p.buffer, vmin -= p.buffer, vmax += p.buffer;
+	const bool grow = p.growRadius > 0;
+	const double gm = grow ? p.growMargin : 0.0;
+	std::vector<RegionBox> box(regions.size());
+	for (size_t r = 0; r < regions.size(); ++r)
+	{
+		const Polygon& poly = regions[r].poly;
+		if (poly.size() < 3)
+			return false;
+		RegionBox& b = box[r];
+		b.umin = b.umax = poly[0][0];
+		b.vmin = b.vmax = poly[0][1];
+		for (const auto& q : poly)
+			b.umin = std::min(b.umin, q[0]), b.umax = std::max(b.umax, q[0]), b.vmin = std::min(b.vmin, q[1]), b.vmax = std::max(b.vmax, q[1]);
+		b.gumin = b.umin - p.buffer - gm, b.gumax = b.umax + p.buffer + gm, b.gvmin = b.vmin - p.buffer - gm, b.gvmax = b.vmax + p.buffer + gm;
+		b.umin -= p.buffer, b.umax += p.buffer, b.vmin -= p.buffer, b.vmax += p.buffer;
+	}
 
 	const unsigned threads = threadCount(in.threads, in.n);
 	struct Local
 	{
 		std::vector<uint32_t> idx;
+		std::vector<uint16_t> reg;
 		std::vector<float> depth;
+		std::vector<uint32_t> cand; //!< clean-up candidates
+		std::vector<uint16_t> candReg;
 		uint64_t posed = 0, noPose = 0;
 	};
 	std::vector<Local> loc(threads);
@@ -535,36 +634,645 @@ bool filterGhosts(const Input& in, const Plane& plane, const Polygon& poly, cons
 			Crossing c;
 			if (!crossing(plane, S, P, p.eps, c))
 				continue;
-			if (p.side >= 0 && c.side != p.side)
-				continue;
-			if (c.u < umin || c.u > umax || c.v < vmin || c.v > vmax)
-				continue;
-			if (!insideOrNear(poly, c.u, c.v, p.buffer))
-				continue;
-			L.idx.push_back(uint32_t(i));
-			L.depth.push_back(float(c.depth));
+			int candidate = -1;
+			for (size_t r = 0; r < regions.size(); ++r)
+			{
+				if (regions[r].side >= 0 && c.side != regions[r].side)
+					continue;
+				const RegionBox& bx = box[r];
+				if (c.u < bx.gumin || c.u > bx.gumax || c.v < bx.gvmin || c.v > bx.gvmax)
+					continue;
+				if (c.u >= bx.umin && c.u <= bx.umax && c.v >= bx.vmin && c.v <= bx.vmax &&
+				    insideOrNear(regions[r].poly, c.u, c.v, p.buffer))
+				{
+					L.idx.push_back(uint32_t(i));
+					L.reg.push_back(uint16_t(r));
+					L.depth.push_back(float(c.depth));
+					candidate = -2;
+					break;
+				}
+				if (grow && candidate == -1 && insideOrNear(regions[r].poly, c.u, c.v, p.buffer + gm))
+					candidate = int(r);
+			}
+			if (candidate >= 0)
+			{
+				L.cand.push_back(uint32_t(i));
+				L.candReg.push_back(uint16_t(candidate));
+			}
 		}
 	});
 	if (!ok)
 		return false;
 
 	std::vector<float> depth;
+	std::vector<uint32_t> cand;
+	std::vector<uint16_t> candReg;
 	for (Local& L : loc)
 	{
 		out.ghosts.insert(out.ghosts.end(), L.idx.begin(), L.idx.end());
+		out.region.insert(out.region.end(), L.reg.begin(), L.reg.end());
 		depth.insert(depth.end(), L.depth.begin(), L.depth.end());
+		cand.insert(cand.end(), L.cand.begin(), L.cand.end());
+		candReg.insert(candReg.end(), L.candReg.begin(), L.candReg.end());
 		out.posed += L.posed; // points near the plane are skipped before their pose and not counted
 		out.noPose += L.noPose;
 	}
-	// chunks are contiguous and processed in order per thread: indices are already sorted
+	out.perRegion.assign(regions.size(), 0);
+	out.grownPerRegion.assign(regions.size(), 0);
+	for (uint16_t r : out.region)
+		++out.perRegion[r];
+
+	// clean-up: grow each region's ghosts into nearby candidates of the same region
+	if (grow && !cand.empty() && !out.ghosts.empty())
+	{
+		std::vector<VoxelHash> hash(regions.size());
+		for (auto& h : hash)
+			h.cell = p.growRadius;
+		for (size_t k = 0; k < out.ghosts.size(); ++k)
+			hash[out.region[k]].add(in.xyz + 3 * size_t(out.ghosts[k]), out.ghosts[k]);
+		std::vector<char> taken(cand.size(), 0);
+		for (int iter = 0; iter < 4; ++iter)
+		{
+			std::vector<size_t> added;
+			for (size_t k = 0; k < cand.size(); ++k)
+				if (!taken[k] && hash[candReg[k]].near(in.xyz, in.xyz + 3 * size_t(cand[k]), p.growRadius))
+					added.push_back(k);
+			if (added.empty())
+				break;
+			for (size_t k : added)
+			{
+				taken[k] = 1;
+				hash[candReg[k]].add(in.xyz + 3 * size_t(cand[k]), cand[k]);
+				out.ghosts.push_back(cand[k]);
+				out.region.push_back(candReg[k]);
+				++out.perRegion[candReg[k]];
+				++out.grownPerRegion[candReg[k]];
+			}
+		}
+	}
+
+	// sort by point index (region kept alongside)
 	if (!std::is_sorted(out.ghosts.begin(), out.ghosts.end()))
-		std::sort(out.ghosts.begin(), out.ghosts.end());
+	{
+		std::vector<size_t> ord(out.ghosts.size());
+		std::iota(ord.begin(), ord.end(), size_t(0));
+		std::sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return out.ghosts[a] < out.ghosts[b]; });
+		std::vector<uint32_t> g(ord.size());
+		std::vector<uint16_t> r(ord.size());
+		for (size_t k = 0; k < ord.size(); ++k)
+			g[k] = out.ghosts[ord[k]], r[k] = out.region[ord[k]];
+		out.ghosts.swap(g);
+		out.region.swap(r);
+	}
 	if (!depth.empty())
 	{
 		std::nth_element(depth.begin(), depth.begin() + depth.size() / 2, depth.end());
 		out.depthMedian = depth[depth.size() / 2];
 		out.depthMax = *std::max_element(depth.begin(), depth.end());
 	}
+	return true;
+}
+
+bool filterGhosts(const Input& in, const Plane& plane, const Polygon& poly, const FilterParams& p, FilterResult& out,
+                  const Progress& progress)
+{
+	Region r;
+	r.poly = poly;
+	r.side = p.side;
+	return filterRegions(in, plane, {r}, p, out, progress);
+}
+
+// =====================================================================================
+// suggestions
+
+std::vector<Suggestion> suggestRegions(const CrossMap& map, const SuggestParams& p)
+{
+	std::vector<Suggestion> out;
+	const int nu = map.nu, nv = map.nv;
+	if (nu < 3 || nv < 3 || map.side[0].empty())
+		return out;
+	const size_t cells = size_t(nu) * size_t(nv);
+	auto smooth = [&](const std::vector<uint32_t>& raw) {
+		std::vector<float> g(cells, 0.f);
+		for (int iv = 0; iv < nv; ++iv)
+			for (int iu = 0; iu < nu; ++iu)
+			{
+				float s = 0;
+				int c = 0;
+				for (int dv = -1; dv <= 1; ++dv)
+					for (int du = -1; du <= 1; ++du)
+					{
+						const int a = iu + du, b = iv + dv;
+						if (a < 0 || b < 0 || a >= nu || b >= nv)
+							continue;
+						s += float(raw[map.index(a, b)]);
+						++c;
+					}
+				g[map.index(iu, iv)] = s / float(c);
+			}
+		return g;
+	};
+	const std::vector<float> g[2] = {smooth(map.side[0]), smooth(map.side[1])};
+	const double cellArea = map.cell * map.cell;
+
+	for (int side = 0; side < 2; ++side)
+	{
+		const std::vector<float>& G = g[side];
+		// seeds from the brightest cell down; each region is grown with a threshold relative to its
+		// own peak, so a faint mirror next to a bright door is found too
+		std::vector<uint32_t> order;
+		float gmax = 0;
+		for (size_t k = 0; k < cells; ++k)
+			gmax = std::max(gmax, G[k]);
+		const float minLevel = std::max(1.0f, 0.01f * gmax);
+		for (size_t k = 0; k < cells; ++k)
+			if (G[k] >= minLevel)
+				order.push_back(uint32_t(k));
+		std::sort(order.begin(), order.end(), [&](uint32_t x, uint32_t y) { return G[x] > G[y]; });
+		std::vector<uint8_t> seen(cells, 0);
+		for (uint32_t start : order)
+		{
+			if (seen[start])
+				continue;
+			const float thr = std::max(minLevel, float(p.relThreshold) * G[start]);
+			// flood fill
+			std::vector<size_t> comp, stack = {start};
+			seen[start] = 1;
+			while (!stack.empty())
+			{
+				const size_t k = stack.back();
+				stack.pop_back();
+				comp.push_back(k);
+				const int iu = int(k % size_t(nu)), iv = int(k / size_t(nu));
+				const int nb[4][2] = {{iu - 1, iv}, {iu + 1, iv}, {iu, iv - 1}, {iu, iv + 1}};
+				for (const auto& c : nb)
+				{
+					if (c[0] < 0 || c[1] < 0 || c[0] >= nu || c[1] >= nv)
+						continue;
+					const size_t kk = map.index(c[0], c[1]);
+					if (!seen[kk] && G[kk] >= thr)
+					{
+						seen[kk] = 1;
+						stack.push_back(kk);
+					}
+				}
+			}
+			if (double(comp.size()) * cellArea < p.minArea)
+				continue;
+			int iu0 = nu, iu1 = -1, iv0 = nv, iv1 = -1;
+			for (size_t k : comp)
+			{
+				const int iu = int(k % size_t(nu)), iv = int(k / size_t(nu));
+				iu0 = std::min(iu0, iu), iu1 = std::max(iu1, iu), iv0 = std::min(iv0, iv), iv1 = std::max(iv1, iv);
+			}
+			Suggestion s;
+			s.region.side = side;
+			if (p.rectangle)
+			{
+				const double u0 = map.u0 + iu0 * map.cell, u1 = map.u0 + (iu1 + 1) * map.cell;
+				const double v0 = map.v0 + iv0 * map.cell, v1 = map.v0 + (iv1 + 1) * map.cell;
+				s.region.poly = Polygon{{u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}};
+			}
+			else
+			{
+				std::vector<std::array<double, 2>> corners;
+				for (size_t k : comp)
+				{
+					const double u0 = map.u0 + double(k % size_t(nu)) * map.cell, v0 = map.v0 + double(k / size_t(nu)) * map.cell;
+					corners.push_back({u0, v0});
+					corners.push_back({u0 + map.cell, v0});
+					corners.push_back({u0, v0 + map.cell});
+					corners.push_back({u0 + map.cell, v0 + map.cell});
+				}
+				s.region.poly = convexHull(std::move(corners));
+				if (s.region.poly.size() < 3)
+					continue;
+			}
+			// one-sidedness inside the bounding box (raw counts)
+			uint64_t mine = 0, other = 0;
+			for (int iv = iv0; iv <= iv1; ++iv)
+				for (int iu = iu0; iu <= iu1; ++iu)
+				{
+					const size_t k = map.index(iu, iv);
+					mine += map.side[side][k];
+					other += map.side[1 - side][k];
+				}
+			s.crossings = mine;
+			s.oneSided = mine + other ? double(mine) / double(mine + other) : 0.0;
+			out.push_back(std::move(s)); // filtered after merging
+		}
+	}
+	// pieces of one area (a bright core cut off from its dimmer rest) overlap or touch: merge the
+	// pieces of the same side whose bounding boxes overlap (or are less than 2 cells apart)
+	auto bbox = [](const Polygon& poly, double b[4]) {
+		b[0] = b[1] = poly[0][0];
+		b[2] = b[3] = poly[0][1];
+		for (const auto& q : poly)
+			b[0] = std::min(b[0], q[0]), b[1] = std::max(b[1], q[0]), b[2] = std::min(b[2], q[1]), b[3] = std::max(b[3], q[1]);
+	};
+	const double gap = 2 * map.cell;
+	for (bool changed = true; changed;)
+	{
+		changed = false;
+		for (size_t i = 0; i < out.size() && !changed; ++i)
+			for (size_t j = i + 1; j < out.size() && !changed; ++j)
+			{
+				if (out[i].region.side != out[j].region.side)
+					continue;
+				double a[4], b[4];
+				bbox(out[i].region.poly, a);
+				bbox(out[j].region.poly, b);
+				if (a[0] > b[1] + gap || b[0] > a[1] + gap || a[2] > b[3] + gap || b[2] > a[3] + gap)
+					continue;
+				std::vector<std::array<double, 2>> pts(out[i].region.poly.begin(), out[i].region.poly.end());
+				pts.insert(pts.end(), out[j].region.poly.begin(), out[j].region.poly.end());
+				if (p.rectangle)
+				{
+					const double u0 = std::min(a[0], b[0]), u1 = std::max(a[1], b[1]), v0 = std::min(a[2], b[2]), v1 = std::max(a[3], b[3]);
+					out[i].region.poly = Polygon{{u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}};
+				}
+				else
+					out[i].region.poly = convexHull(std::move(pts));
+				out.erase(out.begin() + std::ptrdiff_t(j));
+				changed = true;
+			}
+	}
+	// statistics of the merged areas (raw counts inside the outline) and the one-sided filter
+	std::vector<Suggestion> kept;
+	for (Suggestion& s : out)
+	{
+		double b[4];
+		bbox(s.region.poly, b);
+		const int iu0 = std::max(0, int((b[0] - map.u0) / map.cell)), iu1 = std::min(nu - 1, int((b[1] - map.u0) / map.cell));
+		const int iv0 = std::max(0, int((b[2] - map.v0) / map.cell)), iv1 = std::min(nv - 1, int((b[3] - map.v0) / map.cell));
+		uint64_t mine = 0, other = 0;
+		for (int iv = iv0; iv <= iv1; ++iv)
+			for (int iu = iu0; iu <= iu1; ++iu)
+				if (insideOrNear(s.region.poly, map.cellU(iu), map.cellV(iv), 0.0))
+				{
+					const size_t k = map.index(iu, iv);
+					mine += map.side[s.region.side][k];
+					other += map.side[1 - s.region.side][k];
+				}
+		s.crossings = mine;
+		s.oneSided = mine + other ? double(mine) / double(mine + other) : 0.0;
+		if (s.oneSided >= p.minOneSided)
+			kept.push_back(std::move(s));
+	}
+	out.swap(kept);
+	std::sort(out.begin(), out.end(), [](const Suggestion& a, const Suggestion& b) { return a.crossings > b.crossings; });
+	return out;
+}
+
+// =====================================================================================
+// region scoring (mirror vs opening)
+
+bool scoreRegions(const Input& in, const Plane& plane, const std::vector<Region>& regions, double eps, double voxel,
+                  std::vector<RegionScore>& out, const Progress& progress)
+{
+	out.assign(regions.size(), RegionScore{});
+	if (!in.xyz || !in.time || !in.traj || regions.empty() || !(voxel > 0))
+		return false;
+	const unsigned threads = threadCount(in.threads, in.n);
+	// match = region crossed from its side (-1 none); any = the ray crossed some region (any side)
+	auto crossed = [&](const double S[3], const double P[3], bool& any) {
+		Crossing c;
+		any = false;
+		if (!crossing(plane, S, P, eps, c))
+			return -1;
+		int match = -1;
+		for (size_t r = 0; r < regions.size(); ++r)
+			if (insideOrNear(regions[r].poly, c.u, c.v, 0.0))
+			{
+				any = true;
+				if (regions[r].side < 0 || regions[r].side == c.side)
+				{
+					match = int(r);
+					break;
+				}
+			}
+		return match;
+	};
+
+	// pass 1: count the points behind each region (for the sampling stride)
+	std::vector<std::vector<uint64_t>> cnt(threads, std::vector<uint64_t>(regions.size(), 0));
+	if (!parallelRange(in.n, threads, "Hodnotenie oblastí", progress, [&](size_t b, size_t e, unsigned ti) {
+		    size_t hint = 0;
+		    for (size_t i = b; i < e; ++i)
+		    {
+			    const float* q = in.xyz + 3 * i;
+			    const double P[3] = {q[0], q[1], q[2]};
+			    if (std::abs(plane.dist(P)) <= eps)
+				    continue;
+			    double S[3];
+			    if (!in.traj->poseAt(in.time(i), hint, S))
+				    continue;
+			    bool any;
+			    const int r = crossed(S, P, any);
+			    if (r >= 0)
+				    ++cnt[ti][size_t(r)];
+		    }
+	    }))
+		return false;
+	std::vector<uint64_t> total(regions.size(), 0), stride(regions.size(), 1);
+	for (const auto& c : cnt)
+		for (size_t r = 0; r < regions.size(); ++r)
+			total[r] += c[r];
+	for (size_t r = 0; r < regions.size(); ++r)
+		stride[r] = std::max<uint64_t>(1, total[r] / 20000);
+
+	// pass 2: samples behind each region
+	std::vector<std::vector<std::vector<uint32_t>>> smp(threads, std::vector<std::vector<uint32_t>>(regions.size()));
+	if (!parallelRange(in.n, threads, "Hodnotenie oblastí", progress, [&](size_t b, size_t e, unsigned ti) {
+		    size_t hint = 0;
+		    std::vector<uint64_t> k(regions.size(), 0);
+		    for (size_t i = b; i < e; ++i)
+		    {
+			    const float* q = in.xyz + 3 * i;
+			    const double P[3] = {q[0], q[1], q[2]};
+			    if (std::abs(plane.dist(P)) <= eps)
+				    continue;
+			    double S[3];
+			    if (!in.traj->poseAt(in.time(i), hint, S))
+				    continue;
+			    bool any;
+			    const int r = crossed(S, P, any);
+			    if (r >= 0 && (k[size_t(r)]++ % stride[size_t(r)]) == 0)
+				    smp[ti][size_t(r)].push_back(uint32_t(i));
+		    }
+	    }))
+		return false;
+	// samples and their reflections; the box covers both
+	std::vector<std::vector<std::array<float, 3>>> where(regions.size()), mirrored(regions.size());
+	double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+	auto grow = [&](const std::array<float, 3>& q) {
+		for (int d = 0; d < 3; ++d)
+			lo[d] = std::min(lo[d], double(q[d])), hi[d] = std::max(hi[d], double(q[d]));
+	};
+	for (auto& t : smp)
+		for (size_t r = 0; r < regions.size(); ++r)
+			for (uint32_t i : t[r])
+			{
+				const float* q = in.xyz + 3 * size_t(i);
+				const double P[3] = {q[0], q[1], q[2]};
+				const double d = plane.dist(P);
+				const std::array<float, 3> a = {q[0], q[1], q[2]};
+				const std::array<float, 3> m = {float(P[0] - 2 * d * plane.n[0]), float(P[1] - 2 * d * plane.n[1]), float(P[2] - 2 * d * plane.n[2])};
+				where[r].push_back(a);
+				mirrored[r].push_back(m);
+				grow(a);
+				grow(m);
+			}
+	bool anySample = false;
+	for (const auto& w : where)
+		anySample = anySample || !w.empty();
+	if (!anySample)
+		return true;
+	for (int d = 0; d < 3; ++d)
+		lo[d] -= 2 * voxel, hi[d] += 2 * voxel;
+
+	// pass 3: voxels of the points whose ray did not cross any region (inside the box)
+	auto cellOf = [&](const float* q, int64_t c[3]) {
+		for (int d = 0; d < 3; ++d)
+			c[d] = int64_t(std::floor((double(q[d]) - lo[d]) / voxel));
+	};
+	auto key = [](int64_t x, int64_t y, int64_t z) { return ((x & 0x1FFFFF) << 42) | ((y & 0x1FFFFF) << 21) | (z & 0x1FFFFF); };
+	std::vector<std::vector<int64_t>> keys(threads);
+	if (!parallelRange(in.n, threads, "Hodnotenie oblastí", progress, [&](size_t b, size_t e, unsigned ti) {
+		    size_t hint = 0;
+		    for (size_t i = b; i < e; ++i)
+		    {
+			    const float* q = in.xyz + 3 * i;
+			    if (q[0] < lo[0] || q[0] > hi[0] || q[1] < lo[1] || q[1] > hi[1] || q[2] < lo[2] || q[2] > hi[2])
+				    continue;
+			    const double P[3] = {q[0], q[1], q[2]};
+			    double S[3];
+			    if (in.traj->poseAt(in.time(i), hint, S))
+			    {
+				    bool any;
+				    crossed(S, P, any);
+				    if (any)
+					    continue; // seen through one of the regions: not an independent measurement
+			    }
+			    int64_t c[3];
+			    cellOf(q, c);
+			    keys[ti].push_back(key(c[0], c[1], c[2]));
+		    }
+	    }))
+		return false;
+	std::unordered_set<int64_t> occ;
+	size_t nk = 0;
+	for (const auto& k : keys)
+		nk += k.size();
+	occ.reserve(std::min<size_t>(nk, 20000000));
+	for (auto& k : keys)
+	{
+		occ.insert(k.begin(), k.end());
+		std::vector<int64_t>().swap(k);
+	}
+	auto confirmed = [&](const std::array<float, 3>& q) {
+		int64_t c[3];
+		cellOf(q.data(), c);
+		for (int64_t dx = -1; dx <= 1; ++dx)
+			for (int64_t dy = -1; dy <= 1; ++dy)
+				for (int64_t dz = -1; dz <= 1; ++dz)
+					if (occ.count(key(c[0] + dx, c[1] + dy, c[2] + dz)))
+						return true;
+		return false;
+	};
+	for (size_t r = 0; r < regions.size(); ++r)
+	{
+		uint64_t real = 0, virt = 0;
+		for (size_t k = 0; k < where[r].size(); ++k)
+		{
+			const bool a = confirmed(where[r][k]), m = confirmed(mirrored[r][k]);
+			if (a && !m)
+				++real;
+			else if (m && !a)
+				++virt;
+		}
+		out[r].samples = where[r].size();
+		out[r].informative = real + virt;
+		out[r].support = real + virt ? double(real) / double(real + virt) : 0.5;
+	}
+	return true;
+}
+
+bool suggestMirrors(const Input& in, const Plane& plane, const CrossMap& map, const SuggestParams& p, std::vector<Suggestion>& out,
+                    std::vector<Suggestion>* rejected, const Progress& progress)
+{
+	out.clear();
+	if (rejected)
+		rejected->clear();
+	std::vector<Suggestion> all = suggestRegions(map, p);
+	if (all.empty())
+		return true;
+	std::vector<Region> regions;
+	for (const auto& s : all)
+		regions.push_back(s.region);
+	std::vector<RegionScore> sc;
+	if (!scoreRegions(in, plane, regions, 0.03, p.voxel, sc, progress))
+		return false;
+	for (size_t k = 0; k < all.size(); ++k)
+	{
+		all[k].support = sc[k].support;
+		all[k].samples = sc[k].samples;
+		all[k].informative = sc[k].informative;
+		if (sc[k].informative >= 20 && sc[k].support <= p.maxSupport)
+			out.push_back(all[k]);
+		else if (rejected)
+			rejected->push_back(all[k]);
+	}
+	return true;
+}
+
+// =====================================================================================
+// snapping a drawn line to the wall
+
+bool snapVerticalPlane(const float* xyz, size_t n, const double a[3], const double b[3], double band, double maxAngleDeg, Plane& out,
+                       SnapInfo& info, unsigned threadsReq, const Progress& progress)
+{
+	info = SnapInfo{};
+	Plane base;
+	if (!xyz || !Plane::vertical(a, b, base))
+		return false;
+	out = base;
+	const double halfLen = 0.5 * std::hypot(b[0] - a[0], b[1] - a[1]);
+	const double uLim = halfLen + 0.3;
+	const double wide = band + halfLen * std::tan(maxAngleDeg * 3.14159265358979 / 180.0); // rotation reach at the ends
+	const unsigned threads = threadCount(threadsReq, n);
+
+	// pass 1: count, pass 2: collect (u, d) with a stride to keep at most ~1.5 M points
+	std::vector<uint64_t> cnt(threads, 0);
+	auto inBand = [&](const float* q, double& u, double& d) {
+		const double P[3] = {q[0], q[1], q[2]};
+		d = base.dist(P);
+		if (std::abs(d) > wide)
+			return false;
+		double v;
+		base.toUV(P, u, v);
+		return std::abs(u) <= uLim;
+	};
+	if (!parallelRange(n, threads, "Prichytenie na stenu", progress, [&](size_t s, size_t e, unsigned ti) {
+		    for (size_t i = s; i < e; ++i)
+		    {
+			    double u, d;
+			    if (inBand(xyz + 3 * i, u, d))
+				    ++cnt[ti];
+		    }
+	    }))
+		return false;
+	uint64_t total = 0;
+	for (uint64_t c : cnt)
+		total += c;
+	info.bandPoints = total;
+	if (total < 200)
+		return true; // not enough points: keep the drawn plane
+	const uint64_t stride = std::max<uint64_t>(1, total / 1500000);
+	std::vector<std::vector<std::array<float, 2>>> pts(threads);
+	if (!parallelRange(n, threads, "Prichytenie na stenu", progress, [&](size_t s, size_t e, unsigned ti) {
+		    uint64_t k = 0;
+		    for (size_t i = s; i < e; ++i)
+		    {
+			    double u, d;
+			    if (inBand(xyz + 3 * i, u, d) && (k++ % stride) == 0)
+				    pts[ti].push_back({float(u), float(d)});
+		    }
+	    }))
+		return false;
+	std::vector<std::array<float, 2>> P;
+	for (auto& v : pts)
+		P.insert(P.end(), v.begin(), v.end());
+
+	const double bin = 0.01;
+	const int nb = int(std::ceil(2 * band / bin));
+	auto histogram = [&](double th, std::vector<double>& h) {
+		h.assign(size_t(nb), 0.0);
+		const double cs = std::cos(th), sn = std::sin(th);
+		for (const auto& q : P)
+		{
+			const double d = q[1] * cs - q[0] * sn;
+			const int k = int(std::floor((d + band) / bin));
+			if (k >= 0 && k < nb)
+				h[size_t(k)] += 1.0;
+		}
+	};
+	auto sharpness = [&](double th) {
+		std::vector<double> h;
+		histogram(th, h);
+		double s = 0;
+		for (double v : h)
+			s += v * v;
+		return s;
+	};
+	const double deg = 3.14159265358979 / 180.0;
+	double bestTh = 0, best = -1;
+	for (double t = -maxAngleDeg; t <= maxAngleDeg + 1e-9; t += 0.25)
+	{
+		const double s = sharpness(t * deg);
+		if (s > best)
+			best = s, bestTh = t;
+	}
+	for (double t = bestTh - 0.25; t <= bestTh + 0.25 + 1e-9; t += 0.02)
+	{
+		const double s = sharpness(t * deg);
+		if (s > best)
+			best = s, bestTh = t;
+	}
+	const double th = bestTh * deg;
+	std::vector<double> h;
+	histogram(th, h);
+	std::vector<double> hs(h.size(), 0.0);
+	for (int k = 0; k < nb; ++k)
+		for (int d = -1; d <= 1; ++d)
+			if (k + d >= 0 && k + d < nb)
+				hs[size_t(k)] += h[size_t(k + d)];
+	const double mx = *std::max_element(hs.begin(), hs.end());
+	if (mx < 50)
+		return true;
+	// wall faces = local maxima >= 30 % of the strongest; take the one nearest to the drawn line
+	int pick = -1;
+	double pickDist = 1e300;
+	for (int k = 0; k < nb; ++k)
+	{
+		const double v = hs[size_t(k)];
+		if (v < 0.3 * mx)
+			continue;
+		if ((k > 0 && hs[size_t(k - 1)] > v) || (k + 1 < nb && hs[size_t(k + 1)] > v))
+			continue;
+		const double c = -band + (k + 0.5) * bin;
+		if (std::abs(c) < pickDist)
+			pickDist = std::abs(c), pick = k;
+	}
+	if (pick < 0)
+		return true;
+	// refine: mean of the points within 1.5 cm of the face
+	const double c0 = -band + (pick + 0.5) * bin;
+	const double cs = std::cos(th), sn = std::sin(th);
+	double sum = 0;
+	uint64_t m = 0;
+	for (const auto& q : P)
+	{
+		const double d = q[1] * cs - q[0] * sn;
+		if (std::abs(d - c0) <= 0.015)
+			sum += d, ++m;
+	}
+	if (m < 30)
+		return true;
+	const double off = sum / double(m);
+
+	Plane pl = base;
+	for (int k = 0; k < 3; ++k)
+	{
+		pl.u[k] = cs * base.u[k] + sn * base.n[k];
+		pl.n[k] = -sn * base.u[k] + cs * base.n[k];
+		pl.o[k] = base.o[k] + off * pl.n[k];
+	}
+	out = pl;
+	info.snapped = true;
+	info.offset = off;
+	info.angleDeg = bestTh;
+	info.facePoints = m * stride;
 	return true;
 }
 

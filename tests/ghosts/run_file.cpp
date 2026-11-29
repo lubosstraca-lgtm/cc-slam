@@ -1,20 +1,31 @@
 // Runs the whole ghost workflow on a binary dump (not in CI, the data is not in the repo):
 //   uint64 n, m; float xyz[n*3]; double time[n]; double trajTime[m]; double trajXYZ[m*3]
-// usage: run_file dump.bin ax ay az bx by bz su sv sz [buffer]
-//   a, b = two clicks on the wall (vertical plane), s = a click inside the mirror (3D point)
+// usage: run_file dump.bin ax ay bx by [growRadius] [out.u32]
+//   a, b = a rough line along the wall in plan view (the plane is snapped to the wall),
+//   all suggested mirrors are filtered (clean-up when growRadius > 0)
 #include "GhostCore.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <vector>
 
+namespace
+{
+double secondsSince(std::chrono::steady_clock::time_point t0)
+{
+	return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
+} // namespace
+
 int main(int argc, char** argv)
 {
-	if (argc < 11)
+	if (argc < 6)
 	{
-		std::fprintf(stderr, "usage: run_file dump.bin ax ay az bx by bz sx sy sz [buffer]\n");
+		std::fprintf(stderr, "usage: run_file dump.bin ax ay bx by [growRadius] [out.u32]\n");
 		return 2;
 	}
 	std::ifstream f(argv[1], std::ios::binary);
@@ -48,71 +59,73 @@ int main(int argc, char** argv)
 	in.time = [&t](size_t i) { return t[i]; };
 	in.traj = &T;
 
-	double a[3], b[3], s[3];
-	for (int d = 0; d < 3; ++d)
-	{
-		a[d] = std::atof(argv[2 + d]);
-		b[d] = std::atof(argv[5 + d]);
-		s[d] = std::atof(argv[8 + d]);
-	}
-	const double buffer = argc > 11 ? std::atof(argv[11]) : 0.05;
-	ghost::Plane pl;
-	if (!ghost::Plane::vertical(a, b, pl))
-		return 1;
+	const double a[3] = {std::atof(argv[2]), std::atof(argv[3]), 0.0}, b[3] = {std::atof(argv[4]), std::atof(argv[5]), 0.0};
+	const double grow = argc > 6 ? std::atof(argv[6]) : 0.0;
 
 	auto t0 = std::chrono::steady_clock::now();
+	ghost::Plane pl;
+	ghost::SnapInfo si;
+	if (!ghost::snapVerticalPlane(xyz.data(), n, a, b, 0.3, 8.0, pl, si))
+		return 1;
+	std::printf("snap: %s offset %.3f m angle %.2f deg, band %llu, face %llu (%.2f s)\n", si.snapped ? "yes" : "no", si.offset, si.angleDeg,
+	            (unsigned long long)si.bandPoints, (unsigned long long)si.facePoints, secondsSince(t0));
+	std::printf("plane o %.3f %.3f n %.4f %.4f %.4f\n", pl.o[0], pl.o[1], pl.n[0], pl.n[1], pl.n[2]);
+
+	t0 = std::chrono::steady_clock::now();
 	ghost::MapParams mp;
-	mp.uMin = -4, mp.uMax = 4, mp.vMin = -4, mp.vMax = 4;
+	const double half = 0.5 * std::hypot(b[0] - a[0], b[1] - a[1]);
+	mp.uMin = -half - 1, mp.uMax = half + 1, mp.vMin = -1, mp.vMax = 4;
 	ghost::CrossMap map;
 	if (!ghost::computeMap(in, pl, mp, map))
 		return 1;
-	auto t1 = std::chrono::steady_clock::now();
-	std::printf("map %dx%d posed %llu noPose %llu crossings +n %llu -n %llu (%.2f s)\n", map.nu, map.nv, (unsigned long long)map.posed,
-	            (unsigned long long)map.noPose, (unsigned long long)map.crossings[0], (unsigned long long)map.crossings[1],
-	            std::chrono::duration<double>(t1 - t0).count());
+	std::printf("map %dx%d crossings %llu / %llu (%.2f s)\n", map.nu, map.nv, (unsigned long long)map.crossings[0],
+	            (unsigned long long)map.crossings[1], secondsSince(t0));
 
-	double su, sv;
-	pl.toUV(s, su, sv);
-	int bestSide = -1;
-	ghost::Polygon poly;
-	for (int side = 0; side < 2; ++side)
+	std::vector<ghost::Suggestion> sug, rej;
+	t0 = std::chrono::steady_clock::now();
+	if (!ghost::suggestMirrors(in, pl, map, ghost::SuggestParams(), sug, &rej))
+		return 1;
+	std::printf("suggest (%.2f s)\n", secondsSince(t0));
+	std::vector<ghost::Region> regions;
+	for (const auto& s : rej)
 	{
-		ghost::Polygon p = ghost::autoRegion(map, side, su, sv, 0.2, std::getenv("RECT") != nullptr);
-		const auto sums = ghost::polygonSums(map, p);
-		std::printf("auto region side %d: %zu vertices, crossings inside +n %llu -n %llu\n", side, p.size(), (unsigned long long)sums[0],
-		            (unsigned long long)sums[1]);
-		if (!p.empty() && (bestSide < 0 || sums[size_t(side)] > ghost::polygonSums(map, poly)[size_t(bestSide)]))
-			bestSide = side, poly = p;
+		double u0 = 1e9, u1 = -1e9, v0 = 1e9, v1 = -1e9;
+		for (const auto& q : s.region.poly)
+			u0 = std::min(u0, q[0]), u1 = std::max(u1, q[0]), v0 = std::min(v0, q[1]), v1 = std::max(v1, q[1]);
+		std::printf("rejected side %d: u %.2f..%.2f v %.2f..%.2f, crossings %llu, one-sided %.2f, support %.2f (%llu/%llu)\n", s.region.side,
+		            u0, u1, v0, v1, (unsigned long long)s.crossings, s.oneSided, s.support, (unsigned long long)s.informative, (unsigned long long)s.samples);
 	}
-	if (poly.empty())
+	for (const auto& s : sug)
 	{
-		std::printf("no region\n");
+		double u0 = 1e9, u1 = -1e9, v0 = 1e9, v1 = -1e9;
+		for (const auto& q : s.region.poly)
+			u0 = std::min(u0, q[0]), u1 = std::max(u1, q[0]), v0 = std::min(v0, q[1]), v1 = std::max(v1, q[1]);
+		double c[3];
+		pl.fromUV(0.5 * (u0 + u1), 0.5 * (v0 + v1), c);
+		std::printf("MIRROR side %d: u %.2f..%.2f v %.2f..%.2f (%.2f x %.2f m), center %.3f %.3f %.3f, crossings %llu, one-sided %.2f, support %.2f\n",
+		            s.region.side, u0, u1, v0, v1, u1 - u0, v1 - v0, c[0], c[1], c[2], (unsigned long long)s.crossings, s.oneSided, s.support);
+		regions.push_back(s.region);
+	}
+	if (regions.empty())
+	{
+		std::printf("no suggestion\n");
 		return 1;
 	}
-	double umin = 1e9, umax = -1e9, vmin = 1e9, vmax = -1e9;
-	for (const auto& q : poly)
-		umin = std::min(umin, q[0]), umax = std::max(umax, q[0]), vmin = std::min(vmin, q[1]), vmax = std::max(vmax, q[1]);
-	std::printf("region side %d: u %.3f..%.3f (%.2f m)  v %.3f..%.3f (%.2f m)\n", bestSide, umin, umax, umax - umin, vmin, vmax, vmax - vmin);
-	for (const auto& q : poly)
-	{
-		double X[3];
-		pl.fromUV(q[0], q[1], X);
-		std::printf("  vertex %.3f %.3f %.3f\n", X[0], X[1], X[2]);
-	}
-
 	ghost::FilterParams fp;
-	fp.buffer = buffer;
-	fp.side = ghost::dominantSide(map, poly);
+	fp.growRadius = grow;
+	if (std::getenv("MARGIN"))
+		fp.growMargin = std::atof(std::getenv("MARGIN"));
 	ghost::FilterResult res;
 	t0 = std::chrono::steady_clock::now();
-	if (!ghost::filterGhosts(in, pl, poly, fp, res))
+	if (!ghost::filterRegions(in, pl, regions, fp, res))
 		return 1;
-	t1 = std::chrono::steady_clock::now();
-	std::printf("ghosts %zu (side %d), depth median %.2f max %.2f (%.2f s)\n", res.ghosts.size(), fp.side, res.depthMedian, res.depthMax,
-	            std::chrono::duration<double>(t1 - t0).count());
-	if (argc > 12)
+	uint64_t grown = 0;
+	for (uint64_t g : res.grownPerRegion)
+		grown += g;
+	std::printf("ghosts %zu (grown %llu) (%.2f s)\n", res.ghosts.size(), (unsigned long long)grown, secondsSince(t0));
+	if (argc > 7)
 	{
-		std::ofstream o(argv[12], std::ios::binary);
+		std::ofstream o(argv[7], std::ios::binary);
 		o.write(reinterpret_cast<const char*>(res.ghosts.data()), std::streamsize(res.ghosts.size() * sizeof(uint32_t)));
 	}
 	return 0;

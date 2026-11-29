@@ -8,16 +8,18 @@
 #include <QWidget>
 
 #include <array>
+#include <functional>
 #include <vector>
 
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
+class QListWidget;
 class QPushButton;
 class QRadioButton;
 
-//! the ray-crossing map of a plane, drawn as an image; the user draws the mirror polygon on it
+//! the ray-crossing map of a plane, drawn as an image; the user draws mirror outlines on it
 class MapView : public QWidget
 {
 	Q_OBJECT
@@ -25,7 +27,7 @@ class MapView : public QWidget
 public:
 	enum Tool
 	{
-		AUTO = 0, //!< click into the bright area -> region found automatically
+		AUTO = 0, //!< click into the bright area -> region found automatically (click inside an outline selects it)
 		RECT,     //!< drag a rectangle
 		POLY      //!< click vertices, double-click / Enter closes
 	};
@@ -34,16 +36,17 @@ public:
 
 	void setMap(const ghost::CrossMap* map, const std::vector<std::array<double, 2>>& marks);
 	void setTool(Tool t);
-	void setPolygon(const ghost::Polygon& poly);
-	const ghost::Polygon& polygon() const { return m_poly; }
-	void clearPolygon();
+	//! outlines to draw (owned by the dialog) and the selected one (-1 none)
+	void setOutlines(const std::vector<ghost::Polygon>* outlines, const std::vector<ghost::Polygon>* openings, int selected);
+	bool hasDraft() const { return !m_draft.empty(); }
+	void cancelDraft();
 	//! closes the polygon being clicked (POLY tool); false if fewer than 3 vertices
-	bool closePolygon();
+	bool closeDraft();
 	void removeLastVertex();
 	void fitView();
 
 Q_SIGNALS:
-	void polygonChanged();
+	void outlineDrawn(const ghost::Polygon& poly);
 	void autoClicked(double u, double v);
 	void cursorMoved(double u, double v);
 
@@ -65,40 +68,73 @@ private:
 	std::vector<std::array<double, 2>> m_marks;
 	QImage m_img;
 	Tool m_tool = AUTO;
-	ghost::Polygon m_poly;          //!< finished polygon
-	ghost::Polygon m_draft;         //!< polygon being clicked
+	const std::vector<ghost::Polygon>* m_outlines = nullptr;
+	const std::vector<ghost::Polygon>* m_openings = nullptr;
+	int m_selected = -1;
+	ghost::Polygon m_draft; //!< polygon being clicked
 	bool m_dragRect = false;
 	QPointF m_dragStart, m_mouse;
 	bool m_panning = false;
 	QPointF m_panStart;
-	double m_cu = 0, m_cv = 0;  //!< view center (plane coordinates)
-	double m_scale = 100;       //!< pixels per metre
+	double m_cu = 0, m_cv = 0; //!< view center (plane coordinates)
+	double m_scale = 100;      //!< pixels per metre
 	bool m_fitted = false;
 };
 
-//! modal dialog: crossing map + polygon tools + filter parameters
+//! crossing map + outline tools + filter parameters (shown non-modally: the 3D view stays usable)
 class CrossMapDialog : public QDialog
 {
 	Q_OBJECT
 
 public:
-	CrossMapDialog(QWidget* parent, const ghost::CrossMap& map, const std::vector<std::array<double, 2>>& marks, const QString& planeText);
+	struct Callbacks
+	{
+		//! automatic suggestions (mirrors, rejected openings); false = cancelled / failed
+		std::function<bool(std::vector<ghost::Suggestion>&, std::vector<ghost::Suggestion>&)> suggest;
+		//! preview of the ghosts in the 3D view; returns the number of ghost points (-1 = failed)
+		std::function<long long(const std::vector<ghost::Region>&, const ghost::FilterParams&)> preview;
+		std::function<void()> clearPreview;
+	};
 
-	const ghost::Polygon& polygon() const;
+	CrossMapDialog(QWidget* parent, const ghost::CrossMap& map, const std::vector<std::array<double, 2>>& marks, const QString& planeText,
+	               Callbacks callbacks);
+
+	//! outlines with their sides resolved (automatic -> dominant side)
+	std::vector<ghost::Region> regions() const;
 	ghost::FilterParams filterParams() const;
 
 protected:
 	void keyPressEvent(QKeyEvent* e) override;
+	void closeEvent(QCloseEvent* e) override;
 
 private:
+	struct Item
+	{
+		ghost::Polygon poly;
+		int sideMode = 0; //!< 0 auto, 1 orange (side 0), 2 blue (side 1), 3 both
+		bool suggested = false;
+		double support = -1;
+	};
+
+	void addOutline(const ghost::Polygon& poly, bool suggested = false, double support = -1);
+	void removeSelected();
 	void onAutoClick(double u, double v);
-	void updateInfo();
-	int chosenSide() const;
+	void onSuggest();
+	void onPreview();
+	void refresh();
+	int resolvedSide(const Item& it) const;
 	void loadSettings();
 	void saveSettings() const;
 
 	const ghost::CrossMap& m_map;
+	Callbacks m_cb;
+	std::vector<Item> m_items;
+	std::vector<ghost::Polygon> m_outlinePolys; //!< mirror of m_items for the view
+	std::vector<ghost::Polygon> m_openings;     //!< rejected suggestions (drawn for information)
+	int m_selected = -1;
+
 	MapView* m_view = nullptr;
+	QListWidget* m_list = nullptr;
 	QRadioButton* m_toolAuto = nullptr;
 	QRadioButton* m_toolRect = nullptr;
 	QRadioButton* m_toolPoly = nullptr;
@@ -107,9 +143,12 @@ private:
 	QComboBox* m_side = nullptr;
 	QDoubleSpinBox* m_buffer = nullptr;
 	QDoubleSpinBox* m_eps = nullptr;
+	QCheckBox* m_grow = nullptr;
+	QDoubleSpinBox* m_growRadius = nullptr;
 	QLabel* m_info = nullptr;
 	QLabel* m_cursor = nullptr;
 	QPushButton* m_ok = nullptr;
-	double m_lastAutoU = 0, m_lastAutoV = 0;
-	bool m_hasAuto = false;
+	QPushButton* m_btnPreview = nullptr;
+	QPushButton* m_btnRemove = nullptr;
+	bool m_blockSide = false;
 };

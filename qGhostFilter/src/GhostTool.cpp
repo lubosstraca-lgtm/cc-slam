@@ -4,6 +4,7 @@
 #include "GhostUtil.h"
 
 // CloudCompare
+#include <CCConst.h>
 #include <ReferenceCloud.h>
 #include <ccGLWindowInterface.h>
 #include <ccGLWindowSignalEmitter.h>
@@ -14,15 +15,26 @@
 #include <ccScalarField.h>
 
 // Qt
+#include <QAbstractSpinBox>
+#include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QEventLoop>
 #include <QFormLayout>
+#include <QGroupBox>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMainWindow>
+#include <QMap>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSettings>
+#include <QSpinBox>
+#include <QTextEdit>
 #include <QVBoxLayout>
 
 // std
@@ -32,10 +44,28 @@
 namespace
 {
 const char* kGhostField = "Ghost";
+const char* kClassField = "Classification";
 
 QString fmtCount(uint64_t n)
 {
 	return QString("%L1").arg(qulonglong(n));
+}
+
+//! the focus is in a text input: keys like Backspace / Delete belong to it
+bool isTextInput(const QWidget* w)
+{
+	if (!w)
+		return false;
+	if (qobject_cast<const QLineEdit*>(w) || qobject_cast<const QAbstractSpinBox*>(w) || qobject_cast<const QTextEdit*>(w) ||
+	    qobject_cast<const QPlainTextEdit*>(w))
+		return true;
+	const QComboBox* cb = qobject_cast<const QComboBox*>(w);
+	return cb && cb->isEditable();
+}
+
+QString tag()
+{
+	return QStringLiteral("[Ghosty] ");
 }
 } // namespace
 
@@ -56,63 +86,113 @@ GhostTool::GhostTool(ccMainAppInterface* app, QWidget* parent)
 	m_trajCombo->setToolTip("Trajektória z toho istého spracovania ako mračno (bod = poloha skenera, pole GPS času)");
 	form->addRow("Trajektória:", m_trajCombo);
 	m_planeType = new QComboBox;
-	m_planeType->addItem("Zvislá – 2 body na stene");
-	m_planeType->addItem("Vodorovná – 1 bod na hladine");
-	m_planeType->addItem("Všeobecná – 3 body roviny");
-	m_planeType->setToolTip("Zvislá: zrkadlo, okno, sklenená stena (2 kliky na stenu vedľa zrkadla alebo na rám)\n"
-	                        "Vodorovná: vodná hladina, lesklá podlaha (1 klik na úroveň hladiny)\n"
-	                        "Všeobecná: šikmé sklo, strešné okno (3 kliky)");
-	form->addRow("Rovina:", m_planeType);
+	m_planeType->addItem("Čiara v pôdoryse (bez pickovania)");
+	m_planeType->addItem("Zvislá – 2 body (pick)");
+	m_planeType->addItem("Vodorovná – 1 bod (pick)");
+	m_planeType->addItem("Všeobecná – 3 body (pick)");
+	m_planeType->setToolTip("Čiara v pôdoryse: v pohľade zhora 2 kliky pozdĺž steny – okamžité aj pri veľkom mračne\n"
+	                        "Zvislá – 2 body: pick bodov na stene (pomalšie pri veľkom mračne)\n"
+	                        "Vodorovná – 1 bod: vodná hladina, lesklá podlaha\n"
+	                        "Všeobecná – 3 body: šikmé sklo, strešné okno");
+	form->addRow("Rez:", m_planeType);
+	auto* rowLine = new QHBoxLayout;
+	m_btnTop = new QPushButton("Pohľad zhora");
+	m_btnTop->setToolTip("Ortografický pohľad zhora (na kreslenie čiary v pôdoryse)");
+	m_snap = new QCheckBox("Prichytiť na stenu");
+	m_snap->setChecked(true);
+	m_snap->setToolTip("Rovina sa z bodov v páse ±30 cm okolo čiary natočí (±8°) a posunie na líce steny najbližšie k čiare");
+	rowLine->addWidget(m_btnTop);
+	rowLine->addWidget(m_snap);
+	form->addRow(rowLine);
 	m_window = new QDoubleSpinBox;
-	m_window->setRange(0.5, 50);
+	m_window->setRange(0.2, 50);
 	m_window->setDecimals(1);
-	m_window->setValue(4.0);
+	m_window->setValue(1.0);
 	m_window->setSuffix(" m");
-	m_window->setToolTip("Mapa prechodov pokryje rovinu do tejto vzdialenosti od kliknutých bodov");
-	form->addRow("Okno mapy:", m_window);
+	m_window->setToolTip("Mapa siaha takto ďaleko za koncové body rezu (pri vodorovnej a všeobecnej rovine: polomer okolo bodov)");
+	form->addRow("Okraj mapy:", m_window);
 	main->addLayout(form);
 
 	m_info = new QLabel;
 	m_info->setWordWrap(true);
-	m_info->setMinimumWidth(300);
+	m_info->setMinimumWidth(320);
 	main->addWidget(m_info);
+
+	auto* gRes = new QGroupBox("Ghosty");
+	auto* lRes = new QVBoxLayout(gRes);
+	m_hide = new QCheckBox("Skryť ghosty (H)");
+	m_hide->setToolTip("Ghosty sa v 3D okne skryjú (ako pri nástroji Segment). Mračno sa tým nemení –\n"
+	                   "pri uložení obsahuje všetky body; na export použi Rozdeliť alebo klasifikáciu.");
+	lRes->addWidget(m_hide);
+	auto* rowCls = new QHBoxLayout;
+	m_classify = new QCheckBox("Zapísať do klasifikácie, trieda:");
+	m_classify->setToolTip("Ghosty dostanú v poli Classification túto triedu (7 = low noise, 18 = high noise).\n"
+	                       "Ak pole neexistuje, vytvorí sa (ostatné body = 1, unclassified). Späť vráti pôvodnú triedu.");
+	m_class = new QSpinBox;
+	m_class->setRange(0, 255);
+	m_class->setValue(7);
+	rowCls->addWidget(m_classify);
+	rowCls->addWidget(m_class);
+	rowCls->addStretch(1);
+	lRes->addLayout(rowCls);
+	main->addWidget(gRes);
+
 	m_status = new QLabel;
 	m_status->setWordWrap(true);
 	main->addWidget(m_status);
 
 	auto* row = new QHBoxLayout;
-	m_btnUndo = new QPushButton("Späť");
+	m_btnUndo = new QPushButton("Späť (Ctrl+Z)");
 	m_btnUndo->setToolTip("Zruší posledné zrkadlo (body sa vrátia, obrys sa zmaže)");
 	m_btnSplit = new QPushButton("Rozdeliť");
 	m_btnSplit->setToolTip("Vytvorí dve mračná: čisté (Ghost = 0) a ghosty (Ghost > 0); pôvodné skryje");
-	auto* btnClose = new QPushButton("Zavrieť");
 	row->addWidget(m_btnUndo);
 	row->addWidget(m_btnSplit);
-	row->addWidget(btnClose);
 	main->addLayout(row);
+	auto* row2 = new QHBoxLayout;
+	m_btnApplySaved = new QPushButton("Použiť uložené obrysy…");
+	m_btnApplySaved->setToolTip("Obrysy zrkadiel z iného mračna (napr. zriedeného) aplikuje na toto mračno.\n"
+	                            "Použijú sa obrysy vybrané v strome, inak všetky obrysy iných mračien.");
+	auto* btnClose = new QPushButton("Zavrieť");
+	row2->addWidget(m_btnApplySaved);
+	row2->addWidget(btnClose);
+	main->addLayout(row2);
 
 	connect(m_planeType, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
 		resetClicks();
+		applyInteraction();
 	});
+	connect(m_btnTop, &QPushButton::clicked, this, [this]() {
+		if (!m_associatedWin)
+			return;
+		m_associatedWin->setPerspectiveState(false, true);
+		m_associatedWin->setView(CC_TOP_VIEW);
+		updateInfo();
+	});
+	connect(m_hide, &QCheckBox::toggled, this, [this](bool) { updateVisibility(); });
+	connect(m_classify, &QCheckBox::toggled, m_class, &QWidget::setEnabled);
 	connect(m_btnUndo, &QPushButton::clicked, this, &GhostTool::undoLast);
 	connect(m_btnSplit, &QPushButton::clicked, this, &GhostTool::splitClouds);
+	connect(m_btnApplySaved, &QPushButton::clicked, this, &GhostTool::applySavedOutlines);
 	connect(btnClose, &QPushButton::clicked, this, [this]() { stop(true); });
 
+	// Escape is also caught by ccOverlayDialog's own filter (it would close the tool)
 	addOverriddenShortcut(Qt::Key_Escape);
-	addOverriddenShortcut(Qt::Key_Backspace);
-	connect(this, &ccOverlayDialog::shortcutTriggered, this, &GhostTool::onShortcut);
+	connect(this, &ccOverlayDialog::shortcutTriggered, this, [this](int key) {
+		if (key == Qt::Key_Escape)
+			resetClicks();
+	});
 
 	loadSettings();
 }
 
 GhostTool::~GhostTool()
 {
-	delete m_marks; // never owned by the DB tree (only by the window's own DB while running)
-}
-
-QString GhostTool::tag() const
-{
-	return QStringLiteral("[Ghosty] ");
+	if (m_keyFilter)
+		qApp->removeEventFilter(this);
+	// never owned by the DB tree (only by the window's own DB while running)
+	delete m_marks;
+	delete m_preview;
 }
 
 void GhostTool::setCloud(ccPointCloud* pc)
@@ -153,6 +233,9 @@ bool GhostTool::start()
 		return false;
 	}
 	m_title->setText(QString("<b>Ghosty – zrkadlá a odrazy</b><br>Mračno: %1 (%2 bodov)").arg(m_cloud->getName(), fmtCount(m_cloud->size())));
+	CCVector3 bbMin, bbMax;
+	m_cloud->getBoundingBox(bbMin, bbMax);
+	m_zRef = 0.5 * (double(bbMin.z) + double(bbMax.z));
 
 	if (!m_marks)
 	{
@@ -162,22 +245,41 @@ bool GhostTool::start()
 	}
 	ccGLWindowSignalEmitter* em = m_associatedWin->signalEmitter();
 	connect(em, &ccGLWindowSignalEmitter::itemPicked, this, &GhostTool::onItemPicked);
+	connect(em, &ccGLWindowSignalEmitter::leftButtonClicked, this, &GhostTool::onLeftButtonPressed);
+	connect(em, &ccGLWindowSignalEmitter::mouseMoved, this, &GhostTool::onMouseMoved);
+	connect(em, &ccGLWindowSignalEmitter::buttonReleased, this, &GhostTool::onButtonReleased);
 	m_associatedWin->setUnclosable(true);
 	m_associatedWin->addToOwnDB(m_marks);
-	m_associatedWin->setPickingMode(ccGLWindowInterface::POINT_PICKING);
+	applyInteraction();
+	if (!m_keyFilter)
+	{
+		qApp->installEventFilter(this);
+		m_keyFilter = true;
+	}
 	resetClicks();
+	// ghosts of an earlier session are hidden again if the option is on (otherwise the visibility
+	// of the cloud is left as it is)
+	if (m_hide->isChecked())
+		updateVisibility();
 	return ccOverlayDialog::start();
 }
 
 void GhostTool::stop(bool accepted)
 {
 	saveSettings();
+	clearPreview();
+	if (m_keyFilter)
+	{
+		qApp->removeEventFilter(this);
+		m_keyFilter = false;
+	}
 	if (m_associatedWin)
 	{
 		m_associatedWin->signalEmitter()->disconnect(this);
 		if (m_marks)
 			m_associatedWin->removeFromOwnDB(m_marks);
 		m_associatedWin->setPickingMode(ccGLWindowInterface::DEFAULT_PICKING);
+		m_associatedWin->setInteractionMode(ccGLWindowInterface::MODE_TRANSFORM_CAMERA);
 		m_associatedWin->setUnclosable(false);
 		m_associatedWin->redraw(false, false);
 	}
@@ -185,6 +287,72 @@ void GhostTool::stop(bool accepted)
 }
 
 // =====================================================================================
+// keyboard
+
+bool GhostTool::eventFilter(QObject* obj, QEvent* e)
+{
+	const QEvent::Type type = e->type();
+	if (m_keyFilter && (type == QEvent::ShortcutOverride || type == QEvent::KeyPress))
+	{
+		auto* ke = static_cast<QKeyEvent*>(e);
+		const int key = ke->key();
+		const bool ctrl = (ke->modifiers() & Qt::ControlModifier) != 0;
+		const bool del = key == Qt::Key_Delete || key == Qt::Key_Backspace;
+		const bool ours = del || key == Qt::Key_H || (ctrl && key == Qt::Key_Z) || key == Qt::Key_Escape;
+		if (ours && !isTextInput(QApplication::focusWidget()))
+		{
+			// keys of other windows (the map dialog, message boxes) belong to them; but the Delete /
+			// Backspace shortcut of CloudCompare ("Delete" action) must never fire while the tool runs
+			QWidget* w = qobject_cast<QWidget*>(obj);
+			const bool otherWindow =
+			    QApplication::activeModalWidget() != nullptr || (w && w->window() != m_app->getMainWindow() && w->window() != this);
+			if (type == QEvent::ShortcutOverride)
+			{
+				if (del)
+				{
+					e->accept(); // = "the focus widget handles this key": no shortcut is triggered
+					return !otherWindow;
+				}
+				if (!otherWindow && !m_mapOpen)
+				{
+					e->accept();
+					return true;
+				}
+				return false;
+			}
+			if (otherWindow)
+				return false; // e.g. Backspace in the map dialog
+			if (m_mapOpen)
+				return del; // the main window is frozen while the map is open: swallow Delete / Backspace
+			// KeyPress in the main window / 3D view / this panel
+			if (key == Qt::Key_Backspace)
+				removeLastClick();
+			else if (key == Qt::Key_Delete)
+				m_app->dispToConsole(tag() + "Delete je počas nástroja Ghosty vypnutý (ochrana pred zmazaním mračna).");
+			else if (key == Qt::Key_H)
+				m_hide->toggle();
+			else if (ctrl && key == Qt::Key_Z)
+				undoLast();
+			else if (key == Qt::Key_Escape)
+				resetClicks();
+			return true;
+		}
+	}
+	// the base class filter (installed on the top-level windows by linkWith) emits shown() on Show
+	// and handles Escape; as an application-wide filter we must not feed it every widget's events
+	if (type == QEvent::Show)
+		return obj == m_app->getMainWindow() ? ccOverlayDialog::eventFilter(obj, e) : false;
+	if (type == QEvent::KeyPress)
+	{
+		QWidget* w = qobject_cast<QWidget*>(obj);
+		if (w && w->isWindow() && (w == m_app->getMainWindow() || w == this))
+			return ccOverlayDialog::eventFilter(obj, e);
+	}
+	return false;
+}
+
+// =====================================================================================
+// clicks
 
 int GhostTool::clicksNeeded() const
 {
@@ -199,11 +367,40 @@ int GhostTool::clicksNeeded() const
 	}
 }
 
+void GhostTool::applyInteraction()
+{
+	if (!m_associatedWin)
+		return;
+	if (m_planeType->currentIndex() == P_LINE)
+	{
+		// screen clicks only: no slow point picking on a big cloud
+		m_associatedWin->setPickingMode(ccGLWindowInterface::NO_PICKING);
+		m_associatedWin->setInteractionMode(ccGLWindowInterface::MODE_TRANSFORM_CAMERA | ccGLWindowInterface::INTERACT_SIG_LB_CLICKED |
+		                                    ccGLWindowInterface::INTERACT_SIG_MOUSE_MOVED | ccGLWindowInterface::INTERACT_SIG_BUTTON_RELEASED);
+	}
+	else
+	{
+		m_associatedWin->setPickingMode(ccGLWindowInterface::POINT_PICKING);
+		m_associatedWin->setInteractionMode(ccGLWindowInterface::MODE_TRANSFORM_CAMERA);
+	}
+	m_pressed = m_dragged = false;
+}
+
 void GhostTool::resetClicks()
 {
 	m_clicks.clear();
 	showMarks();
 	updateInfo();
+}
+
+void GhostTool::removeLastClick()
+{
+	if (!m_clicks.empty())
+	{
+		m_clicks.pop_back();
+		showMarks();
+		updateInfo();
+	}
 }
 
 void GhostTool::showMarks()
@@ -229,6 +426,17 @@ void GhostTool::updateInfo()
 	QString what;
 	switch (m_planeType->currentIndex())
 	{
+	case P_LINE:
+		what = have == 0 ? QString("V pohľade zhora klikni <b>začiatok čiary</b> pozdĺž steny (stačí približne).")
+		                 : QString("Klikni <b>koniec čiary</b>. Dlhú stenu môžeš pokryť jednou čiarou.");
+		if (m_associatedWin)
+		{
+			CCVector3d P;
+			bool above = true;
+			if (screenToGround(m_associatedWin->qtWidth() / 2, m_associatedWin->qtHeight() / 2, P, above) && !above)
+				what += "<br><span style='color:#d80'>Nie si v pohľade zhora – klikni „Pohľad zhora“.</span>";
+		}
+		break;
 	case P_HORIZONTAL:
 		what = "Klikni na bod <b>na úrovni hladiny</b> (breh, okraj vody).";
 		break;
@@ -236,36 +444,85 @@ void GhostTool::updateInfo()
 		what = QString("Klikni <b>%1. bod</b> roviny (3 body, nie na jednej priamke).").arg(have + 1);
 		break;
 	default:
-		what = have == 0 ? QString("Klikni <b>1. bod</b> na stenu so zrkadlom (vľavo od zrkadla alebo na rám).")
-		                 : QString("Klikni <b>2. bod</b> na tú istú stenu (vpravo od zrkadla).");
+		what = have == 0 ? QString("Klikni <b>1. bod</b> na stenu so zrkadlom.") : QString("Klikni <b>2. bod</b> na tú istú stenu.");
 		break;
 	}
-	m_info->setText(QString("%1<br><small>Klik %2 / %3 · Esc = začať znova</small>").arg(what).arg(have).arg(need));
+	m_info->setText(QString("%1<br><small>Klik %2 / %3 · Esc = znova · Backspace = späť o klik · H = skryť ghosty · Ctrl+Z = späť</small>")
+	                    .arg(what)
+	                    .arg(have)
+	                    .arg(need));
 
 	size_t total = 0;
 	for (const Mirror& m : m_mirrors)
 		total += m.count;
 	m_status->setText(m_mirrors.empty() ? QString()
-	                                    : QString("Zrkadlá: %1, ghostov spolu: %2").arg(m_mirrors.size()).arg(fmtCount(total)));
+	                                    : QString("Zrkadlá v tejto relácii: %1, ghostov: %2").arg(m_mirrors.size()).arg(fmtCount(total)));
 	m_btnUndo->setEnabled(!m_mirrors.empty());
 	m_btnSplit->setEnabled(m_cloud && m_cloud->getScalarFieldIndexByName(kGhostField) >= 0);
+	m_btnTop->setEnabled(m_planeType->currentIndex() == P_LINE);
+	m_snap->setEnabled(m_planeType->currentIndex() == P_LINE || m_planeType->currentIndex() == P_VERTICAL);
 }
 
-void GhostTool::onShortcut(int key)
+bool GhostTool::screenToGround(int x, int y, CCVector3d& P, bool& fromAbove) const
 {
-	if (key == Qt::Key_Escape)
-		resetClicks();
-	else if (key == Qt::Key_Backspace && !m_clicks.empty())
+	if (!m_associatedWin)
+		return false;
+	ccGLCameraParameters cam;
+	m_associatedWin->getGLCameraParameters(cam);
+	const QPointF g = m_associatedWin->toCornerGLCoordinates(x, y);
+	CCVector3d p0, p1;
+	if (!cam.unproject(CCVector3d(g.x(), g.y(), 0.0), p0) || !cam.unproject(CCVector3d(g.x(), g.y(), 1.0), p1))
+		return false;
+	CCVector3d d = p1 - p0;
+	const double len = d.norm();
+	if (!(len > 0))
+		return false;
+	d /= len;
+	fromAbove = std::abs(d.z) > 0.95;
+	if (std::abs(d.z) < 1e-6)
+		return false; // looking horizontally: no intersection with the plan
+	const double t = (m_zRef - p0.z) / d.z;
+	P = p0 + d * t;
+	P.z = m_zRef;
+	return true;
+}
+
+void GhostTool::onLeftButtonPressed(int x, int y)
+{
+	if (m_mapOpen || m_planeType->currentIndex() != P_LINE)
+		return;
+	m_pressed = true;
+	m_dragged = false;
+	m_pressX = x;
+	m_pressY = y;
+}
+
+void GhostTool::onMouseMoved(int x, int y, Qt::MouseButtons)
+{
+	if (m_pressed && (std::abs(x - m_pressX) > 4 || std::abs(y - m_pressY) > 4))
+		m_dragged = true; // a rotation, not a click
+}
+
+void GhostTool::onButtonReleased()
+{
+	if (!m_pressed)
+		return;
+	m_pressed = false;
+	if (m_dragged || m_mapOpen || m_planeType->currentIndex() != P_LINE)
+		return;
+	CCVector3d P;
+	bool above = true;
+	if (!screenToGround(m_pressX, m_pressY, P, above))
 	{
-		m_clicks.pop_back();
-		showMarks();
-		updateInfo();
+		m_app->dispToConsole(tag() + "Klik sa nedá premietnuť do pôdorysu – prepni na pohľad zhora.", ccMainAppInterface::WRN_CONSOLE_MESSAGE);
+		return;
 	}
+	addClick(P);
 }
 
 void GhostTool::onItemPicked(ccHObject* entity, unsigned, int, int, const CCVector3& P, const CCVector3d&)
 {
-	if (!m_cloud || !entity)
+	if (!m_cloud || !entity || m_mapOpen || m_planeType->currentIndex() == P_LINE)
 		return;
 	// the click in the local frame of OUR cloud (the user may click another cloud)
 	CCVector3d L = P.toDouble();
@@ -276,7 +533,12 @@ void GhostTool::onItemPicked(ccHObject* entity, unsigned, int, int, const CCVect
 			return;
 		L = m_cloud->toLocal3d(other->toGlobal3d(P));
 	}
-	m_clicks.push_back(L);
+	addClick(L);
+}
+
+void GhostTool::addClick(const CCVector3d& P)
+{
+	m_clicks.push_back(P);
 	showMarks();
 	updateInfo();
 	if (int(m_clicks.size()) >= clicksNeeded())
@@ -354,35 +616,49 @@ bool GhostTool::ensureTrajectory(QString& error)
 	return true;
 }
 
+bool GhostTool::makeInput(ghost::Input& in, QString& error)
+{
+	if (!ensureTrajectory(error))
+		return false;
+	CCCoreLib::ScalarField* tsf = cccompat::sfByName(m_cloud, m_cloudTimeField.toStdString());
+	if (!tsf)
+	{
+		error = "Mračno nemá pole GPS času.";
+		return false;
+	}
+	in.xyz = reinterpret_cast<const float*>(m_cloud->getPoint(0));
+	in.n = m_cloud->size();
+	in.time = [tsf](size_t i) { return double(tsf->getValue(i)); };
+	in.traj = &m_traj;
+	return true;
+}
+
 // =====================================================================================
-// plane -> map -> polygon -> filter
+// plane -> map -> outlines -> filter
 
 void GhostTool::runPlane()
 {
 	const int type = m_planeType->currentIndex();
-	std::vector<CCVector3d> clicks = m_clicks;
-	resetClicks(); // the next clicks start a new plane
+	const std::vector<CCVector3d> clicks = m_clicks;
+	resetClicks(); // the next clicks start a new section
 
 	QString error;
-	if (!ensureTrajectory(error))
+	ghost::Input in;
+	if (!makeInput(in, error))
 	{
 		QMessageBox::warning(m_app->getMainWindow(), "Ghosty", error);
 		return;
 	}
-	CCCoreLib::ScalarField* tsf = cccompat::sfByName(m_cloud, m_cloudTimeField.toStdString());
-	if (!tsf)
-	{
-		QMessageBox::warning(m_app->getMainWindow(), "Ghosty", "Mračno nemá pole GPS času.");
-		return;
-	}
 
 	// plane
-	double a[3] = {clicks[0].x, clicks[0].y, clicks[0].z};
+	const double a[3] = {clicks[0].x, clicks[0].y, clicks[0].z};
 	ghost::Plane plane;
 	QString planeText;
 	const double W = m_window->value();
 	ghost::MapParams mp;
-	if (type == P_VERTICAL)
+	CCVector3 bbMin, bbMax;
+	m_cloud->getBoundingBox(bbMin, bbMax);
+	if (type == P_LINE || type == P_VERTICAL)
 	{
 		const double b[3] = {clicks[1].x, clicks[1].y, clicks[1].z};
 		const double len = std::hypot(b[0] - a[0], b[1] - a[1]);
@@ -391,22 +667,44 @@ void GhostTool::runPlane()
 			QMessageBox::warning(m_app->getMainWindow(), "Ghosty", "Body sú príliš blízko pri sebe (v pôdoryse). Klikni ich ďalej od seba.");
 			return;
 		}
-		planeText = QString("Zvislá rovina cez 2 body (%1 m medzi nimi). Pohľad na stenu, u vodorovne, v = výška od stredu bodov.")
-		                .arg(len, 0, 'f', 2);
+		QString snapText;
+		if (m_snap->isChecked())
+		{
+			ghost::SnapInfo si;
+			ghost::Plane snapped = plane;
+			bool ok = false;
+			if (ghostui::runWithProgress(m_app->getMainWindow(), "Prichytenie na stenu",
+			                             [&](const ghost::Progress& pr) {
+				                             ok = ghost::snapVerticalPlane(in.xyz, in.n, a, b, 0.3, 8.0, snapped, si, 0, pr);
+			                             },
+			                             error) &&
+			    ok)
+			{
+				if (si.snapped)
+				{
+					plane = snapped;
+					snapText = QString(", prichytený na stenu (posun %1 cm, natočenie %2°)").arg(si.offset * 100, 0, 'f', 1).arg(si.angleDeg, 0, 'f', 1);
+				}
+				else
+					snapText = ", stena sa nenašla – rovina podľa kliknutia";
+				m_app->dispToConsole(tag() + QString("Prichytenie: %1, bodov v páse %2, na líci %3, posun %4 m, natočenie %5°")
+				                                 .arg(si.snapped ? "áno" : "nie")
+				                                 .arg(fmtCount(si.bandPoints), fmtCount(si.facePoints))
+				                                 .arg(si.offset, 0, 'f', 3)
+				                                 .arg(si.angleDeg, 0, 'f', 2));
+			}
+		}
+		planeText = QString("Zvislý rez %1 m%2. Pohľad na stenu: u vodorovne, v = výška.").arg(len, 0, 'f', 2).arg(snapText);
 		mp.uMin = -0.5 * len - W, mp.uMax = 0.5 * len + W;
-		// height: the cloud's vertical extent, at most W from the clicks
-		CCVector3 bbMin, bbMax;
-		m_cloud->getBoundingBox(bbMin, bbMax);
-		mp.vMin = std::max(-W, double(bbMin.z) - plane.o[2] - 0.1);
-		mp.vMax = std::min(W, double(bbMax.z) - plane.o[2] + 0.1);
-		if (mp.vMax - mp.vMin < 0.5)
-			mp.vMin = -W, mp.vMax = W;
+		// height: the whole cloud (all floors at this wall)
+		mp.vMin = double(bbMin.z) - plane.o[2] - 0.1;
+		mp.vMax = double(bbMax.z) - plane.o[2] + 0.1;
 	}
 	else if (type == P_HORIZONTAL)
 	{
 		plane = ghost::Plane::horizontal(a);
 		planeText = QString("Vodorovná rovina vo výške %1 m (pôdorys, u = X, v = Y).").arg(m_cloud->toGlobal3d(clicks[0]).z, 0, 'f', 3);
-		mp.uMin = -W, mp.uMax = W, mp.vMin = -W, mp.vMax = W;
+		mp.uMin = -W - 3, mp.uMax = W + 3, mp.vMin = -W - 3, mp.vMax = W + 3;
 	}
 	else
 	{
@@ -418,15 +716,10 @@ void GhostTool::runPlane()
 			return;
 		}
 		planeText = "Rovina cez 3 body.";
-		mp.uMin = -W, mp.uMax = W, mp.vMin = -W, mp.vMax = W;
+		mp.uMin = -W - 3, mp.uMax = W + 3, mp.vMin = -W - 3, mp.vMax = W + 3;
 	}
-	mp.cell = std::max(0.02, std::max(mp.uMax - mp.uMin, mp.vMax - mp.vMin) / 800.0);
-
-	ghost::Input in;
-	in.xyz = reinterpret_cast<const float*>(m_cloud->getPoint(0));
-	in.n = m_cloud->size();
-	in.time = [tsf](size_t i) { return double(tsf->getValue(i)); };
-	in.traj = &m_traj;
+	const double ext = std::max(mp.uMax - mp.uMin, mp.vMax - mp.vMin);
+	mp.cell = std::max(0.02, ext / 2000.0);
 
 	ghost::CrossMap map;
 	bool built = false;
@@ -434,8 +727,7 @@ void GhostTool::runPlane()
 	                              [&](const ghost::Progress& pr) { built = ghost::computeMap(in, plane, mp, map, pr); }, error) ||
 	    !built)
 	{
-		if (!error.isEmpty() || !built)
-			m_app->dispToConsole(tag() + "Mapa prechodov sa nevytvorila " + error, ccMainAppInterface::WRN_CONSOLE_MESSAGE);
+		m_app->dispToConsole(tag() + "Mapa prechodov sa nevytvorila " + error, ccMainAppInterface::WRN_CONSOLE_MESSAGE);
 		return;
 	}
 	if (map.posed == 0)
@@ -458,22 +750,107 @@ void GhostTool::runPlane()
 		plane.toUV(p, u, v);
 		marks.push_back({u, v});
 	}
-	CrossMapDialog dlg(m_app->getMainWindow(), map, marks, planeText);
-	if (!dlg.exec() || dlg.polygon().size() < 3)
+
+	CrossMapDialog* dlg = nullptr;
+	CrossMapDialog::Callbacks cb;
+	cb.suggest = [&](std::vector<ghost::Suggestion>& mirrors, std::vector<ghost::Suggestion>& openings) {
+		bool ok = false;
+		QString err;
+		if (!ghostui::runWithProgress(dlg, "Hľadanie zrkadiel",
+		                              [&](const ghost::Progress& pr) {
+			                              ok = ghost::suggestMirrors(in, plane, map, ghost::SuggestParams(), mirrors, &openings, pr);
+		                              },
+		                              err) ||
+		    !ok)
+			return false;
+		for (const auto& s : mirrors)
+			m_app->dispToConsole(tag() + QString("Návrh: zrkadlo, prechodov %1, skóre %2 (%3 vzoriek)")
+			                                 .arg(fmtCount(s.crossings))
+			                                 .arg(s.support, 0, 'f', 2)
+			                                 .arg(fmtCount(s.informative)));
+		for (const auto& s : openings)
+			m_app->dispToConsole(tag() + QString("Návrh: otvor, prechodov %1, skóre %2 (%3 vzoriek)")
+			                                 .arg(fmtCount(s.crossings))
+			                                 .arg(s.support, 0, 'f', 2)
+			                                 .arg(fmtCount(s.informative)));
+		return true;
+	};
+	cb.preview = [&](const std::vector<ghost::Region>& regions, const ghost::FilterParams& fp) { return showPreview(plane, regions, fp); };
+	cb.clearPreview = [this]() { clearPreview(); };
+
+	dlg = new CrossMapDialog(m_app->getMainWindow(), map, marks, planeText, cb);
+	dlg->setAttribute(Qt::WA_DeleteOnClose, false);
+	// non-modal: the 3D view stays usable (preview); the rest of the UI is frozen meanwhile
+	m_mapOpen = true;
+	m_app->freezeUI(true);
+	QEventLoop loop;
+	connect(dlg, &QDialog::finished, &loop, &QEventLoop::quit);
+	dlg->show();
+	loop.exec();
+	m_app->freezeUI(false);
+	m_mapOpen = false;
+	clearPreview();
+	const bool accepted = dlg->result() == QDialog::Accepted;
+	const std::vector<ghost::Region> regions = dlg->regions();
+	const ghost::FilterParams fp = dlg->filterParams();
+	delete dlg;
+	if (!accepted || regions.empty() || !started() || !m_cloud)
 		return;
-	const ghost::Polygon poly = dlg.polygon();
-	const ghost::FilterParams fp = dlg.filterParams();
 
 	ghost::FilterResult res;
 	bool ok = false;
 	if (!ghostui::runWithProgress(m_app->getMainWindow(), "Hľadanie ghostov",
-	                              [&](const ghost::Progress& pr) { ok = ghost::filterGhosts(in, plane, poly, fp, res, pr); }, error) ||
+	                              [&](const ghost::Progress& pr) { ok = ghost::filterRegions(in, plane, regions, fp, res, pr); }, error) ||
 	    !ok)
 	{
 		m_app->dispToConsole(tag() + "Filtrovanie zrušené " + error, ccMainAppInterface::WRN_CONSOLE_MESSAGE);
 		return;
 	}
-	applyGhosts(plane, poly, fp, res);
+	applyGhosts(plane, regions, fp, res);
+}
+
+long long GhostTool::showPreview(const ghost::Plane& plane, const std::vector<ghost::Region>& regions, const ghost::FilterParams& fp)
+{
+	QString error;
+	ghost::Input in;
+	if (!makeInput(in, error) || !m_associatedWin)
+		return -1;
+	ghost::FilterResult res;
+	bool ok = false;
+	if (!ghostui::runWithProgress(QApplication::activeWindow(), "Náhľad",
+	                              [&](const ghost::Progress& pr) { ok = ghost::filterRegions(in, plane, regions, fp, res, pr); }, error) ||
+	    !ok)
+		return -1;
+	if (!m_preview)
+	{
+		m_preview = new ccPointCloud("ghost preview");
+		m_preview->setPointSize(4);
+		m_preview->showColors(true);
+	}
+	else
+		m_associatedWin->removeFromOwnDB(m_preview);
+	m_preview->clear();
+	if (!res.ghosts.empty() && m_preview->reserve(unsigned(res.ghosts.size())))
+	{
+		for (uint32_t i : res.ghosts)
+			m_preview->addPoint(*m_cloud->getPoint(i));
+		m_preview->setColor(ccColor::Rgba(255, 30, 30, 255));
+		m_preview->copyGlobalShiftAndScale(*m_cloud);
+	}
+	m_associatedWin->addToOwnDB(m_preview);
+	m_associatedWin->redraw(false, false);
+	return (long long)res.ghosts.size();
+}
+
+void GhostTool::clearPreview()
+{
+	if (m_preview && m_associatedWin)
+	{
+		m_associatedWin->removeFromOwnDB(m_preview);
+		m_associatedWin->redraw(false, false);
+	}
+	if (m_preview)
+		m_preview->clear();
 }
 
 int GhostTool::nextMirrorId() const
@@ -505,12 +882,63 @@ ccHObject* GhostTool::resultGroup()
 	return group;
 }
 
-void GhostTool::applyGhosts(const ghost::Plane& plane, const ghost::Polygon& poly, const ghost::FilterParams& fp,
+ccPolyline* GhostTool::makeOutline(const ghost::Plane& plane, const ghost::Region& region, const ghost::FilterParams& fp, int id, size_t count)
+{
+	const ghost::Polygon& poly = region.poly;
+	auto* vert = new ccPointCloud("vertices");
+	if (!vert->reserve(unsigned(poly.size())))
+	{
+		delete vert;
+		return nullptr;
+	}
+	for (const auto& q : poly)
+	{
+		double X[3];
+		plane.fromUV(q[0], q[1], X);
+		vert->addPoint(CCVector3(PointCoordinateType(X[0]), PointCoordinateType(X[1]), PointCoordinateType(X[2])));
+	}
+	vert->copyGlobalShiftAndScale(*m_cloud);
+	vert->setEnabled(false);
+	auto* pl = new ccPolyline(vert);
+	if (!pl->reserve(unsigned(poly.size())))
+	{
+		delete pl;
+		delete vert;
+		return nullptr;
+	}
+	pl->addPointIndex(0, unsigned(poly.size()));
+	pl->setClosed(true);
+	pl->addChild(vert);
+	pl->copyGlobalShiftAndScale(*m_cloud);
+	pl->setColor(ccColor::Rgba(255, 0, 255, 255));
+	pl->showColors(true);
+	pl->setWidth(3);
+	pl->setName(QString("Zrkadlo %1 (%2 bodov)").arg(id).arg(fmtCount(count)));
+	pl->setMetaData("ghost_id", id);
+	pl->setMetaData("ghost_points", qulonglong(count));
+	pl->setMetaData("ghost_side", region.side);
+	pl->setMetaData("ghost_buffer_m", fp.buffer);
+	pl->setMetaData("ghost_eps_m", fp.eps);
+	pl->setMetaData("ghost_grow_m", fp.growRadius);
+	pl->setMetaData("ghost_cloud", m_cloud->getName());
+	pl->setMetaData("ghost_cloud_id", m_cloud->getUniqueID());
+	const CCVector3d O = m_cloud->toGlobal3d(CCVector3d(plane.o[0], plane.o[1], plane.o[2]));
+	pl->setMetaData("ghost_plane", QString("o %1 %2 %3 n %4 %5 %6")
+	                                   .arg(O.x, 0, 'f', 4)
+	                                   .arg(O.y, 0, 'f', 4)
+	                                   .arg(O.z, 0, 'f', 4)
+	                                   .arg(plane.n[0], 0, 'f', 8)
+	                                   .arg(plane.n[1], 0, 'f', 8)
+	                                   .arg(plane.n[2], 0, 'f', 8));
+	return pl;
+}
+
+void GhostTool::applyGhosts(const ghost::Plane& plane, const std::vector<ghost::Region>& regions, const ghost::FilterParams& fp,
                             const ghost::FilterResult& res)
 {
 	if (res.ghosts.empty())
 	{
-		QMessageBox::information(m_app->getMainWindow(), "Ghosty", "Obrysom neprešiel žiadny lúč k bodu za rovinou – nič sa nezmenilo.");
+		QMessageBox::information(m_app->getMainWindow(), "Ghosty", "Obrysmi neprešiel žiadny lúč k bodu za rovinou – nič sa nezmenilo.");
 		return;
 	}
 	const size_t n = m_cloud->size();
@@ -523,88 +951,75 @@ void GhostTool::applyGhosts(const ghost::Plane& plane, const ghost::Polygon& pol
 		QMessageBox::warning(m_app->getMainWindow(), "Ghosty", "Nedostatok pamäte na pole Ghost.");
 		return;
 	}
-	const int id = nextMirrorId();
-	size_t changed = 0;
-	for (uint32_t i : res.ghosts)
+	CCCoreLib::ScalarField* cls = nullptr;
+	if (m_classify->isChecked())
 	{
+		int ci = m_cloud->getScalarFieldIndexByName(kClassField);
+		if (ci < 0)
+		{
+			ci = cccompat::addScalarFieldFn(m_cloud, kClassField, n, [](size_t) { return 1.0; });
+			if (ci >= 0)
+				m_app->dispToConsole(tag() + "Pole Classification vytvorené (ostatné body: 1 = unclassified)");
+		}
+		cls = ci >= 0 ? cccompat::rawPtr(m_cloud->getScalarField(ci)) : nullptr;
+	}
+	const double classValue = m_class->value();
+
+	// one mirror per region (ids in order)
+	const int firstId = nextMirrorId();
+	std::vector<Mirror> created(regions.size());
+	for (size_t r = 0; r < regions.size(); ++r)
+		created[r].id = firstId + int(r);
+	for (size_t k = 0; k < res.ghosts.size(); ++k)
+	{
+		const uint32_t i = res.ghosts[k];
+		Mirror& m = created[res.region[k]];
 		const double old = sf->getValue(i);
 		if (std::isfinite(old) && std::lround(old) != 0)
 			continue; // already a ghost of another mirror: keep its id
-		sf->setValue(i, double(id));
-		++changed;
+		sf->setValue(i, double(m.id));
+		++m.count;
+		if (cls)
+		{
+			m.oldClass.emplace_back(i, float(cls->getValue(i)));
+			cls->setValue(i, classValue);
+		}
 	}
 	sf->computeMinAndMax();
+	if (cls)
+		cls->computeMinAndMax();
 	m_cloud->setCurrentDisplayedScalarField(idx);
 	m_cloud->showSF(true);
 	m_cloud->prepareDisplayForRefresh();
 
-	// the outline as a closed polyline (local frame of the cloud)
-	auto* vert = new ccPointCloud("vertices");
-	ccPolyline* pl = nullptr;
-	if (vert->reserve(unsigned(poly.size())))
+	ccHObject* group = resultGroup();
+	size_t total = 0;
+	for (size_t r = 0; r < regions.size(); ++r)
 	{
-		for (const auto& q : poly)
+		Mirror& m = created[r];
+		if (m.count == 0)
+			continue;
+		if (ccPolyline* pl = makeOutline(plane, regions[r], fp, m.id, m.count))
 		{
-			double X[3];
-			plane.fromUV(q[0], q[1], X);
-			vert->addPoint(CCVector3(PointCoordinateType(X[0]), PointCoordinateType(X[1]), PointCoordinateType(X[2])));
+			group->addChild(pl);
+			m_app->addToDB(pl, false, true, false, false);
+			m.polylineID = pl->getUniqueID();
 		}
-		vert->copyGlobalShiftAndScale(*m_cloud);
-		vert->setEnabled(false);
-		pl = new ccPolyline(vert);
-		if (pl->reserve(unsigned(poly.size())))
-		{
-			pl->addPointIndex(0, unsigned(poly.size()));
-			pl->setClosed(true);
-			pl->addChild(vert);
-			pl->copyGlobalShiftAndScale(*m_cloud);
-			pl->setColor(ccColor::Rgba(255, 0, 255, 255));
-			pl->showColors(true);
-			pl->setWidth(3);
-			pl->setName(QString("Zrkadlo %1 (%2 bodov)").arg(id).arg(fmtCount(changed)));
-			pl->setMetaData("ghost_id", id);
-			pl->setMetaData("ghost_points", qulonglong(changed));
-			pl->setMetaData("ghost_side", fp.side);
-			pl->setMetaData("ghost_buffer_m", fp.buffer);
-			pl->setMetaData("ghost_eps_m", fp.eps);
-			const CCVector3d O = m_cloud->toGlobal3d(CCVector3d(plane.o[0], plane.o[1], plane.o[2]));
-			pl->setMetaData("ghost_plane", QString("o %1 %2 %3 n %4 %5 %6")
-			                                   .arg(O.x, 0, 'f', 4)
-			                                   .arg(O.y, 0, 'f', 4)
-			                                   .arg(O.z, 0, 'f', 4)
-			                                   .arg(plane.n[0], 0, 'f', 6)
-			                                   .arg(plane.n[1], 0, 'f', 6)
-			                                   .arg(plane.n[2], 0, 'f', 6));
-		}
-		else
-		{
-			delete pl;
-			pl = nullptr;
-		}
+		total += m.count;
+		m_app->dispToConsole(tag() + QString("Zrkadlo %1: %2 ghost bodov (dočistených %3)")
+		                                 .arg(m.id)
+		                                 .arg(fmtCount(m.count))
+		                                 .arg(fmtCount(r < res.grownPerRegion.size() ? res.grownPerRegion[r] : 0)));
+		m_mirrors.push_back(std::move(m));
 	}
-	else
-		delete vert;
-
-	Mirror m;
-	m.id = id;
-	m.count = changed;
-	if (pl)
-	{
-		ccHObject* group = resultGroup();
-		group->addChild(pl);
-		m_app->addToDB(pl, false, true, false, false);
-		m.polylineID = pl->getUniqueID();
-	}
-	m_mirrors.push_back(m);
-
-	const QString msg = QString("Zrkadlo %1: %2 ghost bodov (%3 % mračna), hĺbka za rovinou medián %4 m, max %5 m; bodov bez polohy skenera %6")
-	                        .arg(id)
-	                        .arg(fmtCount(changed))
-	                        .arg(100.0 * double(changed) / double(std::max<size_t>(1, n)), 0, 'f', 2)
-	                        .arg(res.depthMedian, 0, 'f', 2)
-	                        .arg(res.depthMax, 0, 'f', 2)
-	                        .arg(fmtCount(res.noPose));
-	m_app->dispToConsole(tag() + msg);
+	m_app->dispToConsole(tag() + QString("Spolu %1 ghost bodov (%2 % mračna), hĺbka za rovinou medián %3 m, max %4 m; bodov bez polohy skenera %5%6")
+	                                 .arg(fmtCount(total))
+	                                 .arg(100.0 * double(total) / double(std::max<size_t>(1, n)), 0, 'f', 2)
+	                                 .arg(res.depthMedian, 0, 'f', 2)
+	                                 .arg(res.depthMax, 0, 'f', 2)
+	                                 .arg(fmtCount(res.noPose))
+	                                 .arg(cls ? QString(", trieda %1").arg(int(classValue)) : QString()));
+	updateVisibility();
 	updateInfo();
 	m_app->updateUI();
 	m_app->redrawAll();
@@ -612,7 +1027,7 @@ void GhostTool::applyGhosts(const ghost::Plane& plane, const ghost::Polygon& pol
 
 void GhostTool::undoLast()
 {
-	if (m_mirrors.empty() || !m_cloud)
+	if (m_mirrors.empty() || !m_cloud || m_mapOpen)
 		return;
 	const Mirror m = m_mirrors.back();
 	m_mirrors.pop_back();
@@ -622,19 +1037,58 @@ void GhostTool::undoLast()
 			if (std::lround(sf->getValue(i)) == m.id)
 				sf->setValue(i, 0.0);
 		sf->computeMinAndMax();
-		m_cloud->prepareDisplayForRefresh();
 	}
+	if (!m.oldClass.empty())
+		if (CCCoreLib::ScalarField* cls = cccompat::sfByName(m_cloud, kClassField))
+		{
+			for (const auto& oc : m.oldClass)
+				if (oc.first < cls->size())
+					cls->setValue(oc.first, double(oc.second));
+			cls->computeMinAndMax();
+		}
+	m_cloud->prepareDisplayForRefresh();
 	ccHObject* root = m_app->dbRootObject();
 	if (ccHObject* o = (root && m.polylineID) ? root->find(m.polylineID) : nullptr)
 		m_app->removeFromDB(o, true);
 	m_app->dispToConsole(tag() + QString("Zrkadlo %1 zrušené").arg(m.id));
+	updateVisibility();
 	updateInfo();
 	m_app->redrawAll();
 }
 
-void GhostTool::splitClouds()
+void GhostTool::updateVisibility()
 {
 	if (!m_cloud)
+		return;
+	CCCoreLib::ScalarField* sf = cccompat::sfByName(m_cloud, kGhostField);
+	if (m_hide->isChecked() && sf)
+	{
+		if (!m_cloud->isVisibilityTableInstantiated() && !m_cloud->resetVisibilityArray())
+		{
+			m_app->dispToConsole(tag() + "Nedostatok pamäte na skrytie ghostov", ccMainAppInterface::WRN_CONSOLE_MESSAGE);
+			return;
+		}
+		auto& vis = m_cloud->getTheVisibilityArray();
+		const size_t n = std::min<size_t>(vis.size(), sf->size());
+		for (size_t i = 0; i < n; ++i)
+		{
+			const double v = sf->getValue(i);
+			vis[i] = (std::isfinite(v) && std::lround(v) != 0) ? CCCoreLib::POINT_HIDDEN : CCCoreLib::POINT_VISIBLE;
+		}
+	}
+	else if (m_cloud->isVisibilityTableInstantiated())
+	{
+		m_cloud->unallocateVisibilityArray();
+	}
+	m_cloud->prepareDisplayForRefresh();
+	if (m_associatedWin)
+		m_associatedWin->redraw(false, false);
+	m_app->refreshAll();
+}
+
+void GhostTool::splitClouds()
+{
+	if (!m_cloud || m_mapOpen)
 		return;
 	CCCoreLib::ScalarField* sf = cccompat::sfByName(m_cloud, kGhostField);
 	if (!sf)
@@ -664,6 +1118,8 @@ void GhostTool::splitClouds()
 		QMessageBox::warning(m_app->getMainWindow(), "Ghosty", "Nedostatok pamäte na rozdelenie.");
 		return;
 	}
+	a->unallocateVisibilityArray();
+	b->unallocateVisibilityArray();
 	a->setName(m_cloud->getName() + " – čisté");
 	b->setName(m_cloud->getName() + " – ghosty");
 	ccHObject* parent = m_cloud->getParent();
@@ -682,13 +1138,147 @@ void GhostTool::splitClouds()
 }
 
 // =====================================================================================
+// saved outlines -> this cloud
+
+void GhostTool::applySavedOutlines()
+{
+	if (!m_cloud || m_mapOpen)
+		return;
+	// outlines: the selected ones (or inside selected groups), otherwise all outlines of other clouds
+	auto isOutline = [](ccHObject* o) { return o && o->isA(CC_TYPES::POLY_LINE) && o->hasMetaData("ghost_plane"); };
+	std::vector<ccPolyline*> outlines;
+	auto collect = [&](ccHObject* from) {
+		ccHObject::Container polys;
+		if (isOutline(from))
+			polys.push_back(from);
+		from->filterChildren(polys, true, CC_TYPES::POLY_LINE, true);
+		for (ccHObject* o : polys)
+			if (isOutline(o) && std::find(outlines.begin(), outlines.end(), static_cast<ccPolyline*>(o)) == outlines.end())
+				outlines.push_back(static_cast<ccPolyline*>(o));
+	};
+	for (ccHObject* e : m_app->getSelectedEntities())
+		if (e)
+			collect(e);
+	const bool fromSelection = !outlines.empty();
+	if (!fromSelection)
+	{
+		if (ccHObject* root = m_app->dbRootObject())
+			collect(root);
+		std::vector<ccPolyline*> others;
+		for (ccPolyline* p : outlines)
+			if (p->getMetaData("ghost_cloud_id").toUInt() != m_cloud->getUniqueID())
+				others.push_back(p);
+		outlines.swap(others);
+	}
+	if (outlines.empty())
+	{
+		QMessageBox::information(m_app->getMainWindow(), "Ghosty",
+		                         "Nenašli sa žiadne obrysy zrkadiel iného mračna.\nVyber v strome skupinu „Ghosty – …“ alebo jednotlivé obrysy.");
+		return;
+	}
+	QStringList sources;
+	for (ccPolyline* p : outlines)
+	{
+		const QString s = p->getMetaData("ghost_cloud").toString();
+		if (!sources.contains(s))
+			sources << s;
+	}
+	if (QMessageBox::question(m_app->getMainWindow(), "Ghosty",
+	                          QString("Použiť %1 obrysov zrkadiel (%2) na mračno '%3'?\nParametre (rezerva, odstup, strana, dočistenie) sa prevezmú z obrysov.")
+	                              .arg(outlines.size())
+	                              .arg(fromSelection ? QString("vybrané") : QString("z: ") + sources.join(", "))
+	                              .arg(m_cloud->getName())) != QMessageBox::Yes)
+		return;
+
+	QString error;
+	ghost::Input in;
+	if (!makeInput(in, error))
+	{
+		QMessageBox::warning(m_app->getMainWindow(), "Ghosty", error);
+		return;
+	}
+	// group outlines with the same plane and parameters: one pass over the cloud per group
+	QMap<QString, std::vector<ccPolyline*>> groups;
+	for (ccPolyline* p : outlines)
+	{
+		const QString key = p->getMetaData("ghost_plane").toString() + QString("|%1|%2|%3")
+		                                                                    .arg(p->getMetaData("ghost_buffer_m").toDouble())
+		                                                                    .arg(p->getMetaData("ghost_eps_m").toDouble())
+		                                                                    .arg(p->getMetaData("ghost_grow_m").toDouble());
+		groups[key].push_back(p);
+	}
+	int applied = 0, skipped = 0;
+	for (auto it = groups.begin(); it != groups.end(); ++it)
+	{
+		const std::vector<ccPolyline*>& ps = it.value();
+		const QStringList tok = ps.front()->getMetaData("ghost_plane").toString().split(' ', Qt::SkipEmptyParts);
+		if (tok.size() != 8)
+		{
+			skipped += int(ps.size());
+			continue;
+		}
+		const CCVector3d O = m_cloud->toLocal3d(CCVector3d(tok[1].toDouble(), tok[2].toDouble(), tok[3].toDouble()));
+		const double o[3] = {O.x, O.y, O.z}, nrm[3] = {tok[5].toDouble(), tok[6].toDouble(), tok[7].toDouble()};
+		ghost::Plane plane;
+		if (!ghost::Plane::fromPointNormal(o, nrm, plane))
+		{
+			skipped += int(ps.size());
+			continue;
+		}
+		ghost::FilterParams fp;
+		fp.buffer = ps.front()->getMetaData("ghost_buffer_m").toDouble();
+		fp.eps = ps.front()->getMetaData("ghost_eps_m").toDouble();
+		fp.growRadius = ps.front()->getMetaData("ghost_grow_m").toDouble();
+		if (!(fp.eps > 0))
+			fp.eps = 0.03;
+		std::vector<ghost::Region> regions;
+		for (ccPolyline* p : ps)
+		{
+			ghost::Region r;
+			r.side = p->hasMetaData("ghost_side") ? p->getMetaData("ghost_side").toInt() : -1;
+			for (unsigned k = 0; k < p->size(); ++k)
+			{
+				const CCVector3d L = m_cloud->toLocal3d(p->toGlobal3d(*p->getPoint(k)));
+				const double X[3] = {L.x, L.y, L.z};
+				double u, v;
+				plane.toUV(X, u, v);
+				r.poly.push_back({u, v});
+			}
+			if (r.poly.size() >= 3)
+				regions.push_back(r);
+			else
+				++skipped;
+		}
+		if (regions.empty())
+			continue;
+		ghost::FilterResult res;
+		bool ok = false;
+		if (!ghostui::runWithProgress(m_app->getMainWindow(), "Obrysy na mračno",
+		                              [&](const ghost::Progress& pr) { ok = ghost::filterRegions(in, plane, regions, fp, res, pr); }, error) ||
+		    !ok)
+		{
+			m_app->dispToConsole(tag() + "Prerušené " + error, ccMainAppInterface::WRN_CONSOLE_MESSAGE);
+			break;
+		}
+		applyGhosts(plane, regions, fp, res);
+		applied += int(regions.size());
+	}
+	m_app->dispToConsole(tag() + QString("Použité obrysy: %1%2").arg(applied).arg(skipped ? QString(", preskočené %1").arg(skipped) : QString()));
+}
+
+// =====================================================================================
 
 void GhostTool::loadSettings()
 {
 	QSettings s;
 	s.beginGroup("qGhostFilter");
-	m_planeType->setCurrentIndex(std::max(0, std::min(2, s.value("planeType", 0).toInt())));
-	m_window->setValue(s.value("window", 4.0).toDouble());
+	m_planeType->setCurrentIndex(std::max(0, std::min(3, s.value("sectionType", 0).toInt())));
+	m_window->setValue(s.value("mapMargin", 1.0).toDouble());
+	m_snap->setChecked(s.value("snap", true).toBool());
+	m_hide->setChecked(s.value("hide", false).toBool());
+	m_classify->setChecked(s.value("classify", false).toBool());
+	m_class->setValue(s.value("classValue", 7).toInt());
+	m_class->setEnabled(m_classify->isChecked());
 	s.endGroup();
 }
 
@@ -696,7 +1286,11 @@ void GhostTool::saveSettings() const
 {
 	QSettings s;
 	s.beginGroup("qGhostFilter");
-	s.setValue("planeType", m_planeType->currentIndex());
-	s.setValue("window", m_window->value());
+	s.setValue("sectionType", m_planeType->currentIndex());
+	s.setValue("mapMargin", m_window->value());
+	s.setValue("snap", m_snap->isChecked());
+	s.setValue("hide", m_hide->isChecked());
+	s.setValue("classify", m_classify->isChecked());
+	s.setValue("classValue", m_class->value());
 	s.endGroup();
 }

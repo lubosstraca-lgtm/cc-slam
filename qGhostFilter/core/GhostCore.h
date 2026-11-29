@@ -44,6 +44,8 @@ struct Plane
 	static Plane horizontal(const double a[3]);
 	//! plane through three points, origin at their centroid, u along a->b
 	static bool fromThree(const double a[3], const double b[3], const double c[3], Plane& out);
+	//! plane through o with normal n; u horizontal when possible (for a vertical plane: v = +Z)
+	static bool fromPointNormal(const double o[3], const double n[3], Plane& out);
 
 	//! moves the plane along its normal
 	void shift(double d);
@@ -108,21 +110,95 @@ Polygon autoRegion(const CrossMap& map, int side, double u, double v, double rel
 //! side with more crossings inside the polygon (0 or 1), -1 if none
 int dominantSide(const CrossMap& map, const Polygon& poly);
 
+//! one mirror outline in the plane
+struct Region
+{
+	Polygon poly;
+	int side = -1; //!< 0 / 1 = only rays from that side (see CrossMap::side), -1 = both
+};
+
 struct FilterParams
 {
 	double eps = 0.03;    //!< scanner and point must be farther than this from the plane
 	double buffer = 0.05; //!< polygon grown by this (lever arm, pose noise)
-	int side = -1;        //!< 0 / 1 = only rays from that side (see CrossMap::side), -1 = both
+	int side = -1;        //!< single-polygon filterGhosts only: see Region::side
+	//! clean-up of leftovers at the outline edges: a point whose ray crossed the plane from the
+	//! region's side within `growMargin` outside the outline (+ buffer) and that lies within
+	//! `growRadius` of a ghost of that region becomes a ghost too (repeated a few times). 0 = off
+	double growRadius = 0.0;
+	double growMargin = 0.10;
 };
 
 struct FilterResult
 {
 	std::vector<uint32_t> ghosts; //!< sorted point indices
+	std::vector<uint16_t> region; //!< region index of each ghost (same order as ghosts)
+	std::vector<uint64_t> perRegion; //!< ghosts per region (clean-up included)
+	std::vector<uint64_t> grownPerRegion; //!< of which added by the clean-up
 	uint64_t posed = 0, noPose = 0;
 	double depthMedian = 0, depthMax = 0; //!< distance of the ghosts behind the plane
 };
 
+//! all regions in one pass over the cloud; a point crossing several outlines goes to the first one
+bool filterRegions(const Input& in, const Plane& plane, const std::vector<Region>& regions, const FilterParams& p, FilterResult& out,
+                   const Progress& progress = nullptr);
+//! single polygon (side from p.side)
 bool filterGhosts(const Input& in, const Plane& plane, const Polygon& poly, const FilterParams& p, FilterResult& out,
                   const Progress& progress = nullptr);
+
+//! lit areas of the map: connected cells crossed by rays from one side (candidate outlines)
+struct Suggestion
+{
+	Region region;
+	uint64_t crossings = 0; //!< from the region's side
+	double oneSided = 0;    //!< crossings of the region's side / all crossings inside
+	double support = -1;    //!< see scoreRegions (-1 = not scored)
+	uint64_t samples = 0, informative = 0;
+};
+struct SuggestParams
+{
+	double relThreshold = 0.2; //!< cell density relative to the 99th percentile of lit cells
+	double minArea = 0.04;     //!< m2
+	double minOneSided = 0.5;
+	bool rectangle = true;     //!< rectangles (else convex hulls)
+	double maxSupport = 0.5;   //!< suggestMirrors: keep regions whose points behind are mostly unsupported
+	double voxel = 0.05;       //!< support neighbourhood
+};
+std::vector<Suggestion> suggestRegions(const CrossMap& map, const SuggestParams& p = SuggestParams());
+
+//! Is a region a mirror or an opening? A point seen through an opening (door, window) is real:
+//! other measurements confirm it where it is. A point "seen" through a mirror is the virtual image
+//! of real geometry on the scanner's side: it is confirmed only after reflecting it back across
+//! the plane. For sampled points behind the region both hypotheses are tested against the points
+//! whose rays did not pass through any region (within about one voxel); points confirmed both ways
+//! or neither (e.g. floors symmetric to the plane) say nothing.
+//! support = confirmed-in-place / (confirmed-in-place + confirmed-reflected): ~1 opening, ~0 mirror
+struct RegionScore
+{
+	uint64_t samples = 0;
+	uint64_t informative = 0;
+	double support = 0;
+};
+bool scoreRegions(const Input& in, const Plane& plane, const std::vector<Region>& regions, double eps, double voxel,
+                  std::vector<RegionScore>& out, const Progress& progress = nullptr);
+
+//! suggestRegions + scoreRegions: only the mirror-like regions (support <= maxSupport, at least 20
+//! informative samples)
+bool suggestMirrors(const Input& in, const Plane& plane, const CrossMap& map, const SuggestParams& p, std::vector<Suggestion>& out,
+                    std::vector<Suggestion>* rejected = nullptr, const Progress& progress = nullptr);
+
+//! refines a vertical plane drawn roughly along a wall (two points of a line in plan view):
+//! rotation (+-maxAngleDeg) and offset (+-band) so that the plane lies on the wall face nearest
+//! to the drawn line. Only the coordinates are used (no trajectory).
+struct SnapInfo
+{
+	bool snapped = false;
+	double offset = 0;      //!< m, along the normal of the drawn plane
+	double angleDeg = 0;
+	uint64_t bandPoints = 0;
+	uint64_t facePoints = 0;
+};
+bool snapVerticalPlane(const float* xyz, size_t n, const double a[3], const double b[3], double band, double maxAngleDeg, Plane& out,
+                       SnapInfo& info, unsigned threads = 0, const Progress& progress = nullptr);
 
 } // namespace ghost
