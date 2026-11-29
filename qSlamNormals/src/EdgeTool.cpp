@@ -3,6 +3,7 @@
 #include "CCCompat.h"
 #include "ProfileView.h"
 #include "SlamClip.h"
+#include "ArcMeta.h"
 
 // CloudCompare
 #include <ccGLWindowInterface.h>
@@ -303,6 +304,18 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	m_trDir->addItem("oboma smermi");
 	m_trDir->setToolTip("Jedným smerom: línia sa sleduje od 1. kliku cez 2. klik ďalej, za 1. klik nie.\n"
 	                    "Za 1. klik sa dá pokračovať aj neskôr – klikom za ten koniec.");
+	m_trShape = new QComboBox;
+	m_trShape->addItem("lomená čiara");
+	m_trShape->addItem("priamky a oblúky");
+	m_trShape->setToolTip("Priamky a oblúky: línia sa nahradí rovnými úsekmi a kruhovými oblúkmi v rámci tolerancie zjednodušenia\n"
+	                      "(obrubníky v zákrutách, okraje chodníkov). V DXF 2D pôdoryse sú to skutočné oblúky,\n"
+	                      "v 3D DXF zahustená lomená čiara (3D polylínia oblúky nepozná).");
+	m_trJoinOn = new QCheckBox("Napájať na existujúce línie do");
+	m_trJoinOn->setToolTip("Koniec novej línie blízko konca existujúcej línie (vrstva LINIE) sa s ňou spojí do jednej polylínie;\n"
+	                       "koniec blízko inej časti línie sa na ňu prichytí (T-spoj). Pôvodné línie sa skryjú, odstránenie\n"
+	                       "výsledku ich vráti.");
+	m_trJoinOn->setChecked(true);
+	m_trJoinTol = spin(0.01, 2, 0.15, 2, 0.05, " m", "Najväčšia vzdialenosť konca od existujúcej línie pri napájaní");
 	m_trIntField = new QComboBox;
 	m_trIntField->setToolTip("Skalárne pole s intenzitou");
 	m_trForce = new QPushButton("Pokračovať napriek tomu");
@@ -335,6 +348,16 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		fr->addStretch();
 		af->addRow(fr);
 		tv->addWidget(m_trAutoBox);
+		auto* outForm = new QFormLayout;
+		outForm->setContentsMargins(0, 0, 0, 0);
+		outForm->addRow("Výstup:", m_trShape);
+		auto* jr = new QHBoxLayout;
+		jr->addWidget(m_trJoinOn);
+		jr->addWidget(m_trJoinTol);
+		jr->addStretch();
+		outForm->addRow(jr);
+		tv->addLayout(outForm);
+		connect(m_trJoinOn, &QCheckBox::toggled, m_trJoinTol, &QWidget::setEnabled);
 		tv->addWidget(hint("Klik za koniec = pokračovať tým smerom, klik na čiaru = odtiaľto znova (zvyšok sa oreže), "
 		                   "Enter = hotovo, Backspace = späť, Esc = zahodiť. Zelené body = istá zhoda, žlté = slabšia, červené = premostené."));
 	}
@@ -3042,6 +3065,10 @@ void EdgeTool::loadSettings()
 	(st.value("trSection", false).toBool() ? m_trPickSection : m_trPickCloud)->setChecked(true);
 	m_trChannels->setCurrentIndex(std::max(0, m_trChannels->findData(st.value("trChannelsAuto", 0).toInt())));
 	m_trDir->setCurrentIndex(st.value("trBoth", false).toBool() ? 1 : 0);
+	m_trShape->setCurrentIndex(st.value("trArcs", false).toBool() ? 1 : 0);
+	m_trJoinOn->setChecked(st.value("trJoin", true).toBool());
+	m_trJoinTol->setValue(st.value("trJoinTol", m_trJoinTol->value()).toDouble());
+	m_trJoinTol->setEnabled(m_trJoinOn->isChecked());
 	m_mergeAuto->setChecked(st.value("mergeAuto", false).toBool());
 	m_planCut->setValue(st.value("planCut", m_planCut->value()).toDouble());
 	m_planGap->setValue(st.value("planGap", m_planGap->value()).toDouble());
@@ -3094,6 +3121,9 @@ void EdgeTool::saveSettings() const
 	st.setValue("trSection", m_trPickSection->isChecked());
 	st.setValue("trChannelsAuto", m_trChannels->currentData().toInt());
 	st.setValue("trBoth", m_trDir->currentIndex() == 1);
+	st.setValue("trArcs", m_trShape->currentIndex() == 1);
+	st.setValue("trJoin", m_trJoinOn->isChecked());
+	st.setValue("trJoinTol", m_trJoinTol->value());
 	st.setValue("mergeAuto", m_mergeAuto->isChecked());
 	st.setValue("planCut", m_planCut->value());
 	st.setValue("planGap", m_planGap->value());
@@ -3841,6 +3871,114 @@ void EdgeTool::traceForce()
 	traceInfo(QString("Potlačené o %1 m (%2 m pridaných).").arg(m_trForceLen->value(), 0, 'f', 1).arg(R.length, 0, 'f', 2));
 }
 
+void EdgeTool::joinToExisting(std::vector<edgecore::ArcVertex>& A, bool& closed, double tol, std::vector<unsigned>& hidden, QStringList& joined)
+{
+	ccHObject* root = m_app->dbRootObject();
+	if (!root || A.size() < 2 || closed)
+		return;
+	// the lines of this tool in the DB, in the local coordinates of the working cloud
+	struct Cand
+	{
+		ccPolyline* pl;
+		std::vector<edgecore::ArcVertex> v;
+		bool closed;
+	};
+	std::vector<Cand> cands;
+	ccHObject::Container all;
+	root->filterChildren(all, true, CC_TYPES::POLY_LINE, true);
+	for (ccHObject* o : all)
+	{
+		if (!o->isEnabled() || o->getMetaData("SN_layer").toString() != "LINIE")
+			continue;
+		auto* pl = static_cast<ccPolyline*>(o);
+		if (pl->is2DMode() || pl->size() < 2)
+			continue;
+		Cand C{pl, arcmeta::read(pl), pl->isClosed()};
+		for (auto& a : C.v)
+		{
+			const CCVector3d L = m_cloud->toLocal3d(pl->toGlobal3d(CCVector3d(a.p[0], a.p[1], a.p[2])));
+			a.p = {L.x, L.y, L.z};
+		}
+		cands.push_back(std::move(C));
+	}
+	auto used = [&](const Cand& C) { return std::find(hidden.begin(), hidden.end(), C.pl->getUniqueID()) != hidden.end(); };
+	for (int end = 0; end < 2; ++end)
+	{
+		const edgecore::Vertex E = end ? A.back().p : A.front().p;
+		// 1. an end of an existing line: one polyline
+		int bi = -1;
+		bool bFirst = false;
+		double bd = tol;
+		for (size_t i = 0; i < cands.size(); ++i)
+		{
+			const Cand& C = cands[i];
+			if (C.closed || used(C))
+				continue;
+			const double d0 = dist3(E, C.v.front().p), d1 = dist3(E, C.v.back().p);
+			if (d0 <= bd)
+				bd = d0, bi = int(i), bFirst = true;
+			if (d1 <= bd)
+				bd = d1, bi = int(i), bFirst = false;
+		}
+		if (bi >= 0)
+		{
+			std::vector<edgecore::ArcVertex> B = cands[size_t(bi)].v;
+			if (end == 0)
+			{
+				// B must end where A starts
+				if (bFirst)
+					B = edgecore::reversedArcs(B);
+				B.pop_back();
+				A.insert(A.begin(), B.begin(), B.end());
+			}
+			else
+			{
+				// B must start where A ends
+				if (!bFirst)
+					B = edgecore::reversedArcs(B);
+				A.back().p = B.front().p;
+				A.back().bulge = B.front().bulge;
+				A.insert(A.end(), B.begin() + 1, B.end());
+			}
+			hidden.push_back(cands[size_t(bi)].pl->getUniqueID());
+			joined << cands[size_t(bi)].pl->getName();
+			continue;
+		}
+		// 2. near another part of a line: the end is moved onto it (T-junction)
+		double best = tol;
+		edgecore::Vertex snap = E;
+		for (const Cand& C : cands)
+		{
+			if (used(C))
+				continue;
+			const std::vector<edgecore::Vertex> D = edgecore::densifyArcs(C.v, C.closed, 0.002);
+			for (size_t k = 0; k + 1 < D.size() + (C.closed ? 1 : 0); ++k)
+			{
+				const auto& a = D[k];
+				const auto& b = D[(k + 1) % D.size()];
+				const edgecore::Vertex ab = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+				const double l2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+				const double t = l2 > 0 ? std::max(0.0, std::min(1.0, ((E[0] - a[0]) * ab[0] + (E[1] - a[1]) * ab[1] + (E[2] - a[2]) * ab[2]) / l2)) : 0;
+				const edgecore::Vertex X = lerp3(a, b, t);
+				const double d = dist3(X, E);
+				if (d < best)
+					best = d, snap = X;
+			}
+		}
+		if (best < tol)
+		{
+			(end ? A.back().p : A.front().p) = snap;
+			joined << QString::fromUtf8("T-spoj");
+		}
+	}
+	// both ends on the same place: a closed line
+	if (A.size() > 3 && dist3(A.front().p, A.back().p) <= tol)
+	{
+		A.pop_back();
+		closed = true;
+	}
+}
+
 void EdgeTool::traceFinish()
 {
 	if (m_tr.stage < 2 || m_tr.pts.size() < 2)
@@ -3857,24 +3995,60 @@ void EdgeTool::traceFinish()
 	ccHObject* parent = holder ? holder : group;
 	ccPolyline* single = nullptr;
 	QStringList msg;
+	std::vector<unsigned> hidden;
+	const bool arcs = m_trShape->currentIndex() == 1 && !m_tr.manual;
+	const double tol = std::max(0.005, m_trTol->value() / 100.0);
 	for (size_t an = 0; an < nl; ++an)
 	{
 		const auto& src = m_tr.lines[an];
 		if (src.size() < 2)
 			continue;
-		std::vector<edgecore::Vertex> L = (m_trTol->value() > 0 && !m_tr.manual) ? edgecore::simplifyPolyline(src, m_trTol->value() / 100.0) : src;
 		const double len = polyLength(src);
-		const bool closed = !m_tr.manual && L.size() > 3 && len > 2.0 && dist3(L.front(), L.back()) < 1.5 * double(p.step);
+		bool closed = !m_tr.manual && src.size() > 3 && len > 2.0 && dist3(src.front(), src.back()) < 1.5 * double(p.step);
+		std::vector<edgecore::Vertex> base = src;
 		if (closed)
-			L.pop_back();
-		const QString name = nl > 1 ? QString("Línia %1.%2 (%3 m)").arg(m_lineCounter).arg(an + 1).arg(len, 0, 'f', 2) : QString("Línia %1 (%2 m)").arg(m_lineCounter).arg(len, 0, 'f', 2);
-		ccPolyline* pl = makePolyline(L, closed, name, ccColor::Rgba(255, 140, 0, 255), "LINIE", *m_cloud);
+			base.push_back(base.front()); // the fit closes exactly
+		std::vector<edgecore::ArcVertex> A;
+		if (arcs)
+			A = edgecore::fitLinesArcs(base, tol);
+		else
+		{
+			const std::vector<edgecore::Vertex> L = (m_trTol->value() > 0 && !m_tr.manual) ? edgecore::simplifyPolyline(base, m_trTol->value() / 100.0) : base;
+			for (const auto& v : L)
+				A.push_back({v, 0.0});
+		}
+		if (closed && A.size() > 2)
+			A.pop_back();
+		QStringList joined;
+		if (m_trJoinOn->isChecked())
+			joinToExisting(A, closed, m_trJoinTol->value(), hidden, joined);
+		const std::vector<edgecore::Vertex> shown = arcmeta::hasArcs(A) ? edgecore::densifyArcs(A, closed, 0.003) : [&]() {
+			std::vector<edgecore::Vertex> v;
+			for (const auto& a : A)
+				v.push_back(a.p);
+			return v;
+		}();
+		double total = 0;
+		for (size_t k = 1; k < shown.size(); ++k)
+			total += dist3(shown[k - 1], shown[k]);
+		const QString name = nl > 1 ? QString("Línia %1.%2 (%3 m)").arg(m_lineCounter).arg(an + 1).arg(total, 0, 'f', 2) : QString("Línia %1 (%2 m)").arg(m_lineCounter).arg(total, 0, 'f', 2);
+		ccPolyline* pl = makePolyline(shown, closed, name, ccColor::Rgba(255, 140, 0, 255), "LINIE", *m_cloud);
 		if (!pl)
 			continue;
+		int nArcs = 0;
+		for (const auto& a : A)
+			nArcs += a.bulge != 0.0 ? 1 : 0;
+		if (nArcs)
+			pl->setMetaData("SN_arcs", arcmeta::encode(A));
 		pl->setWidth(2);
 		parent->addChild(pl);
 		single = pl;
-		msg << QString("%1 m, %2 vrcholov%3").arg(len, 0, 'f', 3).arg(L.size()).arg(closed ? ", uzavretá" : "");
+		msg << QString("%1 m, %2 vrcholov%3%4%5")
+		           .arg(total, 0, 'f', 3)
+		           .arg(A.size())
+		           .arg(nArcs ? QString(", %1 oblúkov").arg(nArcs) : QString())
+		           .arg(closed ? ", uzavretá" : "")
+		           .arg(joined.isEmpty() ? QString() : QString(", napojená: %1").arg(joined.join(", ")));
 	}
 	if (msg.isEmpty())
 	{
@@ -3888,11 +4062,16 @@ void EdgeTool::traceFinish()
 		traceDiscard();
 		return;
 	}
+	// joined lines are hidden (removing this result shows them again)
+	ccHObject* root = m_app->dbRootObject();
+	for (unsigned id : hidden)
+		if (ccHObject* o = root ? root->find(id) : nullptr)
+			o->setEnabled(false);
 	ccHObject* result = holder ? static_cast<ccHObject*>(holder) : static_cast<ccHObject*>(single);
 	if (holder)
 		group->addChild(holder);
 	addResult(result, newGroup, group);
-	pushResult({result->getUniqueID()}, 6);
+	pushResult({result->getUniqueID()}, 6, hidden);
 	m_app->dispToConsole(tag() + QString("Línia %1: %2").arg(m_lineCounter).arg(msg.join("; ")));
 	const bool manual = m_tr.manual;
 	traceDiscard();

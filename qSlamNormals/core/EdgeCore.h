@@ -174,6 +174,23 @@ std::vector<int32_t> coplanarRegions(const Index& idx, const Segmentation& seg, 
 //! Douglas-Peucker simplification of an open polyline
 std::vector<Vertex> simplifyPolyline(const std::vector<Vertex>& pts, double tol);
 
+//! a vertex of a polyline with arcs: `bulge` describes the segment from this vertex to the next one
+//! (DXF convention: tan(angle/4), > 0 = counter-clockwise in plan, 0 = straight); heights change
+//! linearly along each segment
+struct ArcVertex
+{
+	Vertex p{{0, 0, 0}};
+	double bulge = 0;
+};
+//! replaces a dense polyline by straight segments and circular arcs (in plan) that stay within `tol`
+//! of every input point; an arc is used only where a straight segment would need more vertices.
+//! Arcs pass exactly through their end vertices (consecutive pieces join without gaps).
+std::vector<ArcVertex> fitLinesArcs(const std::vector<Vertex>& pts, double tol, double minRadius = 0.3);
+//! the polyline with arcs as straight pieces (chord error <= maxChordErr)
+std::vector<Vertex> densifyArcs(const std::vector<ArcVertex>& v, bool closed, double maxChordErr = 0.005);
+
+std::vector<ArcVertex> reversedArcs(const std::vector<ArcVertex>& v);
+
 //! ---------------------------------------------------------------- terrain
 //! The terrain is not a plane: where a wall meets it, the edge follows the terrain along the wall.
 //! At measuring stations along the wall the terrain points in a strip in front of the wall are

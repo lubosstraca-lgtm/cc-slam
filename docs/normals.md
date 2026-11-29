@@ -168,6 +168,17 @@ slabšia, červená = premostená). Červený bod = koniec, kde sa sledovanie za
   (medzi nimi bližší koniec). Ďalší klik na čiaru odsekne aj druhý koniec, klik mimo čiary určí, kam pokračovať.
 - **Enter** uloží (vrstva LINIE), **Backspace** vráti krok, **Esc** zahodí.
 
+**Výstup:** *lomená čiara* (zjednodušená v tolerancii), alebo **priamky a oblúky** – línia sa nahradí rovnými
+úsekmi a kruhovými oblúkmi, ktoré sa od nameraných bodov neodchýlia viac ako o toleranciu zjednodušenia
+(oblúk len tam, kde ušetrí vrcholy; oblúky prechádzajú presne koncovými bodmi, výška sa mení lineárne).
+V CloudCompare sa oblúky kreslia zahustené; v DXF *2D pôdorys* sú to skutočné oblúky (vrcholy s „bulge“),
+v 3D DXF zahustená 3D polylínia (oblúky v nej DXF nepodporuje).
+
+**Napájanie na existujúce línie** (predvolene do 0,15 m): koniec novej línie pri konci existujúcej línie
+(vrstva LINIE) sa s ňou spojí do jednej polylínie (aj s oblúkmi); koniec pri inej časti línie sa na ňu
+prichytí (T-spoj); ak sa oba konce stretnú, línia sa uzavrie. Pôvodné línie sa skryjú – odstránenie výsledku
+ich vráti. Platí pre automatické aj ručné línie.
+
 ### Rez (profil)
 
 2 kliky = os rezu. Otvorí sa okno profilu (body do ±5 cm od roviny rezu, hrúbka sa dá meniť):
@@ -271,7 +282,7 @@ Na výreze presovx_1 (7 × 8 m, 12 M bodov, 17 rovín s referenčnými normálam
 | **tento plugin** | 0,49° | **3,8°** | **2,5° / 10 %** | **0,09 %** |
 
 Testy jadier (čisté C++ bez CloudCompare) sú v `test/` – spúšťajú sa v CI: hrany, útvary (aj L s uskočením,
-pôdorys), miestnosti, otvory, terén s terasami, sledovanie línie (obrubník s nájazdom: päta 3,9 mm, vrch
+pôdorys), miestnosti, otvory, terén s terasami, priamky a oblúky, sledovanie línie (obrubník s nájazdom: päta 3,9 mm, vrch
 5,0 mm; značenie podľa intenzity), potrubia, DXF.
 
 ## Build

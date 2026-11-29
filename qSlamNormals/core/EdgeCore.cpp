@@ -2499,4 +2499,198 @@ std::vector<Vertex> spotGrid(const Index& index, double spacing, double radius, 
 	return out;
 }
 
+// =====================================================================================
+// straight segments and arcs
+
+namespace
+{
+//! circle through a and b (in plan) fitted to the points between them (algebraic least squares on
+//! the one free parameter: the position of the centre on the bisector); returns the max deviation
+//! and the bulge, or a negative deviation when no proper arc fits (> 180 deg, too tight)
+double fitArc(const std::vector<Vertex>& P, size_t i, size_t j, double minRadius, double& bulge)
+{
+	const double ax = P[i][0], ay = P[i][1], bx = P[j][0], by = P[j][1];
+	const double dx = bx - ax, dy = by - ay, L = std::hypot(dx, dy);
+	if (L < 1e-6 || j < i + 2)
+		return -1;
+	const double h = 0.5 * L, mx = 0.5 * (ax + bx), my = 0.5 * (ay + by);
+	const double nx = -dy / L, ny = dx / L; // left normal of a -> b
+	double sde = 0, see = 0, side = 0;
+	for (size_t k = i + 1; k < j; ++k)
+	{
+		const double px = P[k][0] - mx, py = P[k][1] - my;
+		const double d = px * px + py * py - h * h, e = 2 * (nx * px + ny * py);
+		sde += d * e, see += e * e, side += nx * px + ny * py;
+	}
+	if (see < 1e-12)
+		return -1;
+	const double s = sde / see; // centre = m + s n
+	const double R = std::sqrt(h * h + s * s);
+	if (R < minRadius)
+		return -1;
+	const double cx = mx + s * nx, cy = my + s * ny;
+	// the arc lies on the side of the points: its middle at m + sigma n
+	const double sigma = side > 0 ? s + R : s - R;
+	if (std::fabs(sigma) > h * (1 + 1e-9)) // more than a half circle
+		return -1;
+	double worst = 0;
+	// points must lie on the arc between a and b (not on the rest of the circle)
+	const double a0 = std::atan2(ay - cy, ax - cx), a1 = std::atan2(by - cy, bx - cx);
+	const double am = std::atan2(my + sigma * ny - cy, mx + sigma * nx - cx);
+	auto between = [&](double t) {
+		// angle t inside the arc from a0 through am to a1
+		auto norm = [](double x) {
+			while (x < 0)
+				x += 2 * 3.14159265358979;
+			while (x >= 2 * 3.14159265358979)
+				x -= 2 * 3.14159265358979;
+			return x;
+		};
+		const double sm = norm(am - a0), s1 = norm(a1 - a0), st = norm(t - a0);
+		return sm <= s1 ? st <= s1 + 1e-9 : (st >= s1 - 1e-9 || st < 1e-9);
+	};
+	for (size_t k = i + 1; k < j; ++k)
+	{
+		const double r = std::hypot(P[k][0] - cx, P[k][1] - cy);
+		if (!between(std::atan2(P[k][1] - cy, P[k][0] - cx)))
+			return -1;
+		worst = std::max(worst, std::fabs(r - R));
+	}
+	bulge = -sigma / h; // arc bulging to the right of a -> b is counter-clockwise
+	return worst;
+}
+
+//! max deviation of the points between i and j from the straight segment (in plan) and in height
+//! from linear interpolation along it
+double fitLine(const std::vector<Vertex>& P, size_t i, size_t j)
+{
+	const double ax = P[i][0], ay = P[i][1], bx = P[j][0], by = P[j][1];
+	const double dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
+	double worst = 0;
+	for (size_t k = i + 1; k < j; ++k)
+	{
+		const double t = L2 > 0 ? std::max(0.0, std::min(1.0, ((P[k][0] - ax) * dx + (P[k][1] - ay) * dy) / L2)) : 0;
+		worst = std::max(worst, std::hypot(P[k][0] - (ax + t * dx), P[k][1] - (ay + t * dy)));
+	}
+	return worst;
+}
+
+//! height deviation from linear interpolation along the path length
+double heightDev(const std::vector<Vertex>& P, size_t i, size_t j)
+{
+	double total = 0;
+	for (size_t k = i + 1; k <= j; ++k)
+		total += std::hypot(P[k][0] - P[k - 1][0], P[k][1] - P[k - 1][1]);
+	double s = 0, worst = 0;
+	for (size_t k = i + 1; k < j; ++k)
+	{
+		s += std::hypot(P[k][0] - P[k - 1][0], P[k][1] - P[k - 1][1]);
+		const double z = total > 0 ? P[i][2] + (P[j][2] - P[i][2]) * s / total : P[i][2];
+		worst = std::max(worst, std::fabs(P[k][2] - z));
+	}
+	return worst;
+}
+} // namespace
+
+std::vector<ArcVertex> fitLinesArcs(const std::vector<Vertex>& pts, double tol, double minRadius)
+{
+	std::vector<ArcVertex> out;
+	if (pts.size() < 2)
+	{
+		for (const Vertex& p : pts)
+			out.push_back({p, 0});
+		return out;
+	}
+	const size_t n = pts.size();
+	const double ztol = std::max(tol, 0.01);
+	size_t i = 0;
+	while (i + 1 < n)
+	{
+		// the longest straight piece and the longest arc from i
+		size_t jl = i + 1;
+		while (jl + 1 < n && fitLine(pts, i, jl + 1) <= tol && heightDev(pts, i, jl + 1) <= ztol)
+			++jl;
+		size_t ja = 0;
+		double bulgeA = 0;
+		for (size_t j = i + 2; j < n; ++j)
+		{
+			double b = 0;
+			const double d = fitArc(pts, i, j, minRadius, b);
+			if (d < 0 || d > tol || heightDev(pts, i, j) > ztol)
+			{
+				if (j > jl + 3) // a little beyond the last good arc: stop
+					break;
+				continue;
+			}
+			ja = j, bulgeA = b;
+		}
+		// an arc only where it saves vertices (and is not practically straight)
+		if (ja > jl + 2 && std::fabs(bulgeA) > 1e-3)
+		{
+			out.push_back({pts[i], bulgeA});
+			i = ja;
+		}
+		else
+		{
+			out.push_back({pts[i], 0});
+			i = jl;
+		}
+	}
+	out.push_back({pts[n - 1], 0});
+	return out;
+}
+
+std::vector<Vertex> densifyArcs(const std::vector<ArcVertex>& v, bool closed, double maxChordErr)
+{
+	std::vector<Vertex> out;
+	const size_t n = v.size();
+	if (n == 0)
+		return out;
+	const size_t segs = closed ? n : n - 1;
+	for (size_t k = 0; k < segs; ++k)
+	{
+		const Vertex& a = v[k].p;
+		const Vertex& b = v[(k + 1) % n].p;
+		out.push_back(a);
+		const double bu = v[k].bulge;
+		if (std::fabs(bu) < 1e-9)
+			continue;
+		const double dx = b[0] - a[0], dy = b[1] - a[1], L = std::hypot(dx, dy);
+		if (L < 1e-9)
+			continue;
+		const double theta = 4 * std::atan(bu); // signed included angle, > 0 = counter-clockwise
+		const double R = L / (2 * std::sin(std::fabs(theta) / 2));
+		// centre: from the chord midpoint along the left normal (ccw) by R cos(theta/2)
+		const double mx = 0.5 * (a[0] + b[0]), my = 0.5 * (a[1] + b[1]);
+		const double nx = -dy / L, ny = dx / L;
+		const double off = R * std::cos(std::fabs(theta) / 2) * (theta > 0 ? 1 : -1);
+		const double cx = mx + off * nx, cy = my + off * ny;
+		const double a0 = std::atan2(a[1] - cy, a[0] - cx);
+		const double step = 2 * std::acos(std::max(-1.0, std::min(1.0, 1 - maxChordErr / R)));
+		const int m = std::max(2, int(std::ceil(std::fabs(theta) / std::max(step, 1e-3))));
+		for (int q = 1; q < m; ++q)
+		{
+			const double t = double(q) / m;
+			const double ang = a0 + theta * t;
+			out.push_back({cx + R * std::cos(ang), cy + R * std::sin(ang), a[2] + (b[2] - a[2]) * t});
+		}
+	}
+	if (!closed)
+		out.push_back(v.back().p);
+	return out;
+}
+
+std::vector<ArcVertex> reversedArcs(const std::vector<ArcVertex>& v)
+{
+	std::vector<ArcVertex> r(v.size());
+	const size_t n = v.size();
+	for (size_t k = 0; k < n; ++k)
+	{
+		r[k].p = v[n - 1 - k].p;
+		// the segment from r[k] to r[k+1] is v's segment from n-2-k to n-1-k, traversed backwards
+		r[k].bulge = (k + 1 < n) ? -v[n - 2 - k].bulge : 0;
+	}
+	return r;
+}
+
 } // namespace edgecore

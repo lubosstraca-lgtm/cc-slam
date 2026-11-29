@@ -19,6 +19,7 @@ class ccPolyline;
 class ccHObject;
 class QCheckBox;
 class QComboBox;
+#include <QStringList>
 class QDialog;
 class QSpinBox;
 class QDoubleSpinBox;
@@ -149,6 +150,7 @@ private:
 	void traceDiscard();
 	void traceShow();
 	void traceInfo(const QString& head);
+	void joinToExisting(std::vector<edgecore::ArcVertex>& A, bool& closed, double tol, std::vector<unsigned>& hidden, QStringList& joined);
 	QString traceStopText(int end) const;
 	// sections, floor plan, spot heights
 	void sectionClick(const float click[3]);
@@ -310,6 +312,9 @@ private:
 	QRadioButton* m_trPickSection = nullptr;
 	QComboBox* m_trChannels = nullptr;
 	QComboBox* m_trDir = nullptr;
+	QComboBox* m_trShape = nullptr;    //!< output: polyline / straight segments + arcs
+	QCheckBox* m_trJoinOn = nullptr;   //!< join the ends to existing lines
+	QDoubleSpinBox* m_trJoinTol = nullptr;
 	QComboBox* m_trIntField = nullptr;
 	QPushButton* m_trForce = nullptr;
 	QDoubleSpinBox* m_trForceLen = nullptr;

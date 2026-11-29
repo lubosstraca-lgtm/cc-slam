@@ -1,4 +1,5 @@
 #include "EdgeExport.h"
+#include "ArcMeta.h"
 #include "EdgeDxf.h"
 
 // CloudCompare
@@ -93,11 +94,22 @@ void collect(ccHObject* obj, std::vector<edgedxf::Polyline>& out, const std::set
 			edgedxf::Polyline P;
 			P.layer = layer.toStdString();
 			P.closed = pl->isClosed();
-			for (unsigned i = 0; i < pl->size(); ++i)
+			if (!pl->getMetaData("SN_arcs").toString().isEmpty())
 			{
-				const CCVector3d G = pl->toGlobal3d(*pl->getPoint(i));
-				P.pts.push_back({G.x, G.y, G.z});
+				// straight segments and arcs: exact vertices with bulges
+				for (const edgecore::ArcVertex& a : arcmeta::read(pl))
+				{
+					const CCVector3d G = pl->toGlobal3d(CCVector3d(a.p[0], a.p[1], a.p[2]));
+					P.pts.push_back({G.x, G.y, G.z});
+					P.bulge.push_back(a.bulge);
+				}
 			}
+			else
+				for (unsigned i = 0; i < pl->size(); ++i)
+				{
+					const CCVector3d G = pl->toGlobal3d(*pl->getPoint(i));
+					P.pts.push_back({G.x, G.y, G.z});
+				}
 			out.push_back(std::move(P));
 		}
 	}

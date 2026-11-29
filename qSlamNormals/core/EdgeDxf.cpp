@@ -1,4 +1,5 @@
 #include "EdgeDxf.h"
+#include "EdgeCore.h"
 
 #include <algorithm>
 #include <cmath>
@@ -102,17 +103,38 @@ std::string build(const std::vector<Polyline>& linesIn, const std::vector<Layer>
 	for (const Polyline& L : linesIn)
 	{
 		Polyline P = L;
+		const bool arcs = P.bulge.size() == P.pts.size() && std::any_of(P.bulge.begin(), P.bulge.end(), [](double b) { return b != 0.0; });
+		if (!arcs)
+			P.bulge.clear();
+		if (arcs && !opt.flat)
+		{
+			// a 3D polyline has no arcs: densified (chord error 2 mm)
+			std::vector<edgecore::ArcVertex> av(P.pts.size());
+			for (size_t k = 0; k < P.pts.size(); ++k)
+				av[k] = {P.pts[k], P.bulge[k]};
+			P.pts = edgecore::densifyArcs(av, P.closed, 0.002);
+			P.bulge.clear();
+		}
 		if (opt.flat)
 		{
 			for (auto& p : P.pts)
 				p[2] = opt.flatZ;
 			std::vector<std::array<double, 3>> q;
-			for (const auto& p : P.pts)
+			std::vector<double> qb;
+			for (size_t k = 0; k < P.pts.size(); ++k)
+			{
+				const auto& p = P.pts[k];
 				if (q.empty() || std::hypot(p[0] - q.back()[0], p[1] - q.back()[1]) > 1e-4)
+				{
 					q.push_back(p);
+					qb.push_back(P.bulge.empty() ? 0.0 : P.bulge[k]);
+				}
+			}
 			if (P.closed && q.size() > 1 && std::hypot(q.front()[0] - q.back()[0], q.front()[1] - q.back()[1]) <= 1e-4)
-				q.pop_back();
+				q.pop_back(), qb.pop_back();
 			P.pts = std::move(q);
+			if (!P.bulge.empty())
+				P.bulge = std::move(qb);
 		}
 		if (P.pts.size() >= 2)
 			lines.push_back(std::move(P));
@@ -203,11 +225,16 @@ std::string build(const std::vector<Polyline>& linesIn, const std::vector<Layer>
 		GD(10, 0), GD(20, 0), GD(30, opt.flat ? opt.flatZ : 0.0);
 		// 3D polyline (8) unless flat; 1 = closed
 		GI(70, (opt.flat ? 0 : 8) | (L.closed ? 1 : 0));
-		for (const auto& p : L.pts)
+		for (size_t k = 0; k < L.pts.size(); ++k)
 		{
+			const auto& p = L.pts[k];
 			G(0, "VERTEX");
 			G(8, L.layer);
 			GD(10, p[0]), GD(20, p[1]), GD(30, p[2]);
+			if (opt.flat && k < L.bulge.size() && L.bulge[k] != 0.0)
+			{
+				o << 42 << "\n" << std::setprecision(10) << L.bulge[k] << "\n";
+			}
 			GI(70, opt.flat ? 0 : 32);
 		}
 		G(0, "SEQEND");

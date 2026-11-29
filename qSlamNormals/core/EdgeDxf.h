@@ -14,6 +14,9 @@ struct Polyline
 	std::string layer;
 	bool closed = false;
 	std::vector<std::array<double, 3>> pts; //!< global coordinates
+	//! per vertex: arc of the segment to the next vertex (DXF bulge, 0 = straight); empty = all straight.
+	//! Written as arcs in a 2D plan; a 3D polyline cannot hold arcs, so there they are densified.
+	std::vector<double> bulge;
 };
 
 //! a point with an optional label (spot heights)
