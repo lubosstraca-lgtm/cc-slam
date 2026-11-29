@@ -80,7 +80,10 @@ Interaktívny nástroj priamo v 3D okne (panel vpravo hore). Úpravy sa zapisuj�
 - **Ďalší podozrivý** (Q): prechádza neskontrolované stromy označené kontrolou kvality, od najzávažnejších. Pri aktívnom strome je červeno vypísaný dôvod. Počítadlo ukazuje neskontrolované / všetky podozrivé.
 - **✓ Skontrolovaný** (K): označí aktívny strom ako skontrolovaný, *Ďalší podozrivý* ho preskočí. Zoznam sa ukladá do metadát mračna, takže vydrží aj po uložení do BIN a opätovnom otvorení.
 - **Prepočítať**: po úpravách u zmenených stromov znova nájde kmeň, vyradí body stien a plotov, prepočíta výšku, DBH, os kmeňa a kontrolu kvality. Body pridané k stromu polygónom alebo pripojením sa tak správne zaradia do kmeňa alebo koruny. Ak sa kmeň nenájde, triedy ostanú pôvodné.
-- **Prepočítať kmeň**: to isté pre aktívny strom, aj keď nebol upravený (napríklad keď sa k nemu pri segmentácii priradila časť steny a kmeň vyšiel zle).
+- **Segmentovať znova** (R): na časti mračna znova spustí celú segmentáciu (terén pre výšky, steny, kmene, rast korún, podrast) a zapíše `TreeID` a `TreeClass`. Pred spustením sa otvorí dialóg s parametrami segmentácie, takže na problematickom mieste sa dá skúsiť napríklad menší voxel alebo citlivejšie hľadanie kmeňov. Tieto nastavenia sa ukladajú zvlášť a nemenia nastavenia bežnej segmentácie.
+  - S uzavretým polygónom: všetky zobrazené body vo vnútri (okrem terénu).
+  - Bez polygónu: aktívny strom a všetky body pri ňom (±2 m), ktoré nepatria žiadnemu stromu. Susedné stromy sa nemenia.
+  - Strom si ponechá pôvodné číslo, ak ho mala väčšina jeho bodov; ostatné stromy dostanú ďalšie voľné čísla. Terén sa nemení, Ctrl+Z vráti celý krok.
 - **Výber stromu**: režim *Vybrať* a klik na bod stromu. Aktívny strom je žltý, ostatné majú náhodné farby, terén je hnedý a podrast tmavozelený. Tlačidlá ◀ ▶ (alebo PageUp / PageDown) prechádzajú stromy, *Priblížiť* zaostrí kameru na aktívny strom.
 - **Zobraziť**: všetko / len stromy / len aktívny strom / aktívny strom a jeho susedia / **aktívny strom a okolie**. Okolie ukáže všetky body do zadanej vzdialenosti od aktívneho stromu (predvolene 5 m) vrátane nepriradených bodov a podrastu, bez terénu. Keď sa našla len časť koruny, zvyšok sa doplní polygónom a tlačidlom **→ Aktívny**.
 - **Polygón** (ako Trim v CloudCompare): ľavý klik pridá bod, pravý klik polygón uzavrie, Esc ho zruší. **Medzerník** prepína polygón a otáčanie kamery; po vykonaní akcie sa polygón vypne a kamera sa dá znova otáčať.
@@ -93,7 +96,7 @@ Interaktívny nástroj priamo v 3D okne (panel vpravo hore). Úpravy sa zapisuj�
 - **Prečíslovať…**: prečísluje stromy od zadaného čísla podľa polohy (zo severu na juh, zo západu na východ).
 - **Späť** (Ctrl+Z) vráti ľubovoľný počet krokov. **Hotovo** editor ukončí a obnoví pôvodné farby mračna.
 
-Klávesy: medzerník polygón / otáčanie, Tab vnútri / vonku, 1 / 2 / 3 akcia polygónu, Delete s polygónom → nezaradené, bez polygónu zrušiť aktívny strom, PageUp / PageDown predchádzajúci / ďalší strom, F priblížiť, Q ďalší podozrivý, K skontrolovaný, Ctrl+Z späť, Esc zrušiť polygón. Klávesy nefungujú, kým sa píše hodnota do políčka. Kým je editor otvorený, upravované mračno a jeho priečinok v DB Tree sú zamknuté: CloudCompare ich nezmaže klávesom Delete, z panela nástrojov ani z menu Edit. Po *Hotovo* sa zámok zruší.
+Klávesy: medzerník polygón / otáčanie, Tab vnútri / vonku, 1 / 2 / 3 akcia polygónu, Delete s polygónom → nezaradené, bez polygónu zrušiť aktívny strom, PageUp / PageDown predchádzajúci / ďalší strom, F priblížiť, Q ďalší podozrivý, K skontrolovaný, R segmentovať znova, Ctrl+Z späť, Esc zrušiť polygón. Klávesy nefungujú, kým sa píše hodnota do políčka. Kým je editor otvorený, upravované mračno a jeho priečinok v DB Tree sú zamknuté: CloudCompare ich nezmaže klávesom Delete, z panela nástrojov ani z menu Edit. Po *Hotovo* sa zámok zruší.
 
 ### Kontrola kvality (QC)
 
@@ -116,6 +119,7 @@ Rovná zvislá plocha širšia ako kmeň (stena budovy, betónový plot, bok aut
 Podrast je vegetácia nižšia ako *Výška podrastu*, ktorá nepatrí žiadnemu stromu (kroviny, zmladenie, husté zárasty). Z bodov podrastu vyšších ako *Min. výška* (predvolene 0,3 m, tráva sa ignoruje) sa vytvorí mapa plôch v mriežke 0,5 m. Plochy bližšie ako *Spojiť do* (predvolene 1 m) sa spoja a menšie ako *Min. plocha* sa vynechajú. Každá plocha sa zakreslí ako **konvexný obal** a jeho lomy sú každý meter položené na terén. Ak je zvolený terén z leteckého lidaru, priemet ide na tento terén. Obaly, ktoré sa prekrývajú, sa spoja do jednej plochy. V PDF reporte je súhrn plôch krovín.
 
 ### Ďalšie atribúty stromu
+- **Poloha a výška bloku (Z)**: terén priamo pri kmeni. Rovina sa preloží bodmi terénu do 0,75 m od päty kmeňa, keď ich je málo, do 1,5 m a 3 m. Odľahlé body (nízka vegetácia, kamene) sa vylúčia. Ak terén pri kmeni chýba, použije sa DTM. **Výška stromu** je rozdiel medzi najvyšším bodom stromu a touto výškou terénu.
 - **Typ**: odhad ihličnatý (IHL) / listnatý (LIST) z tvaru koruny. Ihličnany majú najširšie miesto nízko a kužeľovitý profil, listnáče širokú korunu vo vyššej časti. Je to len odhad z geometrie.
 - **Nasadenie koruny**: výška nad terénom, kde začínajú súvislé konáre. Hodnota nikdy nie je nižšia ako *Understory height*, lebo nižšie body sú podrast.
 - **Objem kmeňa**: hrubý odhad `π/4 · DBH² · h · f` (f = 0,45 ihličnany, 0,50 listnáče), len pre stromy s DBH.

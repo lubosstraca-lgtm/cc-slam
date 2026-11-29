@@ -11,6 +11,7 @@
 class ccPointCloud;
 class QCheckBox;
 class QComboBox;
+class QTabWidget;
 class QDoubleSpinBox;
 class QLineEdit;
 class QRadioButton;
@@ -85,6 +86,11 @@ public:
 	//! groundCandidates: other clouds in the DB that may hold classified ground (e.g. airborne lidar)
 	explicit TreeSegDialog(QWidget* parent = nullptr, const std::vector<ccPointCloud*>& groundCandidates = {});
 
+	//! re-segmentation of a part of a cloud in the tree editor: parameters only (own saved settings)
+	void setRegionMode(const QString& title);
+	static constexpr const char* kRegionGroup = "qTreeSegRegion";
+	void accept() override;
+
 	treeseg::Params params() const;
 
 	//! external ground (nullptr = terrain from the SLAM cloud)
@@ -137,6 +143,10 @@ private:
 	QDoubleSpinBox* m_underDist;
 	QDoubleSpinBox* m_minTreeH;
 	QCheckBox* m_stemless;
+	QTabWidget* m_tabs = nullptr;
+	QWidget* m_outGroup = nullptr;
+	QWidget* m_terGroup = nullptr;
+	bool m_regionMode = false;
 	QCheckBox* m_wallFilter;
 	QDoubleSpinBox* m_wallWidth;
 	QDoubleSpinBox* m_wallHeight;

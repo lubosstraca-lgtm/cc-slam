@@ -123,7 +123,8 @@ private:
 	// stems & parameters
 	bool recomputeTrees(std::set<int> ids, bool redetect);
 	void recompute();
-	void recomputeActiveStem();
+	void resegment();
+	std::vector<char> polygonSelection(bool outside, bool heightFilter) const;
 	void updatePreview();
 
 	// reviewed trees (stored in the cloud's metadata)

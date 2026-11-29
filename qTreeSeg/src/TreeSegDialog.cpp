@@ -638,6 +638,9 @@ TreeSegDialog::TreeSegDialog(QWidget* parent, const std::vector<ccPointCloud*>& 
 	auto* tabs = new QTabWidget;
 	tabs->addTab(scroll(segTab), "Segmentácia");
 	tabs->addTab(scroll(m_dxf), "DXF export");
+	m_tabs = tabs;
+	m_outGroup = gOut;
+	m_terGroup = gTer;
 
 	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::RestoreDefaults);
 	buttons->button(QDialogButtonBox::RestoreDefaults)->setText("Predvolené");
@@ -815,6 +818,32 @@ void TreeSegDialog::deletePreset()
 		return;
 	QSettings().remove(presetGroup(name));
 	refreshPresets();
+}
+
+void TreeSegDialog::setRegionMode(const QString& title)
+{
+	// only the segmentation parameters: no outputs, no DXF, terrain = the ground of the edited cloud
+	setWindowTitle(title);
+	m_outGroup->setVisible(false);
+	m_terGroup->setVisible(false);
+	m_tabs->setTabVisible(1, false);
+	for (QWidget* w : {static_cast<QWidget*>(m_firstNumber), static_cast<QWidget*>(m_tileMillions), static_cast<QWidget*>(m_tileOverlap)})
+	{
+		w->setVisible(false);
+		if (auto* form = qobject_cast<QFormLayout*>(w->parentWidget() ? w->parentWidget()->layout() : nullptr))
+			if (QWidget* label = form->labelForField(w))
+				label->setVisible(false);
+	}
+	m_regionMode = true;
+	if (QSettings().childGroups().contains(kRegionGroup))
+		loadSettings(kRegionGroup);
+}
+
+void TreeSegDialog::accept()
+{
+	if (m_regionMode)
+		saveSettings(kRegionGroup);
+	QDialog::accept();
 }
 
 treeseg::Params TreeSegDialog::params() const

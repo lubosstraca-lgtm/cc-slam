@@ -2541,7 +2541,8 @@ static Analysis analyzeImpl(const PointsIn& in, const int32_t* treeId, const uin
 				if (cls[i] == CLS_GROUND)
 					sub.push_back(uint32_t(i));
 		}
-		VoxelGrid vg = voxelize(pts, sub.size() > 100 ? &sub : nullptr, 0.1, false, Vec3{0, 0, 0});
+		const bool groundClass = sub.size() > 100;
+		VoxelGrid vg = voxelize(pts, groundClass ? &sub : nullptr, 0.1, false, Vec3{0, 0, 0});
 		std::vector<uint32_t>().swap(sub);
 		// footprint of the whole cloud (for contours), ground cells from vg
 		float ext[4] = {1e30f, 1e30f, -1e30f, -1e30f};
@@ -2861,6 +2862,103 @@ static Analysis analyzeImpl(const PointsIn& in, const int32_t* treeId, const uin
 				members[slot[treeId[i]]].push_back(uint32_t(i));
 		out.trees.resize(ids.size());
 
+		// terrain right at the stem (tree position / block insertion height): a plane fitted to the ground
+		// points around the stem base. The DTM grid (0.5 m cells, smoothed) can be off by decimetres on
+		// slopes or where the ground next to the trunk is hidden.
+		std::vector<Vec3> gp;
+		if (groundClass)
+			gp = vg.centroid;
+		if (ground && ground->xyz && ground->n)
+			for (size_t i = 0; i < ground->n; ++i)
+			{
+				const double x = ground->xyz[3 * i] - gmin[0], y = ground->xyz[3 * i + 1] - gmin[1];
+				if (x >= ext[0] - 5 && x <= ext[2] + 5 && y >= ext[1] - 5 && y <= ext[3] + 5)
+					gp.push_back({float(x), float(y), float(ground->xyz[3 * i + 2] - gmin[2])});
+			}
+		std::unordered_map<uint64_t, std::vector<uint32_t>> gcell;
+		for (size_t i = 0; i < gp.size(); ++i)
+			gcell[VoxelGrid::pack(int64_t(std::floor(gp[i][0])), int64_t(std::floor(gp[i][1])), 0)].push_back(uint32_t(i));
+		auto groundAtStem = [&](double x, double y, double fallback) -> double {
+			if (gcell.empty())
+				return fallback;
+			for (double r : {0.75, 1.5, 3.0})
+			{
+				std::vector<std::array<double, 3>> q;
+				const int64_t cx = int64_t(std::floor(x)), cy = int64_t(std::floor(y)), cr = int64_t(std::ceil(r));
+				for (int64_t a = cx - cr; a <= cx + cr; ++a)
+					for (int64_t b = cy - cr; b <= cy + cr; ++b)
+					{
+						auto it = gcell.find(VoxelGrid::pack(a, b, 0));
+						if (it == gcell.end())
+							continue;
+						for (auto i : it->second)
+						{
+							double dx = gp[i][0] - x, dy = gp[i][1] - y;
+							if (dx * dx + dy * dy <= r * r)
+								q.push_back({dx, dy, double(gp[i][2])});
+						}
+					}
+				if (q.size() < 10)
+					continue;
+				// robust plane z = a + b*dx + c*dy (outliers: misclassified low vegetation, stones)
+				std::vector<char> use(q.size(), 1);
+				double A = 0, B = 0, C = 0;
+				bool okFit = false;
+				for (int it = 0; it < 4; ++it)
+				{
+					double M[3][3] = {{0}}, v[3] = {0, 0, 0};
+					size_t cnt = 0;
+					for (size_t j = 0; j < q.size(); ++j)
+					{
+						if (!use[j])
+							continue;
+						const double f[3] = {1, q[j][0], q[j][1]};
+						for (int a = 0; a < 3; ++a)
+						{
+							v[a] += f[a] * q[j][2];
+							for (int b = 0; b < 3; ++b)
+								M[a][b] += f[a] * f[b];
+						}
+						++cnt;
+					}
+					if (cnt < 8)
+						break;
+					// Cramer's rule
+					auto det3 = [](const double m[3][3]) {
+						return m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+						       m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+					};
+					const double d = det3(M);
+					if (std::abs(d) < 1e-9 * cnt * cnt * cnt)
+						break; // degenerate (points on a line)
+					double sol[3];
+					for (int col = 0; col < 3; ++col)
+					{
+						double T[3][3];
+						for (int a = 0; a < 3; ++a)
+							for (int b = 0; b < 3; ++b)
+								T[a][b] = (b == col) ? v[a] : M[a][b];
+						sol[col] = det3(T) / d;
+					}
+					A = sol[0];
+					B = sol[1];
+					C = sol[2];
+					okFit = true;
+					std::vector<double> res;
+					for (size_t j = 0; j < q.size(); ++j)
+						if (use[j])
+							res.push_back(std::abs(q[j][2] - (A + B * q[j][0] + C * q[j][1])));
+					std::nth_element(res.begin(), res.begin() + res.size() / 2, res.end());
+					const double lim = std::max(0.05, 3.0 * 1.4826 * res[res.size() / 2]);
+					for (size_t j = 0; j < q.size(); ++j)
+						use[j] = std::abs(q[j][2] - (A + B * q[j][0] + C * q[j][1])) < lim;
+				}
+				if (okFit && std::hypot(B, C) < 1.5 && std::abs(A - fallback) < 2.0)
+					return A;
+			}
+			return fallback;
+		};
+
 		std::atomic<size_t> next{0}, doneCount{0};
 		std::atomic<bool> stop{false};
 		auto work = [&]() {
@@ -2933,10 +3031,18 @@ static Analysis analyzeImpl(const PointsIn& in, const int32_t* treeId, const uin
 				}
 				I.stemDetected = hasStemClass;
 				double bx = st.axisX(0), by = st.axisY(0);
-				double gz = dtm.height(float(bx), float(by));
+				double gz = groundAtStem(bx, by, dtm.height(float(bx), float(by)));
 				I.x = bx + gmin[0];
 				I.y = by + gmin[1];
 				I.z = gz + gmin[2];
+				{
+					// height = top of the tree above the terrain at the stem (same base as the block in the drawing)
+					float topZ = -1e30f;
+					for (auto& q : T.P)
+						topZ = std::max(topZ, q[2]);
+					if (topZ > -1e29f && topZ - gz > 0)
+						I.height = topZ - gz;
+				}
 
 				// stem sections traced upwards
 				const double rMax = 0.6;
