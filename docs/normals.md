@@ -12,8 +12,9 @@ Obe verzie majú rovnaké nástroje, líšia sa len verziou CloudCompare, pre kt
 
 ## Inštalácia
 
-1. Stiahni `QSLAMNORMALS_PLUGIN.dll` (a voliteľne `QXRAY_PLUGIN.dll`) z release pre svoju verziu CloudCompare.
-2. Skopíruj ich do priečinka `plugins` v adresári CloudCompare, alebo bez admin práv do
+1. Stiahni `QSLAMNORMALS_PLUGIN.dll` z release pre svoju verziu CloudCompare (X-ray je v repozitári
+   [cc-xray](https://github.com/lubosstraca-lgtm/cc-xray)).
+2. Skopíruj ho do priečinka `plugins` v adresári CloudCompare, alebo bez admin práv do
    `%APPDATA%\CCCorp\CloudCompare\plugins` (CC odtiaľ načítava pluginy tiež; drž len jednu kópiu).
 3. Spusti CloudCompare.
 
@@ -247,26 +248,11 @@ Pole terénu sa vyberá v paneli: **SN Ground = 1** alebo **Classification = 2**
   ako tolerancia (3 cm) sa zlúčia do jedného bodu a konce pri inej čiare sa na ňu presunú (T-spoj) – výkres
   bez medzier a presahov. Skryté objekty sa neexportujú.
 
-## X-ray (samostatný plugin `QXRAY_PLUGIN.dll`)
+## X-ray
 
-X-ray je **shader ako EDL a SSAO**: zapína sa v *Display → Shaders → X-ray* a platí naraz pre všetky mračná
-v okne, kým sa nevypne. Pri zapnutí sa otvorí malé okno nastavení (dá sa zavrieť, nastavenia sa pamätajú).
-
-Ako to počíta (rovnaký princíp ako EDL):
-1. Každý bod pripočíta svoju váhu do 32-bitového desatinného obrazu – nič nič nezakrýva a nič sa „neprepáli“.
-2. Jas sa zmeria podľa najhustejších miest na obrazovke (automatická expozícia).
-3. Hustota sa zobrazí logaritmicky a zatieni ako EDL v troch mierkach (plné, ½ a ¼ rozlíšenie, zmiešané
-   s váhami A0 / A1 / A2 ako `edl_mix`): pixel stmavne, keď sú susedia hustejší – steny, hrany a schody dostanú
-   ostrý obrys.
-4. Polylínie (hrany, línie, obrysy) sa kreslia navrch.
-
-Farba: biela, RGB, podľa výšky, **zobrazené skalárne pole** (každé mračno farbami poľa, ktoré má práve
-zobrazené v CC – škála aj orez rozsahu z vlastností poľa) alebo **skalárne pole sivou** (ľubovoľné pole, napr.
-intenzita, od tmavej po svetlú v rozsahu 2–98 %). Tlačidlo ↻ načíta polia znova (aj po zmene škály v CC).
-Orez výšky (stály) platí aj v X-ray.
-
-Ďalšie nastavenia: váha bodu (hustota / *plochy videné zboku* podľa normál – v pôdoryse ostanú steny), pozadie (čierne, biele ako výkres, scéna), jas a automatický jas, kompresia jasu, sila a
-polomer tieňovania, váhy mierok, veľkosť bodu, max. počet bodov v grafike.
+Shader X-ray (*Display → Shaders → X-ray*) je samostatný plugin `QXRAY_PLUGIN.dll` v repozitári
+[cc-xray](https://github.com/lubosstraca-lgtm/cc-xray). Polylínie z nástrojov tohto pluginu sa v ňom kreslia
+navrch a *orez výšky (stály)* platí aj v X-ray.
 
 ## Ako to počíta (normály)
 
@@ -294,6 +280,6 @@ pôdorys), miestnosti, otvory, terén s terasami, priamky a oblúky, sledovanie 
 
 ## Build
 
-GitHub Actions (`.github/workflows/build-windows.yml`) zostaví obe DLL oproti CloudCompare `99d4ad28`
+GitHub Actions (`.github/workflows/build-windows.yml`) zostaví DLL oproti CloudCompare `99d4ad28`
 (2.14.beta, Qt 6.8.3, MSVC 2022) → release `plugin-beta`, a oproti `cc2fc1a6` (2.14.alpha, Qt 5.15.2) →
 release `plugin-latest`.
