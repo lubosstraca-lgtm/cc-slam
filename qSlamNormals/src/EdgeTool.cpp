@@ -802,6 +802,10 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	m_cursorTimer->setSingleShot(true);
 	m_cursorTimer->setInterval(15);
 	connect(m_cursorTimer, &QTimer::timeout, this, &EdgeTool::updateCursor);
+	m_clickTimer = new QTimer(this);
+	m_clickTimer->setSingleShot(true);
+	m_clickTimer->setInterval(110); // a second press within this time = double click (CloudCompare: pivot)
+	connect(m_clickTimer, &QTimer::timeout, this, &EdgeTool::onClickTimer);
 	m_hoverTimer = new QTimer(this);
 	m_hoverTimer->setSingleShot(true);
 	m_hoverTimer->setInterval(120); // the surface highlight follows once the cursor rests
@@ -895,13 +899,17 @@ bool EdgeTool::start()
 	if ((m_family == F_PLANES || m_family == F_DEV) && !ensureSegmentation())
 		return false;
 	ccGLWindowSignalEmitter* em = m_associatedWin->signalEmitter();
-	connect(em, &ccGLWindowSignalEmitter::itemPicked, this, &EdgeTool::onItemPicked);
 	connect(em, &ccGLWindowSignalEmitter::mouseMoved, this, &EdgeTool::onMouseMoved);
+	connect(em, &ccGLWindowSignalEmitter::leftButtonClicked, this, &EdgeTool::onLeftPress);
+	connect(em, &ccGLWindowSignalEmitter::buttonReleased, this, &EdgeTool::onButtonReleased);
 	m_associatedWin->setUnclosable(true);
-	m_associatedWin->setInteractionMode(ccGLWindowInterface::MODE_TRANSFORM_CAMERA | ccGLWindowInterface::INTERACT_SIG_MOUSE_MOVED);
+	m_associatedWin->setInteractionMode(ccGLWindowInterface::MODE_TRANSFORM_CAMERA | ccGLWindowInterface::INTERACT_SIG_MOUSE_MOVED |
+	                                    ccGLWindowInterface::INTERACT_SIG_LB_CLICKED | ccGLWindowInterface::INTERACT_SIG_BUTTON_RELEASED);
 	for (ccPolyline* pl : m_cursor)
 		m_associatedWin->addToOwnDB(pl);
-	m_associatedWin->setPickingMode(ccGLWindowInterface::POINT_PICKING);
+	// CloudCompare's point picking is not used (slow on big clouds): see onLeftPress
+	m_associatedWin->setPickingMode(ccGLWindowInterface::NO_PICKING);
+	m_pressed = m_pressMoved = m_skipRelease = false;
 	fillGroundFields();
 	fillTraceFields();
 	refreshResults();
@@ -924,6 +932,7 @@ void EdgeTool::stop(bool accepted)
 	setHoverRegion(-1);
 	m_cursorTimer->stop();
 	m_hoverTimer->stop();
+	m_clickTimer->stop();
 	hideCursor(false);
 	if (m_associatedWin)
 	{
@@ -1413,29 +1422,79 @@ void EdgeTool::removeSelectedItem()
 
 void EdgeTool::onItemPicked(ccHObject* entity, unsigned, int, int, const CCVector3& P, const CCVector3d&)
 {
+	// not connected any more (fast picking through the depth buffer), kept for CloudCompare's picking
 	if (!entity || !m_index)
 		return;
-	float click[3] = {P.x, P.y, P.z};
-	if (slamclip::active() || m_clipPick)
-	{
-		// CloudCompare picks points hidden by clipping planes too: the visible point under the
-		// cursor is taken from the depth buffer instead
-		CCVector3d D;
-		const double dpr = m_associatedWin ? m_associatedWin->getDevicePixelRatio() : 1.0;
-		if (!m_associatedWin || !(m_associatedWin->*GLWinAccess::click3DPos())(int(m_mouseX * dpr), int(m_mouseY * dpr), D, false))
-		{
-			setInfo("Na kliknutom mieste nie je žiadny viditeľný bod.");
-			return;
-		}
-		const float q[3] = {float(D.x), float(D.y), float(D.z)};
-		const float* S = m_index->xyz() + 3 * size_t(m_index->nearest(q));
-		if ((S[0] - q[0]) * (S[0] - q[0]) + (S[1] - q[1]) * (S[1] - q[1]) + (S[2] - q[2]) * (S[2] - q[2]) > 0.15 * 0.15)
-			return; // another object
-		click[0] = q[0], click[1] = q[1], click[2] = q[2];
-		entity = m_cloud;
-	}
 	if (entity != m_cloud && entity != m_hover && std::find(m_preview.begin(), m_preview.end(), entity) == m_preview.end())
 		return;
+	const float click[3] = {P.x, P.y, P.z};
+	handleClick(click);
+}
+
+void EdgeTool::onLeftPress(int x, int y)
+{
+	if (m_clickTimer->isActive())
+	{
+		// second press soon after a click: a double click (CloudCompare moves the pivot there)
+		m_clickTimer->stop();
+		m_skipRelease = true;
+	}
+	else
+		m_skipRelease = false;
+	m_pressed = true;
+	m_pressMoved = false;
+	m_pressX = x, m_pressY = y;
+	m_pressTime = QDateTime::currentMSecsSinceEpoch();
+}
+
+void EdgeTool::onButtonReleased()
+{
+	const bool click = m_pressed && !m_pressMoved && !m_skipRelease && QDateTime::currentMSecsSinceEpoch() - m_pressTime < 300;
+	m_pressed = false;
+	m_skipRelease = false;
+	if (click)
+		m_clickTimer->start();
+}
+
+void EdgeTool::onClickTimer()
+{
+	if (!m_associatedWin || !m_index || !m_cloud)
+		return;
+	// the visible point under the cursor (also through the clip): depth buffer of the last frame
+	CCVector3d D;
+	const double dpr = m_associatedWin->getDevicePixelRatio();
+	if (!(m_associatedWin->*GLWinAccess::click3DPos())(int(m_pressX * dpr), int(m_pressY * dpr), D, false))
+	{
+		setInfo("Na kliknutom mieste nie je žiadny bod.");
+		return;
+	}
+	float click[3] = {float(D.x), float(D.y), float(D.z)};
+	const float* S = m_index->xyz() + 3 * size_t(m_index->nearest(click));
+	if ((S[0] - click[0]) * (S[0] - click[0]) + (S[1] - click[1]) * (S[1] - click[1]) + (S[2] - click[2]) * (S[2] - click[2]) > 0.15 * 0.15)
+	{
+		setInfo("Klik mimo mračna, s ktorým nástroj pracuje.");
+		return;
+	}
+	// lines: the exact point of the full cloud nearest to the clicked surface
+	if (currentTool() == T_TRACE && traceAuto())
+		if (edgecore::PointSource* src = traceSource())
+		{
+			std::vector<edgecore::TracePt> near3;
+			src->query({D.x, D.y, D.z}, 0.03, near3);
+			double best = 1e9;
+			for (const auto& q : near3)
+			{
+				const double d = (q.x - D.x) * (q.x - D.x) + (q.y - D.y) * (q.y - D.y) + (q.z - D.z) * (q.z - D.z);
+				if (d < best)
+					best = d, click[0] = q.x, click[1] = q.y, click[2] = q.z;
+			}
+		}
+	handleClick(click);
+}
+
+void EdgeTool::handleClick(const float clickIn[3])
+{
+	float click[3] = {clickIn[0], clickIn[1], clickIn[2]};
 	if (m_clipPick)
 	{
 		const int mode = m_clipPick;
@@ -2851,6 +2910,8 @@ bool EdgeTool::emitShape(const edgecore::Shape& S, const edgecore::Plane& baseRe
 
 void EdgeTool::onMouseMoved(int x, int y, Qt::MouseButtons buttons)
 {
+	if (m_pressed && (buttons & Qt::LeftButton) && std::abs(x - m_pressX) + std::abs(y - m_pressY) > 3)
+		m_pressMoved = true; // rotating the view, not a click
 	if (buttons == Qt::NoButton)
 	{
 		m_mouseX = x; // also used to pick through the clip
@@ -4128,16 +4189,14 @@ void EdgeTool::openProfile(const edgecore::Vertex& a, const edgecore::Vertex& b)
 	const double clipHi = (clipOn && slamclip::state().useTop) ? m_cloud->toLocal3d(CCVector3d(0, 0, slamclip::state().top)).z : 1e300;
 	auto collect = [&](double slab) {
 		std::vector<ProfileView::Pt> out;
-		std::vector<float> zs;
 		const double margin = 0.3;
-		for (size_t i = 0; i < n; ++i)
-		{
+		auto take = [&](size_t i) {
 			const double dx = X[3 * i] - a[0], dy = X[3 * i + 1] - a[1];
 			const double u = dx * tx + dy * ty;
 			if (u < -margin || u > L + margin)
-				continue;
+				return;
 			if (std::fabs(-dx * ty + dy * tx) > slab || X[3 * i + 2] < clipLo || X[3 * i + 2] > clipHi)
-				continue;
+				return;
 			unsigned c = 0xD0D0D0u;
 			if (rgb)
 			{
@@ -4145,7 +4204,19 @@ void EdgeTool::openProfile(const edgecore::Vertex& a, const edgecore::Vertex& b)
 				c = (unsigned(q.r) << 16) | (unsigned(q.g) << 8) | unsigned(q.b);
 			}
 			out.push_back({float(u), X[3 * i + 2], c});
+		};
+		// only the 6 m tiles along the section (run index of the line tracing source)
+		auto* tiles = dynamic_cast<edgecore::TileSource*>(traceSource());
+		if (tiles)
+		{
+			const double ex = margin + slab;
+			const double bx0 = std::min(a[0], b[0]) - ex, bx1 = std::max(a[0], b[0]) + ex;
+			const double by0 = std::min(a[1], b[1]) - ex, by1 = std::max(a[1], b[1]) + ex;
+			tiles->forEachIn(bx0, by0, bx1, by1, take);
 		}
+		else
+			for (size_t i = 0; i < n; ++i)
+				take(i);
 		// too many to draw quickly: thinned out evenly
 		if (out.size() > 3000000)
 		{

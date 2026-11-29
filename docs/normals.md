@@ -62,6 +62,13 @@ parametre sledovania línie). Pod ním:
 pohľade v osi normály), pod panelom sú súradnice bodu a typ plochy. Plocha pod kurzorom sa zvýrazní ešte
 pred kliknutím.
 
+**Rýchle klikanie:** nástroje nepoužívajú výber bodu CloudCompare (pri veľkých mračnách prechádza všetky
+body a trvá aj sekundy) – bod sa vezme z hĺbky práve zobrazeného obrazu (okamžite, aj cez orez) a pri
+línii sa spresní na najbližší bod plného mračna. Dvojklik ostáva CloudCompare (presun stredu otáčania).
+Body plného mračna pre sledovanie línie a okno rezu sa čítajú po dlaždiciach 6 m cez index úsekov
+(SLAM mračno je zoradené v čase, takže dlaždica je niekoľko tisíc súvislých úsekov namiesto čítania celého
+mračna); index sa vytvorí pri prvom kliknutí jedným paralelným prechodom.
+
 Pri spustení sa mračno raz rozdelí na rovinné plochy (pri ~1,8 M bodoch ~2 s), potom je každý klik
 okamžitý. Prvé spustenie na mračne pripraví pracovné mračno (voxel 2 cm).
 

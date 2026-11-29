@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <thread>
 #include <unordered_set>
 
 namespace edgecore
@@ -489,9 +490,100 @@ TileSource::TileSource(Access a, double voxel, double tile, size_t maxTiles)
 {
 }
 
+void TileSource::buildRuns() const
+{
+	m_runsReady = true;
+	const size_t n = m_a.n;
+	const float* X = m_a.xyz;
+	if (!X || n == 0)
+	{
+		m_runsUseless = true;
+		return;
+	}
+	const unsigned nt = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+	std::vector<std::unordered_map<int64_t, std::vector<std::pair<size_t, size_t>>>> part(nt);
+	std::vector<size_t> count(nt, 0);
+	const size_t limit = n / 16 + 10000; // more runs than this: the order is too random to help
+	auto work = [&](unsigned t) {
+		const size_t i0 = n * t / nt, i1 = n * (t + 1) / nt;
+		auto& M = part[t];
+		int64_t cur = 0;
+		size_t start = i0;
+		bool open = false;
+		for (size_t i = i0; i < i1; ++i)
+		{
+			const int64_t k = key(int(std::floor(X[3 * i] / m_tile)), int(std::floor(X[3 * i + 1] / m_tile)));
+			if (open && k == cur)
+				continue;
+			if (open)
+			{
+				M[cur].push_back({start, i});
+				if (++count[t] > limit / nt + 1000)
+					return; // useless, give up early
+			}
+			cur = k, start = i, open = true;
+		}
+		if (open)
+			M[cur].push_back({start, i1}), ++count[t];
+	};
+	std::vector<std::thread> th;
+	for (unsigned t = 1; t < nt; ++t)
+		th.emplace_back(work, t);
+	work(0);
+	for (auto& t : th)
+		t.join();
+	size_t total = 0;
+	for (size_t c : count)
+		total += c;
+	if (total > limit)
+	{
+		m_runsUseless = true;
+		return;
+	}
+	for (auto& M : part)
+		for (auto& kv : M)
+		{
+			auto& dst = m_runs[kv.first];
+			dst.insert(dst.end(), kv.second.begin(), kv.second.end());
+		}
+}
+
+bool TileSource::runsUsable() const
+{
+	if (!m_runsReady)
+		buildRuns();
+	return !m_runsUseless;
+}
+
+void TileSource::forEachIn(double x0, double y0, double x1, double y1, const std::function<void(size_t)>& f) const
+{
+	const float* X = m_a.xyz;
+	auto inside = [&](size_t i) { return X[3 * i] >= x0 && X[3 * i] <= x1 && X[3 * i + 1] >= y0 && X[3 * i + 1] <= y1; };
+	if (!runsUsable())
+	{
+		for (size_t i = 0; i < m_a.n; ++i)
+			if (inside(i))
+				f(i);
+		return;
+	}
+	const int tx0 = int(std::floor(x0 / m_tile)), tx1 = int(std::floor(x1 / m_tile));
+	const int ty0 = int(std::floor(y0 / m_tile)), ty1 = int(std::floor(y1 / m_tile));
+	for (int ty = ty0; ty <= ty1; ++ty)
+		for (int tx = tx0; tx <= tx1; ++tx)
+		{
+			auto it = m_runs.find(key(tx, ty));
+			if (it == m_runs.end())
+				continue;
+			for (const auto& r : it->second)
+				for (size_t i = r.first; i < r.second; ++i)
+					if (inside(i))
+						f(i);
+		}
+}
+
 void TileSource::build(int tx, int ty) const
 {
-	// the tile and its missing neighbours in one pass over the cloud
+	// the tile and its missing neighbours together
 	std::vector<std::pair<int, int>> want;
 	for (int dy = -1; dy <= 1; ++dy)
 		for (int dx = -1; dx <= 1; ++dx)
@@ -511,57 +603,107 @@ void TileSource::build(int tx, int ty) const
 	std::unordered_map<int64_t, size_t> slot;
 	for (size_t i = 0; i < want.size(); ++i)
 		slot[key(want[i].first, want[i].second)] = i;
-	std::vector<std::vector<TracePt>> pts(want.size());
-	std::vector<std::unordered_set<uint64_t>> seen(want.size());
+	// (voxel key, point) per tile; sorted afterwards, one point per 1 cm voxel is kept
+	std::vector<std::vector<std::pair<uint64_t, size_t>>> keyed(want.size());
 	const float* X = m_a.xyz;
-	const int minX = want.front().first, minY = want.front().second;
-	(void)minX, (void)minY;
-	for (size_t i = 0; i < m_a.n; ++i)
-	{
+	auto take = [&](size_t i, size_t s, int ix, int iy) {
 		const double x = X[3 * i], y = X[3 * i + 1], z = X[3 * i + 2];
-		const int ix = int(std::floor(x / m_tile)), iy = int(std::floor(y / m_tile));
-		if (ix < tx - 1 || ix > tx + 1 || iy < ty - 1 || iy > ty + 1)
-			continue;
-		auto sIt = slot.find(key(ix, iy));
-		if (sIt == slot.end())
-			continue;
-		const size_t s = sIt->second;
 		const uint64_t vx = uint64_t(int64_t(std::floor((x - ix * m_tile) / m_voxel)) & 0xFFFFF);
 		const uint64_t vy = uint64_t(int64_t(std::floor((y - iy * m_tile) / m_voxel)) & 0xFFFFF);
 		const uint64_t vz = uint64_t((int64_t(std::floor(z / m_voxel)) + (int64_t(1) << 23)) & 0xFFFFFF);
-		if (!seen[s].insert((vx << 44) | (vy << 24) | vz).second)
-			continue;
-		TracePt t;
-		t.x = float(x), t.y = float(y), t.z = float(z);
-		if (m_a.intensity)
-			t.i = m_a.intensity(i);
-		if (m_a.color)
-		{
-			uint8_t c[3];
-			m_a.color(i, c);
-			t.r = c[0], t.g = c[1], t.b = c[2];
-		}
-		pts[s].push_back(t);
-	}
-	for (size_t s = 0; s < want.size(); ++s)
+		keyed[s].push_back({(vx << 44) | (vy << 24) | vz, i});
+	};
+	const bool runs = runsUsable();
+	if (!runs)
 	{
-		Tile T;
+		// unordered cloud: the candidates are found by a parallel scan
+		const unsigned nt = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+		std::vector<std::vector<size_t>> cand(nt);
+		auto work = [&](unsigned t) {
+			const size_t i0 = m_a.n * t / nt, i1 = m_a.n * (t + 1) / nt;
+			for (size_t i = i0; i < i1; ++i)
+			{
+				const int ix = int(std::floor(X[3 * i] / m_tile)), iy = int(std::floor(X[3 * i + 1] / m_tile));
+				if (ix >= tx - 1 && ix <= tx + 1 && iy >= ty - 1 && iy <= ty + 1 && slot.count(key(ix, iy)))
+					cand[t].push_back(i);
+			}
+		};
+		std::vector<std::thread> th;
+		for (unsigned t = 1; t < nt; ++t)
+			th.emplace_back(work, t);
+		work(0);
+		for (auto& t : th)
+			t.join();
+		for (const auto& C : cand)
+			for (size_t i : C)
+			{
+				const int ix = int(std::floor(X[3 * i] / m_tile)), iy = int(std::floor(X[3 * i + 1] / m_tile));
+				take(i, slot[key(ix, iy)], ix, iy);
+			}
+	}
+	// every tile in its own thread: points of its runs, one per voxel, sorted by grid cell
+	std::vector<Tile> built(want.size());
+	auto finish = [&](size_t s) {
+		if (runs)
+		{
+			auto it = m_runs.find(key(want[s].first, want[s].second));
+			if (it != m_runs.end())
+				for (const auto& r : it->second)
+					for (size_t i = r.first; i < r.second; ++i)
+						take(i, s, want[s].first, want[s].second);
+		}
+		auto& K = keyed[s];
+		std::sort(K.begin(), K.end());
+		std::vector<TracePt> P;
+		P.reserve(K.size());
+		for (size_t k = 0; k < K.size(); ++k)
+		{
+			if (k > 0 && K[k].first == K[k - 1].first)
+				continue;
+			const size_t i = K[k].second;
+			TracePt t;
+			t.x = X[3 * i], t.y = X[3 * i + 1], t.z = X[3 * i + 2];
+			if (m_a.intensity)
+				t.i = m_a.intensity(i);
+			if (m_a.color)
+			{
+				uint8_t col[3];
+				m_a.color(i, col);
+				t.r = col[0], t.g = col[1], t.b = col[2];
+			}
+			P.push_back(t);
+		}
+		std::vector<std::pair<uint64_t, size_t>>().swap(K);
+		Tile& T = built[s];
 		const double x0 = want[s].first * m_tile, y0 = want[s].second * m_tile;
 		const double gc = m_tile / m_gn;
 		auto cellOf = [&](const TracePt& p) {
 			const int cx = std::min(m_gn - 1, std::max(0, int((p.x - x0) / gc))), cy = std::min(m_gn - 1, std::max(0, int((p.y - y0) / gc)));
 			return size_t(cy) * size_t(m_gn) + size_t(cx);
 		};
-		std::vector<TracePt>& P = pts[s];
-		std::sort(P.begin(), P.end(), [&](const TracePt& a, const TracePt& b) { return cellOf(a) < cellOf(b); });
 		T.start.assign(size_t(m_gn) * size_t(m_gn) + 1, 0);
-		for (const TracePt& p : P)
-			T.start[cellOf(p) + 1]++;
+		std::vector<uint32_t> cell(P.size());
+		for (size_t k = 0; k < P.size(); ++k)
+			cell[k] = uint32_t(cellOf(P[k])), T.start[cell[k] + 1]++;
 		for (size_t k = 1; k < T.start.size(); ++k)
 			T.start[k] += T.start[k - 1];
-		T.pts = std::move(P);
-		T.lastUse = ++m_clock;
-		m_tiles[key(want[s].first, want[s].second)] = std::move(T);
+		T.pts.resize(P.size());
+		std::vector<uint32_t> fill(T.start.begin(), T.start.end() - 1);
+		for (size_t k = 0; k < P.size(); ++k)
+			T.pts[fill[cell[k]]++] = P[k];
+	};
+	{
+		std::vector<std::thread> th;
+		for (size_t s = 1; s < want.size(); ++s)
+			th.emplace_back(finish, s);
+		finish(0);
+		for (auto& t : th)
+			t.join();
+	}
+	for (size_t s = 0; s < want.size(); ++s)
+	{
+		built[s].lastUse = ++m_clock;
+		m_tiles[key(want[s].first, want[s].second)] = std::move(built[s]);
 		++m_built;
 	}
 }

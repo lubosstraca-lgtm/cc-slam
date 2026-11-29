@@ -76,6 +76,11 @@ public:
 	bool hasIntensity() const override { return bool(m_a.intensity); }
 	bool hasColor() const override { return bool(m_a.color); }
 	size_t tilesBuilt() const { return m_built; }
+	//! every point (index into the cloud) with x, y inside the box - through the run index, without
+	//! reading the whole cloud when it is ordered in time (SLAM) or space
+	void forEachIn(double x0, double y0, double x1, double y1, const std::function<void(size_t)>& f) const;
+	//! the run index is usable (false: the cloud is scanned for every tile)
+	bool runsUsable() const;
 
 private:
 	struct Tile
@@ -85,6 +90,11 @@ private:
 		uint64_t lastUse = 0;
 	};
 	void build(int tx, int ty) const; //!< builds the tile and its missing neighbours in one pass
+	//! runs of consecutive points in one tile (one parallel pass over the cloud, at the first use):
+	//! a SLAM cloud is in time order, so a tile is a few thousand runs instead of a scan of everything
+	void buildRuns() const;
+	mutable bool m_runsReady = false, m_runsUseless = false;
+	mutable std::unordered_map<int64_t, std::vector<std::pair<size_t, size_t>>> m_runs;
 	static int64_t key(int tx, int ty) { return (int64_t(tx) << 32) ^ int64_t(uint32_t(ty)); }
 	Access m_a;
 	double m_voxel, m_tile;

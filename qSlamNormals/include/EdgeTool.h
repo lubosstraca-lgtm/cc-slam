@@ -107,6 +107,12 @@ private:
 
 	// picking
 	void onItemPicked(ccHObject* entity, unsigned subEntityID, int x, int y, const CCVector3& P, const CCVector3d& uvw);
+	// fast picking: a click (press + release without moving) is taken from the depth buffer, not
+	// from CloudCompare's point picking (which goes through all points of the cloud)
+	void onLeftPress(int x, int y);
+	void onButtonReleased();
+	void onClickTimer();
+	void handleClick(const float click[3]);
 	void onShortcut(int key);
 	bool pickPlane(const float click[3], edgecore::Plane& out);
 
@@ -344,7 +350,11 @@ private:
 	QCheckBox* m_mergeNext = nullptr;
 	QDialog* m_settingsDlg = nullptr;
 	slamclip::Panel* m_clipPanel = nullptr;
-	int m_clipPick = 0; //!< the next click sets the clip: 1 top, 2 bottom, 3 storey
+	int m_clipPick = 0;
+	QTimer* m_clickTimer = nullptr;
+	qint64 m_pressTime = 0;
+	int m_pressX = 0, m_pressY = 0;
+	bool m_pressed = false, m_pressMoved = false, m_skipRelease = false; //!< the next click sets the clip: 1 top, 2 bottom, 3 storey
 	QWidget* m_modeRow = nullptr;
 	QWidget* m_roomPanel = nullptr;
 	QDoubleSpinBox* m_minWall = nullptr;
