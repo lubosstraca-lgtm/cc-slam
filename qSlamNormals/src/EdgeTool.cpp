@@ -28,6 +28,7 @@
 #include <QDialogButtonBox>
 #include <QGroupBox>
 #include <QSpinBox>
+#include <QToolButton>
 #include <QKeyEvent>
 #include <QCheckBox>
 #include <QDoubleSpinBox>
@@ -197,6 +198,40 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		l->setStyleSheet("color: #606060;");
 		return l;
 	};
+	// collapsible section with a bold title (open / closed is remembered)
+	auto section = [this](const QString& title, QWidget* content, const QString& key) {
+		auto* w = new QWidget;
+		auto* l = new QVBoxLayout(w);
+		l->setContentsMargins(0, 0, 0, 0);
+		l->setSpacing(2);
+		auto* b = new QToolButton;
+		b->setText(title);
+		b->setCheckable(true);
+		b->setAutoRaise(true);
+		b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+		QFont f = b->font();
+		f.setBold(true);
+		b->setFont(f);
+		QSettings st;
+		st.beginGroup(kGroup);
+		const bool open = st.value("open_" + key, true).toBool();
+		st.endGroup();
+		b->setChecked(open);
+		b->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
+		content->setVisible(open);
+		connect(b, &QToolButton::toggled, this, [this, b, content, key](bool on) {
+			b->setArrowType(on ? Qt::DownArrow : Qt::RightArrow);
+			content->setVisible(on);
+			QSettings s;
+			s.beginGroup(kGroup);
+			s.setValue("open_" + key, on);
+			s.endGroup();
+			adjustSize();
+		});
+		l->addWidget(b);
+		l->addWidget(content);
+		return w;
+	};
 	m_angle = spin(1, 45, 10, 0, 1, " °", "Bod patrí rovine, ak jeho normála zviera s normálou roviny menší uhol.\n"
 	                                     "Zmena sa prejaví po prepočítaní rovín (pri ďalšom kliknutí).");
 	m_dist = spin(0.2, 20, 2, 1, 0.5, " cm", "Bod patrí rovine, ak je od nej bližšie ako táto hodnota.\n"
@@ -225,9 +260,8 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	m_modeExt->setToolTip("Fasády a terén: päta steny, objekt na teréne");
 	m_modeInt->setChecked(true);
 	m_tool = new QComboBox;
-	auto* btnSettings = new QPushButton(QString::fromUtf8("⚙"));
-	btnSettings->setToolTip("Nastavenia (roviny, kurzor, parametre sledovania línie, potrubí…)");
-	btnSettings->setFixedWidth(32);
+	auto* btnSettings = new QPushButton(QString::fromUtf8("⚙ Zobrazenie"));
+	btnSettings->setToolTip("Zobrazenie vybraných rovín, 3D kurzor, zvýraznenie plochy pod kurzorom");
 
 	// ---- terrain
 	m_groundField = new QComboBox;
@@ -358,8 +392,19 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		outForm->addRow(jr);
 		tv->addLayout(outForm);
 		connect(m_trJoinOn, &QCheckBox::toggled, m_trJoinTol, &QWidget::setEnabled);
-		tv->addWidget(hint("Klik za koniec = pokračovať tým smerom, klik na čiaru = odtiaľto znova (zvyšok sa oreže), "
-		                   "Enter = hotovo, Backspace = späť, Esc = zahodiť. Zelené body = istá zhoda, žlté = slabšia, červené = premostené."));
+		auto* params = new QWidget;
+		auto* pf = new QFormLayout(params);
+		pf->setContentsMargins(12, 0, 0, 0);
+		pf->addRow("Krok:", m_trStep);
+		pf->addRow("Šírka profilu ±:", m_trHalf);
+		pf->addRow("Min. zhoda:", m_trConf);
+		pf->addRow("Premostiť do:", m_trGap);
+		pf->addRow("Zjednodušenie:", m_trTol);
+		pf->addRow("Potlačiť o:", m_trForceLen);
+		tv->addWidget(section("Parametre sledovania", params, "traceParams"));
+		tv->addWidget(hint("Auto / Ručne sa dá prepínať kedykoľvek – línia pokračuje: ručne kliknuté vrcholy (modré) sa pridajú k bližšiemu koncu, "
+		                   "v Auto klik za koniec = dosledovať tým smerom, klik na čiaru = odseknúť. Enter = hotovo, Backspace = späť, Esc = zahodiť. "
+		                   "Zelené body = istá zhoda, žlté = slabšia, červené = premostené."));
 	}
 
 	// ---- pipe panel
@@ -564,11 +609,21 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	m_hoverOn->setChecked(true);
 	m_joinDist = spin(0.05, 5, 0.5, 2, 0.1, " m", "Konce hrán sa predĺžia / skrátia do spoločného rohu, ak sú od neho najviac takto ďaleko");
 	m_settingsDlg = new QDialog(this, Qt::Tool);
-	m_settingsDlg->setWindowTitle("Nastavenia nástroja");
+	m_settingsDlg->setWindowTitle("Zobrazenie");
 	{
 		auto* sv = new QVBoxLayout(m_settingsDlg);
-		auto* g1 = new QGroupBox("Roviny");
-		auto* f1 = new QFormLayout(g1);
+		sv->addWidget(m_showPlanes);
+		sv->addWidget(m_cursorOn);
+		sv->addWidget(m_hoverOn);
+		auto* bb = new QDialogButtonBox(QDialogButtonBox::Close);
+		connect(bb, &QDialogButtonBox::rejected, m_settingsDlg, &QDialog::hide);
+		sv->addWidget(bb);
+	}
+	// plane settings: in the panel, for the tools that pick planes
+	{
+		auto* content = new QWidget;
+		auto* f1 = new QFormLayout(content);
+		f1->setContentsMargins(12, 0, 0, 0);
 		f1->addRow("Uhol normál:", m_angle);
 		f1->addRow("Vzdialenosť od roviny:", m_dist);
 		f1->addRow("Max. dosah:", m_range);
@@ -576,26 +631,7 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		f1->addRow(m_split);
 		f1->addRow(m_keepFirst);
 		f1->addRow(m_mergeAuto);
-		f1->addRow("Spojiť rohy do:", m_joinDist);
-		sv->addWidget(g1);
-		auto* g2 = new QGroupBox("Sledovanie línie");
-		auto* f2 = new QFormLayout(g2);
-		f2->addRow("Krok:", m_trStep);
-		f2->addRow("Šírka profilu ±:", m_trHalf);
-		f2->addRow("Min. zhoda:", m_trConf);
-		f2->addRow("Premostiť do:", m_trGap);
-		f2->addRow("Zjednodušenie:", m_trTol);
-		f2->addRow("Potlačiť o:", m_trForceLen);
-		sv->addWidget(g2);
-		auto* g3 = new QGroupBox("Zobrazenie");
-		auto* f3 = new QVBoxLayout(g3);
-		f3->addWidget(m_showPlanes);
-		f3->addWidget(m_cursorOn);
-		f3->addWidget(m_hoverOn);
-		sv->addWidget(g3);
-		auto* bb = new QDialogButtonBox(QDialogButtonBox::Close);
-		connect(bb, &QDialogButtonBox::rejected, m_settingsDlg, &QDialog::hide);
-		sv->addWidget(bb);
+		m_planeOpts = section("Nastavenia rovín", content, "planeOpts");
 	}
 
 	m_cursorLine1 = new QLabel(" ");
@@ -682,6 +718,7 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	v->addWidget(m_sectionPanel);
 	v->addWidget(m_spotPanel);
 	v->addWidget(m_pipePanel);
+	v->addWidget(m_planeOpts);
 	v->addWidget(m_selPanel);
 	v->addWidget(m_shapePanel);
 	v->addWidget(m_groundPanel);
@@ -693,6 +730,8 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	auto* outRow = new QHBoxLayout;
 	outRow->addWidget(btnDelRes);
 	outRow->addWidget(btnJoin);
+	outRow->addWidget(new QLabel("do"));
+	outRow->addWidget(m_joinDist);
 	outRow->addStretch();
 	outRow->addWidget(btnDxf);
 	v->addLayout(outRow);
@@ -778,16 +817,32 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		m_trAutoBox->setVisible(m_trAuto->isChecked());
 		const int ch = m_trChannels->currentData().toInt();
 		m_trIntField->setEnabled(ch == 0 || (ch & edgecore::CH_INTENSITY) != 0);
-		if (m_processing && traceMode())
-		{
-			traceDiscard();
-			setInfo(m_trManual->isChecked() ? QString("Klikaj <b>vrcholy</b> línie (Backspace = odobrať posledný, Enter = hotovo).")
-			                                : QString("Klikni <b>prvý bod</b> na línii%1.").arg(tracePickSection() ? " (hrubo, okno rezu sa otvorí po druhom kliku)" : ""));
-		}
 		adjustSize();
 	};
-	connect(m_trAuto, &QRadioButton::toggled, this, traceUi);
-	connect(m_trPickSection, &QRadioButton::toggled, this, traceUi);
+	// switching Auto / Ručne keeps the line: it goes on in the other mode
+	connect(m_trAuto, &QRadioButton::toggled, this, [this, traceUi](bool) {
+		traceUi();
+		if (!m_processing || !traceMode())
+			return;
+		if (m_tr.stage >= 2)
+			traceInfo(traceAuto() ? QString("<b>Auto</b> – línia pokračuje: klik za koniec = dosledovať tým smerom.")
+			                      : QString("<b>Ručne</b> – línia pokračuje: klik = vrchol pri bližšom konci."));
+		else
+		{
+			m_tr.stage = 0;
+			traceShow();
+			setInfo(traceAuto() ? QString("Klikni <b>prvý bod</b> na línii.") : QString("Klikaj <b>vrcholy</b> línie (Backspace = odobrať posledný, Enter = hotovo)."));
+		}
+	});
+	connect(m_trPickSection, &QRadioButton::toggled, this, [this, traceUi](bool) {
+		traceUi();
+		if (m_processing && traceMode() && m_tr.stage == 1)
+		{
+			m_tr.stage = 0;
+			traceShow();
+			setInfo("Klikni <b>prvý bod</b> na línii.");
+		}
+	});
 	connect(m_trChannels, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [traceUi](int) { traceUi(); });
 	connect(m_trForce, &QPushButton::clicked, this, &EdgeTool::traceForce);
 
@@ -1166,6 +1221,10 @@ void EdgeTool::updatePanels()
 	m_spotPanel->setVisible(t == T_SPOT);
 	m_pipePanel->setVisible(t == T_PIPE);
 	m_selPanel->setVisible(t == T_EDGE || t == T_SHAPE || t == T_ROOM || t == T_OPEN || t == T_DEV);
+	m_planeOpts->setVisible(t == T_EDGE || t == T_SHAPE || t == T_ROOM || t == T_OPEN || t == T_PLAN || t == T_DEV);
+	m_keepFirst->setVisible(t == T_EDGE || t == T_SHAPE);
+	m_split->setVisible(t == T_EDGE);
+	m_gap->setEnabled(t == T_EDGE && m_split->isChecked());
 	m_mergeNext->setVisible(t == T_EDGE || t == T_SHAPE || t == T_OPEN || t == T_DEV);
 	m_groundPanel->setVisible((m_family == F_PLANES && exterior()) || t == T_SPOT);
 	m_terrainOn->setVisible(m_family == F_PLANES);
@@ -1516,7 +1575,7 @@ void EdgeTool::onClickTimer()
 	}
 	D = CCVector3d(click[0], click[1], click[2]);
 	// lines: the exact point of the full cloud nearest to the clicked surface
-	if (currentTool() == T_TRACE && traceAuto())
+	if (currentTool() == T_TRACE)
 		if (edgecore::PointSource* src = traceSource())
 		{
 			std::vector<edgecore::TracePt> near3;
@@ -1723,6 +1782,7 @@ void EdgeTool::handleClick(const float clickIn[3])
 	{
 		m_step = 0;
 		m_A = edgecore::Plane{};
+		clearPreviews(); // the planes of a finished edge are not highlighted any more
 		refreshPlaneList();
 	}
 	refresh();
@@ -3469,6 +3529,8 @@ QString EdgeTool::traceStopText(int end) const
 		return "orezaná";
 	else if (s == "start")
 		return QString::fromUtf8("1. klik (sleduje sa len jedným smerom)");
+	else if (s == "hand")
+		return "ručne";
 	else
 		t = QString::fromStdString(s);
 	return QString("<font color='#c03030'>%1</font> (zhoda %2 %%3)")
@@ -3479,16 +3541,18 @@ QString EdgeTool::traceStopText(int end) const
 
 void EdgeTool::traceInfo(const QString& head)
 {
-	const bool stopped = m_tr.stage >= 2 && !m_tr.manual &&
+	const bool stopped = m_tr.stage >= 2 && m_tr.tplF.ok &&
 	                     ((m_tr.stop[0] == "lost" || m_tr.stop[0] == "turn" || m_tr.stop[0] == "no points") ||
 	                      (m_tr.stop[1] == "lost" || m_tr.stop[1] == "turn" || m_tr.stop[1] == "no points"));
 	m_trForce->setEnabled(stopped);
-	if (m_tr.manual)
+	if (!traceAuto() || !m_tr.tplF.ok)
 	{
-		setInfo(QString("%1<br>Ručná línia: %2 vrcholov, %3 m. Klik = ďalší vrchol, Backspace = odobrať posledný, <b>Enter</b> = hotovo.")
+		setInfo(QString("%1<br>Línia: %2 m, %3 ručných vrcholov. %4 Backspace = späť, <b>Enter</b> = hotovo.")
 		            .arg(head)
-		            .arg(m_tr.pts.size())
-		            .arg(polyLength(m_tr.pts), 0, 'f', 2));
+		            .arg(polyLength(m_tr.pts), 0, 'f', 2)
+		            .arg(std::count_if(m_tr.score.begin(), m_tr.score.end(), [](float s) { return s < 0; }))
+		            .arg(traceAuto() ? QString("Auto: klik za koniec = dosledovať tým smerom (profil sa naučí z posledného úseku).")
+		                             : QString("Klik = vrchol pri bližšom konci, prepnutie na Auto = sledovať ďalej samo.")));
 		return;
 	}
 	QString t = head;
@@ -3567,7 +3631,7 @@ void EdgeTool::traceShow()
 				m_trLines.push_back(pl);
 			}
 	// confidence of every station: green = sure, yellow = weaker, red = bridged / forced
-	if (!m_tr.manual && m_tr.score.size() == m_tr.pts.size() && !m_tr.pts.empty())
+	if (m_tr.score.size() == m_tr.pts.size() && !m_tr.pts.empty())
 	{
 		const float minS = float(m_trConf->value() / 100.0);
 		size_t n = 0;
@@ -3581,7 +3645,8 @@ void EdgeTool::traceShow()
 				{
 					m_trScoreCloud->addPoint(CCVector3(PointCoordinateType(L[k][0]), PointCoordinateType(L[k][1]), PointCoordinateType(L[k][2])));
 					const float s = m_tr.score[k];
-					m_trScoreCloud->addColor(s >= 0.8f ? ccColor::Rgba(40, 220, 60, 255) : (s >= minS ? ccColor::Rgba(250, 220, 0, 255) : ccColor::Rgba(240, 40, 40, 255)));
+					m_trScoreCloud->addColor(s < 0 ? ccColor::Rgba(40, 140, 255, 255) // clicked by hand
+					                               : (s >= 0.8f ? ccColor::Rgba(40, 220, 60, 255) : (s >= minS ? ccColor::Rgba(250, 220, 0, 255) : ccColor::Rgba(240, 40, 40, 255))));
 				}
 			m_trScoreCloud->copyGlobalShiftAndScale(*m_cloud);
 			m_trScoreCloud->showColors(true);
@@ -3599,7 +3664,7 @@ void EdgeTool::traceShow()
 	const ccColor::Rgba yellow(255, 255, 0, 255), orange(255, 120, 0, 255), red(255, 0, 0, 255);
 	if (m_tr.stage == 1)
 		marks.push_back({m_tr.p1, yellow});
-	else if (m_tr.stage >= 2 && !m_tr.pts.empty() && !m_tr.manual)
+	else if (m_tr.stage >= 2 && !m_tr.pts.empty() && !m_tr.manual && m_tr.tplF.ok)
 	{
 		const int n = int(m_tr.pts.size());
 		marks.push_back({m_tr.pts[size_t(std::max(0, std::min(n - 1, m_tr.seedA)))], yellow});
@@ -3612,7 +3677,7 @@ void EdgeTool::traceShow()
 		if (m_tr.stage == 3)
 			marks.push_back({m_tr.waitEnd ? m_tr.pts.back() : m_tr.pts.front(), orange});
 	}
-	else if (m_tr.manual && !m_tr.pts.empty())
+	else if (m_tr.stage >= 2 && !m_tr.pts.empty())
 		marks.push_back({m_tr.pts.back(), yellow});
 	if (!marks.empty())
 	{
@@ -3634,26 +3699,46 @@ void EdgeTool::traceShow()
 void EdgeTool::traceClick(const float click[3])
 {
 	const edgecore::Vertex Q = {click[0], click[1], click[2]};
-	// ---- manual: every click is a vertex
+	// ---- by hand: every click is a vertex (a new line, or at the nearer end of the current one)
 	if (!traceAuto())
 	{
 		tracePushUndo();
-		if (m_tr.stage < 2 || !m_tr.manual)
+		if (m_tr.stage < 2)
 		{
 			m_tr = TraceState{};
 			m_tr.manual = true;
 			m_tr.stage = 2;
-			m_tr.lines.resize(1);
+			m_tr.pts = {Q};
+			m_tr.lines = {{Q}};
+			m_tr.score = {-1.f};
+			m_tr.stop[0] = m_tr.stop[1] = "hand";
 		}
-		m_tr.pts.push_back(Q);
-		m_tr.lines[0].push_back(Q);
-		m_tr.score.push_back(1.f);
+		else
+			traceAddVertex(Q);
 		traceShow();
-		traceInfo(QString("Vrchol %1.").arg(m_tr.pts.size()));
+		traceInfo(QString("Vrchol pridaný."));
 		return;
 	}
-	if (m_tr.manual)
-		m_tr = TraceState{};
+	// ---- automatic on a line clicked by hand so far: its end teaches the profile
+	if (m_tr.stage >= 2 && !m_tr.tplF.ok)
+	{
+		if (m_tr.pts.size() < 2)
+		{
+			// one vertex: it is the first click of the automatic line
+			const edgecore::Vertex first = m_tr.pts.front();
+			tracePushUndo();
+			m_tr = TraceState{};
+			m_tr.p1 = first;
+			m_tr.stage = 1;
+		}
+		else
+		{
+			const int end = dist3(Q, m_tr.pts.back()) <= dist3(Q, m_tr.pts.front()) ? 1 : 0;
+			if (!traceTemplateFromEnd(end))
+				return;
+			m_tr.manual = false;
+		}
+	}
 	if (m_tr.stage == 0)
 	{
 		tracePushUndo();
@@ -3828,6 +3913,82 @@ void EdgeTool::traceStart(const edgecore::Vertex& a, const edgecore::Vertex& b, 
 	traceInfo(head);
 }
 
+void EdgeTool::traceAddVertex(const edgecore::Vertex& Q)
+{
+	auto& P = m_tr.pts;
+	if (P.empty())
+		return;
+	const int end = (P.size() < 2 || dist3(Q, P.back()) <= dist3(Q, P.front())) ? 1 : 0;
+	// the clicked point belongs to the followed line nearest to it; the others keep their offsets
+	size_t k = 0;
+	double best = 1e300;
+	for (size_t an = 0; an < m_tr.lines.size(); ++an)
+		if (!m_tr.lines[an].empty())
+		{
+			const double d = dist3(Q, end ? m_tr.lines[an].back() : m_tr.lines[an].front());
+			if (d < best)
+				best = d, k = an;
+		}
+	const edgecore::Vertex ref = m_tr.lines.empty() || m_tr.lines[k].empty() ? (end ? P.back() : P.front()) : (end ? m_tr.lines[k].back() : m_tr.lines[k].front());
+	auto shifted = [&](const edgecore::Vertex& e) { return edgecore::Vertex{Q[0] + e[0] - ref[0], Q[1] + e[1] - ref[1], Q[2] + e[2] - ref[2]}; };
+	if (end)
+	{
+		P.push_back(shifted(P.back()));
+		for (auto& L : m_tr.lines)
+			if (!L.empty())
+				L.push_back(shifted(L.back()));
+		m_tr.score.push_back(-1.f);
+	}
+	else
+	{
+		P.insert(P.begin(), shifted(P.front()));
+		for (auto& L : m_tr.lines)
+			if (!L.empty())
+				L.insert(L.begin(), shifted(L.front()));
+		m_tr.score.insert(m_tr.score.begin(), -1.f);
+		++m_tr.seedA, ++m_tr.seedB;
+	}
+	m_tr.stop[end] = "hand";
+	m_tr.stage = 2;
+}
+
+bool EdgeTool::traceTemplateFromEnd(int end)
+{
+	edgecore::PointSource* src = traceSource();
+	const auto& P = m_tr.pts;
+	if (!src || P.size() < 2)
+		return false;
+	const size_t n = P.size();
+	const edgecore::Vertex b = end ? P[n - 1] : P[0];
+	const edgecore::Vertex prev = end ? P[n - 2] : P[1];
+	const double L = dist3(prev, b);
+	if (L < 0.05)
+	{
+		setInfo("Posledný ručný úsek je príliš krátky na naučenie profilu – pridaj vrchol ďalej.");
+		return false;
+	}
+	// at most the last 0.6 m: the profile right at the end
+	const double use = std::min(L, 0.6);
+	const edgecore::Vertex a = {b[0] + (prev[0] - b[0]) * use / L, b[1] + (prev[1] - b[1]) * use / L, b[2] + (prev[2] - b[2]) * use / L};
+	edgecore::LineTraceParams p = traceParams();
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	if (m_trChannels->currentData().toInt() == 0)
+		p.channels = edgecore::chooseLineChannels(*src, a, b, p).channels;
+	const edgecore::LineTemplate T = edgecore::makeLineTemplate(*src, a, b, p);
+	QApplication::restoreOverrideCursor();
+	if (!T.ok)
+	{
+		setInfo("<font color='#c03030'>Z posledného úseku sa nedá naučiť profil línie (málo bodov) – pokračuj ručne.</font>");
+		return false;
+	}
+	// a template made toward the end travels away from the line at that end
+	if (end)
+		m_tr.tplF = T, m_tr.tplB = edgecore::mirroredTemplate(T);
+	else
+		m_tr.tplB = T, m_tr.tplF = edgecore::mirroredTemplate(T);
+	return true;
+}
+
 void EdgeTool::traceTrim(size_t seg, double t)
 {
 	auto& P = m_tr.pts;
@@ -3937,7 +4098,7 @@ void EdgeTool::traceContinue(int end, const edgecore::Vertex& Q)
 void EdgeTool::traceForce()
 {
 	edgecore::PointSource* src = traceSource();
-	if (!src || m_tr.stage != 2 || m_tr.manual || m_tr.pts.size() < 2)
+	if (!src || m_tr.stage != 2 || !m_tr.tplF.ok || m_tr.pts.size() < 2)
 		return;
 	auto bad = [](const std::string& s) { return s == "lost" || s == "turn" || s == "no points"; };
 	const int end = bad(m_tr.stop[1]) ? 1 : (bad(m_tr.stop[0]) ? 0 : -1);
@@ -4104,27 +4265,50 @@ void EdgeTool::traceFinish()
 	ccPolyline* single = nullptr;
 	QStringList msg;
 	std::vector<unsigned> hidden;
-	const bool arcs = m_trShape->currentIndex() == 1 && !m_tr.manual;
+	const bool arcs = m_trShape->currentIndex() == 1;
 	const double tol = std::max(0.005, m_trTol->value() / 100.0);
+	// vertices clicked by hand stay exactly where they are: the traced parts between them are
+	// simplified / fitted with arcs on their own
+	auto fitRun = [&](const std::vector<edgecore::Vertex>& run) {
+		std::vector<edgecore::ArcVertex> R;
+		if (run.size() <= 2)
+		{
+			for (const auto& v : run)
+				R.push_back({v, 0.0});
+			return R;
+		}
+		if (arcs)
+			return edgecore::fitLinesArcs(run, tol);
+		const std::vector<edgecore::Vertex> L = m_trTol->value() > 0 ? edgecore::simplifyPolyline(run, m_trTol->value() / 100.0) : run;
+		for (const auto& v : L)
+			R.push_back({v, 0.0});
+		return R;
+	};
 	for (size_t an = 0; an < nl; ++an)
 	{
 		const auto& src = m_tr.lines[an];
 		if (src.size() < 2)
 			continue;
 		const double len = polyLength(src);
-		bool closed = !m_tr.manual && src.size() > 3 && len > 2.0 && dist3(src.front(), src.back()) < 1.5 * double(p.step);
+		bool closed = src.size() > 3 && len > 2.0 && dist3(src.front(), src.back()) < 1.5 * double(p.step);
 		std::vector<edgecore::Vertex> base = src;
+		std::vector<bool> hard(base.size(), false);
+		for (size_t k = 0; k < base.size() && k < m_tr.score.size(); ++k)
+			hard[k] = m_tr.score[k] < 0;
 		if (closed)
-			base.push_back(base.front()); // the fit closes exactly
+			base.push_back(base.front()), hard.push_back(hard.front()); // the fit closes exactly
 		std::vector<edgecore::ArcVertex> A;
-		if (arcs)
-			A = edgecore::fitLinesArcs(base, tol);
-		else
-		{
-			const std::vector<edgecore::Vertex> L = (m_trTol->value() > 0 && !m_tr.manual) ? edgecore::simplifyPolyline(base, m_trTol->value() / 100.0) : base;
-			for (const auto& v : L)
-				A.push_back({v, 0.0});
-		}
+		size_t r0 = 0;
+		for (size_t k = 1; k < base.size(); ++k)
+			if (hard[k] || k + 1 == base.size())
+			{
+				const std::vector<edgecore::Vertex> run(base.begin() + std::ptrdiff_t(r0), base.begin() + std::ptrdiff_t(k + 1));
+				std::vector<edgecore::ArcVertex> R = fitRun(run);
+				if (!A.empty())
+					A.pop_back(); // the shared vertex comes again as the first one of this run
+				A.insert(A.end(), R.begin(), R.end());
+				r0 = k;
+			}
 		if (closed && A.size() > 2)
 			A.pop_back();
 		QStringList joined;
@@ -4181,7 +4365,7 @@ void EdgeTool::traceFinish()
 	addResult(result, newGroup, group);
 	pushResult({result->getUniqueID()}, 6, hidden);
 	m_app->dispToConsole(tag() + QString("Línia %1: %2").arg(m_lineCounter).arg(msg.join("; ")));
-	const bool manual = m_tr.manual;
+	const bool manual = !traceAuto();
 	traceDiscard();
 	setInfo(QString("Línia %1 uložená (%2). Klikni %3 ďalšej línie.").arg(m_lineCounter).arg(msg.join("; "), manual ? "prvý vrchol" : "<b>prvý bod</b>"));
 	m_app->updateUI();

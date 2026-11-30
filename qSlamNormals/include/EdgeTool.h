@@ -149,6 +149,8 @@ private:
 	void openSectionPicker();
 	void traceContinue(int end, const edgecore::Vertex& Q);
 	void traceForce();
+	void traceAddVertex(const edgecore::Vertex& Q);
+	bool traceTemplateFromEnd(int end);
 	void traceTrim(size_t seg, double t);
 	void tracePushUndo();
 	bool traceUndo();
@@ -361,6 +363,7 @@ private:
 	int m_lastHitX = 0, m_lastHitY = 0;
 	bool m_lastHitValid = false; //!< the next click sets the clip: 1 top, 2 bottom, 3 storey
 	QWidget* m_modeRow = nullptr;
+	QWidget* m_planeOpts = nullptr; //!< plane settings (collapsible section in the panel)
 	QWidget* m_roomPanel = nullptr;
 	QDoubleSpinBox* m_minWall = nullptr;
 	QCheckBox* m_roomCeiling = nullptr;

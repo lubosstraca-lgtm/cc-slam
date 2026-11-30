@@ -53,8 +53,9 @@ Výstup:
 
 ## Spoločné ovládanie nástrojov
 
-Každý nástroj je panel v rohu 3D okna. Hore je výber nástroja a **⚙** (nastavenia: roviny, zobrazenie,
-parametre sledovania línie). Pod ním:
+Každý nástroj je panel v rohu 3D okna. Hore je výber nástroja a **⚙ Zobrazenie** (vybrané roviny, 3D kurzor,
+zvýraznenie plochy). Nastavenia nástroja sú priamo v paneli v rozbaľovacích častiach so zvýrazneným nadpisom
+(*Nastavenia rovín*, *Parametre sledovania*), ktoré si pamätajú, či sú otvorené. Pod nimi:
 - **Vybrané** – roviny / steny, ktoré si klikol (Delete = odobrať označenú),
 - **Výsledky** – všetko, čo nástroj v tejto relácii vytvoril; ktorýkoľvek výsledok sa dá označiť a
   **Odstrániť** (zmaže sa aj z DB). *Späť* (Backspace) odstráni posledný.
@@ -75,7 +76,7 @@ okamžitý. Prvé spustenie na mračne pripraví pracovné mračno (voxel 2 cm).
 
 **Koplanárne časti:** stena rozdelená dverami, stĺpom alebo zárubňou je pre segmentáciu viac plôch.
 **Shift + klik** (alebo zaškrtnutie „Ďalší klik pridať k označenej rovine“) pridá kliknutú plochu k označenej
-rovine – prepočíta sa z bodov všetkých častí, v zozname má „(N častí)“. V ⚙ sa dá zapnúť aj automatické
+rovine – prepočíta sa z bodov všetkých častí, v zozname má „(N častí)“. V *Nastaveniach rovín* sa dá zapnúť aj automatické
 pripájanie všetkých koplanárnych častí (uhol do 2°, posun do 2 cm, do 2 m od roviny).
 
 **Orez výšky (stály):** v každom paneli (aj v menu) – body nad *vrchom* a pod *spodkom* sa skryjú vo všetkých
@@ -95,7 +96,8 @@ pôdorys; v exteriéri hrana a útvar s terénom.
 
 1. Klikni na bod prvej roviny (napr. podlaha), potom na druhú (napr. stena). Ich priesečník sa pridá ako
    polyline (vrstva HRANY), orezaný na úseky, kde majú body obe roviny (dvere hranu rozdelia).
-2. *Ponechať prvú rovinu* (⚙): podlahu stačí kliknúť raz a potom postupne steny.
+2. *Ponechať prvú rovinu* (Nastavenia rovín): podlahu stačí kliknúť raz a potom postupne steny. Bez nej
+   sa po vytvorení hrany zvýraznenie oboch rovín zruší.
 
 Typ hrany:
 - **Priamka** – každá plocha = jedna rovina, hrana = ich priesečník (úsečky).
@@ -141,8 +143,13 @@ prerušené pri dverách a prechodoch (medzera nad 0,3 m), spojené v rohoch do 
 
 ### Sledovanie línie
 
-Prepínač **Automaticky / Ručne**:
-- **Ručne:** každý klik = vrchol polylínie, Backspace odoberie posledný, Enter uloží.
+Prepínač **Automaticky / Ručne** sa dá prepnúť **kedykoľvek počas kreslenia** – línia pokračuje: časť sa
+nasleduje automaticky, ďalšia časť sa doklikne ručne a potom sa znova prepne na Auto.
+- **Ručne:** každý klik = vrchol polylínie pri bližšom konci rozpracovanej línie (alebo začiatok novej),
+  Backspace vráti posledný krok, Enter uloží. Ručné vrcholy sú modré a vo výsledku ostanú presne na mieste
+  (zjednodušenie a oblúky sa robia len na automatických úsekoch medzi nimi).
+- Po prepnutí na **Auto** klik za koniec dosleduje líniu tým smerom; ak bola línia doteraz len ručná, profil
+  sa naučí z jej posledného úseku (max. 0,6 m).
 - **Automaticky:** línia sa sleduje sama. Výber línie:
   - **v mračne** – 2 kliky priamo na línii (napr. na päte obrubníka),
   - **v reze** – 2 hrubé kliky pozdĺž línie, otvorí sa okno s priečnym rezom. V ňom sa presne kliknú
