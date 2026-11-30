@@ -3,6 +3,7 @@
 #include "CCCompat.h"
 #include "ProfileView.h"
 #include "SlamClip.h"
+#include "ScreenPick.h"
 #include "ArcMeta.h"
 
 // CloudCompare
@@ -1234,12 +1235,26 @@ void EdgeTool::fillGroundFields()
 	m_groundField->blockSignals(true);
 	m_groundField->clear();
 	int sel = -1;
+	bool cls2 = false;
+	//! the field holds class 2 (sampled: at most ~2 M values are read)
+	auto hasClass2 = [](ccPointCloud* pc, int idx) {
+		CCCoreLib::ScalarField* sf = cccompat::rawPtr(pc->getScalarField(idx));
+		const size_t n = sf ? sf->size() : 0, step = n / 2000000 + 1;
+		for (size_t i = 0; i < n; i += step)
+			if (std::lround(sf->getValue(unsigned(i))) == 2)
+				return true;
+		return false;
+	};
 	if (m_cloud)
 		for (unsigned i = 0; i < m_cloud->getNumberOfScalarFields(); ++i)
 		{
 			const QString name = QString::fromStdString(std::string(m_cloud->getScalarFieldName(int(i))));
 			m_groundField->addItem(name);
-			if (name == "SN Ground" || (sel < 0 && name.compare("Classification", Qt::CaseInsensitive) == 0))
+			// the standard terrain (Classification = 2, e.g. from SLAM ground / TreeSeg) wins over the
+			// older "SN Ground" field when it holds terrain
+			if (name.compare("Classification", Qt::CaseInsensitive) == 0 && hasClass2(m_cloud, int(i)))
+				sel = m_groundField->count() - 1, cls2 = true;
+			else if (name == "SN Ground" && !cls2)
 				sel = m_groundField->count() - 1;
 		}
 	if (sel >= 0)
@@ -1369,31 +1384,9 @@ void EdgeTool::fitPanel()
 void EdgeTool::blockAppDelete(bool block)
 {
 	if (block)
-	{
-		if (!m_blockedDelete.empty())
-			return;
-		QWidget* mw = m_app ? m_app->getMainWindow() : nullptr;
-		if (!mw)
-			return;
-		const QKeySequence del(Qt::Key_Delete);
-		for (QAction* a : mw->findChildren<QAction*>())
-		{
-			const QList<QKeySequence> keys = a->shortcuts();
-			if (!keys.contains(del))
-				continue;
-			m_blockedDelete.push_back({a, keys});
-			QList<QKeySequence> rest = keys;
-			rest.removeAll(del);
-			a->setShortcuts(rest);
-		}
-	}
+		m_delGuard.engage(m_app ? m_app->getMainWindow() : nullptr);
 	else
-	{
-		for (auto& b : m_blockedDelete)
-			if (b.first)
-				b.first->setShortcuts(b.second);
-		m_blockedDelete.clear();
-	}
+		m_delGuard.release();
 }
 
 void EdgeTool::openSettings()
@@ -1700,21 +1693,18 @@ void EdgeTool::onClickTimer()
 		click[0] = m_lastHit[0], click[1] = m_lastHit[1], click[2] = m_lastHit[2];
 		found = true;
 	}
-	for (int r = 0; !found && r <= 4; ++r)
-		for (int oy = -r; oy <= r && !found; ++oy)
-			for (int ox = -r; ox <= r && !found; ++ox)
-			{
-				if (std::max(std::abs(ox), std::abs(oy)) != r)
-					continue; // ring by ring, nearest pixels first
-				if (!(m_associatedWin->*GLWinAccess::click3DPos())(int((m_pressX + ox) * dpr), int((m_pressY + oy) * dpr), D, false))
-					continue;
-				const float q[3] = {float(D.x), float(D.y), float(D.z)};
-				if (nearCloud(q))
-				{
-					click[0] = q[0], click[1] = q[1], click[2] = q[2];
-					found = true;
-				}
-			}
+	if (!found)
+	{
+		CCVector3d Dp;
+		if (slamkit::depthPick(m_associatedWin, m_pressX, m_pressY, Dp, [&](const CCVector3d& d) {
+			    const float q[3] = {float(d.x), float(d.y), float(d.z)};
+			    return nearCloud(q);
+		    }))
+		{
+			click[0] = float(Dp.x), click[1] = float(Dp.y), click[2] = float(Dp.z);
+			found = true;
+		}
+	}
 	if (!found && m_lastHitValid && std::abs(m_pressX - m_lastHitX) + std::abs(m_pressY - m_lastHitY) <= 8)
 	{
 		click[0] = m_lastHit[0], click[1] = m_lastHit[1], click[2] = m_lastHit[2];

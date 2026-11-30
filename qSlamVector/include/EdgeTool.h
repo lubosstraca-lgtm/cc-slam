@@ -4,6 +4,7 @@
 #include "LineCore.h"
 #include "TraceCore.h"
 #include "WireCore.h"
+#include "KeyGuard.h"
 
 // CloudCompare
 #include <CCGeom.h>
@@ -388,7 +389,7 @@ private:
 	QDialog* m_settingsDlg = nullptr;
 	QWidget* m_content = nullptr;
 	class QScrollArea* m_scroll = nullptr;
-	std::vector<std::pair<QAction*, QList<QKeySequence>>> m_blockedDelete;
+	slamkit::DeleteGuard m_delGuard; //!< CloudCompare's Delete shortcut is off while the panel is open
 	slamclip::Panel* m_clipPanel = nullptr;
 	int m_clipPick = 0;
 	QTimer* m_clickTimer = nullptr;

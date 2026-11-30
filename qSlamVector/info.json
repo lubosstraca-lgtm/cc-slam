@@ -1,0 +1,16 @@
+{
+	"type": "Standard",
+	"name": "SLAM vectorization (edges, shapes, lines, DXF)",
+	"icon": ":/CC/plugin/qSlamVector/images/icon.png",
+	"description": "Vectorization of SLAM clouds: edges from two planes, shapes, rooms, openings, floor plans, line tracing (curbs, wall feet, markings), sections, spot heights, pipes, plane deviations, permanent height clip and DXF export.",
+	"authors": [
+		{
+			"name": "lubosstraca-lgtm"
+		}
+	],
+	"maintainers": [
+		{
+			"name": "lubosstraca-lgtm"
+		}
+	]
+}

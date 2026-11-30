@@ -1,5 +1,6 @@
 #include "GhostTool.h"
 #include "CCCompat.h"
+#include "ScreenPick.h"
 #include "CrossMapDialog.h"
 #include "GhostUtil.h"
 
@@ -260,6 +261,8 @@ void GhostTool::setCloud(ccPointCloud* pc)
 		m_groupID = 0;
 		m_trajID = 0; // the trajectory is cached in the local frame of the cloud
 	}
+	if (pc != m_cloud || (m_cloud && m_runIdx && m_cloud->size() == 0))
+		m_runIdx.reset();
 	m_cloud = pc;
 	m_clicks.clear();
 }
@@ -275,7 +278,7 @@ bool GhostTool::start()
 {
 	if (!m_associatedWin || !m_cloud)
 		return false;
-	m_cloudTimeField = ghostui::guessTimeField(m_cloud);
+	m_cloudTimeField = slamkit::guessTimeField(m_cloud);
 	if (m_cloudTimeField.isEmpty())
 	{
 		QMessageBox::warning(m_app->getMainWindow(), "Ghosty",
@@ -301,10 +304,13 @@ bool GhostTool::start()
 		m_marks->showColors(true);
 	}
 	ccGLWindowSignalEmitter* em = m_associatedWin->signalEmitter();
-	connect(em, &ccGLWindowSignalEmitter::itemPicked, this, &GhostTool::onItemPicked);
-	connect(em, &ccGLWindowSignalEmitter::leftButtonClicked, this, &GhostTool::onLeftButtonPressed);
-	connect(em, &ccGLWindowSignalEmitter::mouseMoved, this, &GhostTool::onMouseMoved);
-	connect(em, &ccGLWindowSignalEmitter::buttonReleased, this, &GhostTool::onButtonReleased);
+	Q_UNUSED(em);
+	if (!m_clicker)
+	{
+		m_clicker = new slamkit::ClickDetector(this);
+		m_clicker->onClick = [this](int x, int y) { onClick(x, y); };
+	}
+	m_clicker->attach(m_associatedWin);
 	m_associatedWin->setUnclosable(true);
 	m_associatedWin->addToOwnDB(m_marks);
 	applyInteraction();
@@ -335,6 +341,8 @@ void GhostTool::stop(bool accepted)
 	if (m_associatedWin)
 	{
 		m_associatedWin->signalEmitter()->disconnect(this);
+		if (m_clicker)
+			m_clicker->attach(nullptr);
 		if (m_marks)
 			m_associatedWin->removeFromOwnDB(m_marks);
 		m_associatedWin->setPickingMode(ccGLWindowInterface::DEFAULT_PICKING);
@@ -432,19 +440,9 @@ void GhostTool::applyInteraction()
 {
 	if (!m_associatedWin)
 		return;
-	if (m_planeType->currentIndex() == P_LINE)
-	{
-		// screen clicks only: no slow point picking on a big cloud
-		m_associatedWin->setPickingMode(ccGLWindowInterface::NO_PICKING);
-		m_associatedWin->setInteractionMode(ccGLWindowInterface::MODE_TRANSFORM_CAMERA | ccGLWindowInterface::INTERACT_SIG_LB_CLICKED |
-		                                    ccGLWindowInterface::INTERACT_SIG_MOUSE_MOVED | ccGLWindowInterface::INTERACT_SIG_BUTTON_RELEASED);
-	}
-	else
-	{
-		m_associatedWin->setPickingMode(ccGLWindowInterface::POINT_PICKING);
-		m_associatedWin->setInteractionMode(ccGLWindowInterface::MODE_TRANSFORM_CAMERA);
-	}
-	m_pressed = m_dragged = false;
+	// every mode: screen clicks + depth buffer (no slow point picking of CloudCompare on a big cloud)
+	m_associatedWin->setPickingMode(ccGLWindowInterface::NO_PICKING);
+	m_associatedWin->setInteractionMode(ccGLWindowInterface::MODE_TRANSFORM_CAMERA | slamkit::ClickDetector::interactionFlags());
 }
 
 void GhostTool::resetClicks()
@@ -566,67 +564,57 @@ bool GhostTool::screenToGround(int x, int y, CCVector3d& P, bool& fromAbove) con
 	return true;
 }
 
-void GhostTool::onLeftButtonPressed(int x, int y)
+void GhostTool::onClick(int x, int y)
 {
-	if (m_mapOpen || m_planeType->currentIndex() != P_LINE)
+	if (!m_cloud || m_mapOpen)
 		return;
-	m_pressed = true;
-	m_dragged = false;
-	m_pressX = x;
-	m_pressY = y;
-}
-
-void GhostTool::onMouseMoved(int x, int y, Qt::MouseButtons)
-{
-	if (m_pressed && (std::abs(x - m_pressX) > 4 || std::abs(y - m_pressY) > 4))
-		m_dragged = true; // a rotation, not a click
-}
-
-void GhostTool::onButtonReleased()
-{
-	if (!m_pressed)
-		return;
-	m_pressed = false;
-	if (m_dragged || m_mapOpen || m_planeType->currentIndex() != P_LINE)
-		return;
-	CCVector3d P;
-	bool above = true;
-	if (!screenToGround(m_pressX, m_pressY, P, above))
+	if (m_planeType->currentIndex() == P_LINE)
 	{
-		m_app->dispToConsole(tag() + "Klik sa nedá premietnuť do pôdorysu – prepni na pohľad zhora.", ccMainAppInterface::WRN_CONSOLE_MESSAGE);
+		CCVector3d P;
+		bool above = true;
+		if (!screenToGround(x, y, P, above))
+		{
+			m_app->dispToConsole(tag() + "Klik sa nedá premietnuť do pôdorysu – prepni na pohľad zhora.", ccMainAppInterface::WRN_CONSOLE_MESSAGE);
+			return;
+		}
+		addClick(P);
 		return;
 	}
-	addClick(P);
-}
-
-void GhostTool::onItemPicked(ccHObject* entity, unsigned subEntityID, int, int, const CCVector3& P, const CCVector3d&)
-{
-	if (!m_cloud || !entity || m_mapOpen || m_planeType->currentIndex() == P_LINE)
+	// the visible point under the click (depth buffer: instantaneous, also through the height clip)
+	CCVector3d P;
+	if (!slamkit::depthPick(m_associatedWin, x, y, P))
+	{
+		m_app->dispToConsole(tag() + "Pod kliknutím nie je žiadny bod – klikni priamo na mračno", ccMainAppInterface::WRN_CONSOLE_MESSAGE);
 		return;
+	}
 	if (m_planeType->currentIndex() == P_GHOSTS)
 	{
-		if (entity != m_cloud || subEntityID >= m_cloud->size())
+		// the ghost point itself (its GPS time gives the scanner position): nearest cloud point
+		if (!m_runIdx)
+		{
+			QApplication::setOverrideCursor(Qt::WaitCursor);
+			m_runIdx = std::make_unique<slamkit::RunIndex>(reinterpret_cast<const float*>(m_cloud->getPoint(0)), m_cloud->size(), 6.0);
+			m_runIdx->build();
+			QApplication::restoreOverrideCursor();
+		}
+		const double q[3] = {P.x, P.y, P.z};
+		size_t idx = m_runIdx->nearest(q, 0.05);
+		if (idx == SIZE_MAX)
+			idx = m_runIdx->nearest(q, 0.15);
+		if (idx == SIZE_MAX || idx >= m_cloud->size())
 		{
 			m_app->dispToConsole(tag() + "Klikni na bod mračna, ktoré nástroj spracúva", ccMainAppInterface::WRN_CONSOLE_MESSAGE);
 			return;
 		}
-		m_clicks.push_back(P.toDouble());
-		m_clickIdx.push_back(subEntityID);
-		showRay(subEntityID);
+		const CCVector3* Q = m_cloud->getPoint(unsigned(idx));
+		m_clicks.push_back(Q->toDouble());
+		m_clickIdx.push_back(uint32_t(idx));
+		showRay(uint32_t(idx));
 		showMarks();
 		updateInfo();
 		return;
 	}
-	// the click in the local frame of OUR cloud (the user may click another cloud)
-	CCVector3d L = P.toDouble();
-	if (entity != m_cloud)
-	{
-		ccGenericPointCloud* other = ccHObjectCaster::ToGenericPointCloud(entity);
-		if (!other)
-			return;
-		L = m_cloud->toLocal3d(other->toGlobal3d(P));
-	}
-	addClick(L);
+	addClick(P);
 }
 
 void GhostTool::addClick(const CCVector3d& P)
@@ -675,26 +663,15 @@ bool GhostTool::ensureTrajectory(QString& error)
 	}
 	if (id == m_trajID && traj->size() == m_trajSize && m_traj.size() >= 2)
 		return true;
-	const QString field = ghostui::guessTimeField(traj);
-	CCCoreLib::ScalarField* tsf = cccompat::sfByName(traj, field.toStdString());
-	if (!tsf)
+	const QString field = slamkit::guessTimeField(traj);
+	if (field.isEmpty())
 	{
 		error = QString("Trajektória '%1' nemá pole GPS času.").arg(traj->getName());
 		return false;
 	}
+	// trajectory in the LOCAL frame of the cloud (both may have different global shifts)
 	ghost::Trajectory T;
-	const unsigned m = traj->size();
-	T.t.resize(m), T.x.resize(m), T.y.resize(m), T.z.resize(m);
-	for (unsigned i = 0; i < m; ++i)
-	{
-		// trajectory in the LOCAL frame of the cloud (both may have different global shifts)
-		const CCVector3d L = m_cloud->toLocal3d(traj->toGlobal3d(*traj->getPoint(i)));
-		T.t[i] = tsf->getValue(i); // double, the field offset included
-		T.x[i] = L.x;
-		T.y[i] = L.y;
-		T.z[i] = L.z;
-	}
-	if (!T.prepare())
+	if (!slamkit::loadTrajectory(traj, field, m_cloud, T))
 	{
 		error = QString("Trajektória '%1' má menej ako 2 platné polohy.").arg(traj->getName());
 		return false;

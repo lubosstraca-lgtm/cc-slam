@@ -93,6 +93,9 @@ public:
 
 	treeseg::Params params() const;
 
+	//! the cloud already has terrain from the SLAM ground plugin (Classification = 2): it is
+	//! preselected as the terrain source (same cloud, no height alignment)
+	void preferClassifiedGround(ccPointCloud* pc);
 	//! external ground (nullptr = terrain from the SLAM cloud)
 	ccPointCloud* groundCloud() const;
 	QString groundField() const;

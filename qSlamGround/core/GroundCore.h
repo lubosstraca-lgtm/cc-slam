@@ -33,6 +33,9 @@ struct Params
 	double minLevelArea = 25.0;
 	//! scanner positions (trajectory, local coordinates of the cloud); optional
 	const std::vector<std::array<double, 3>>* trajectory = nullptr;
+	//! points to leave out (e.g. noise: reflections / ghosts of Classification 7 or 18): they do not
+	//! shape the terrain model and are never terrain (their height above ground is still computed)
+	std::function<bool(size_t)> skip;
 };
 
 //! terrain from another source (e.g. classified airborne lidar), same coordinates as the cloud

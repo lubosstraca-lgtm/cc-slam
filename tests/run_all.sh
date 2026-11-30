@@ -1,0 +1,37 @@
+#!/bin/bash
+# Builds and runs the standalone engine tests of all plugins (pure C++17, no CloudCompare / Qt).
+# Used by CI (.github/workflows/build.yml); run locally from the repository root: tests/run_all.sh
+set -euo pipefail
+cd "$(dirname "$0")/.."
+OUT=${OUT:-/tmp/slam-tests}
+mkdir -p "$OUT"
+CXX="${CXX:-g++} -O2 -std=c++17 -pthread -Wall -Wextra -Werror -Islamkit/core"
+SK=slamkit/core
+N=qSlamNormals/core V=qSlamVector/core G=qSlamGround/core H=qGhostFilter/core T=qTreeSeg/core
+
+build() { local name=$1; shift; echo "--- $name"; $CXX "$@" -o "$OUT/$name"; }
+run() { build "$@"; "$OUT/$1" > "$OUT/$1.log" 2>&1 || { tail -20 "$OUT/$1.log"; exit 1; }; tail -1 "$OUT/$1.log"; }
+
+# SLAM normals
+build normals_core -I$N tests/normals/run_core.cpp $N/SlamNormalsCore.cpp $SK/Voxel.cpp
+# SLAM vectorization
+build vector_edge -I$V tests/vector/run_edge.cpp $V/EdgeCore.cpp
+build vector_shape -I$V tests/vector/run_shape.cpp $V/EdgeCore.cpp
+run vector_join -I$V tests/vector/run_join.cpp $V/EdgeCore.cpp $V/EdgeDxf.cpp
+run vector_arcs -I$V tests/vector/run_arcs.cpp $V/EdgeCore.cpp $V/EdgeDxf.cpp
+build vector_dev -I$V tests/vector/run_dev.cpp $V/EdgeCore.cpp
+build vector_room -I$V tests/vector/run_room.cpp $V/EdgeCore.cpp
+build vector_open -I$V tests/vector/run_open.cpp $V/EdgeCore.cpp
+run vector_trace -I$V tests/vector/run_trace.cpp $V/LineCore.cpp $V/TraceCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
+run vector_wire -I$V tests/vector/run_wire.cpp $V/WireCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
+run vector_shape2 -I$V tests/vector/run_shape2.cpp $V/EdgeCore.cpp
+# SLAM ground (terrain levels; the terrain edge tool of the vectorization)
+run ground -I$V -I$G tests/ground/run_ground.cpp $V/EdgeCore.cpp $G/GroundCore.cpp
+# Ghost filter
+run ghosts_core -I$H tests/ghosts/run_core.cpp $H/GhostCore.cpp $SK/Trajectory.cpp
+build ghosts_file -I$H tests/ghosts/run_file.cpp $H/GhostCore.cpp $SK/Trajectory.cpp
+# TreeSeg (console app, needs data: built only)
+build treeseg_cli -I$T tests/treeseg/treeseg_cli.cpp $T/TreeSegCore.cpp $T/TreeSegDxf.cpp
+# slamkit
+run slamkit -I$SK tests/slamkit/run_slamkit.cpp $SK/RunIndex.cpp $SK/Trajectory.cpp $SK/Voxel.cpp
+echo "all engine tests passed"

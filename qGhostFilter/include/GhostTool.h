@@ -1,12 +1,15 @@
 #pragma once
 
 #include "GhostCore.h"
+#include "RunIndex.h"
+#include "ScreenPick.h"
 
 // CloudCompare
 #include <CCGeom.h>
 #include <ccOverlayDialog.h>
 
 // std
+#include <memory>
 #include <set>
 #include <utility>
 #include <vector>
@@ -62,10 +65,8 @@ private:
 		size_t count = 0;
 	};
 
-	void onItemPicked(ccHObject* entity, unsigned subEntityID, int x, int y, const CCVector3& P, const CCVector3d& uvw);
-	void onLeftButtonPressed(int x, int y);
-	void onMouseMoved(int x, int y, Qt::MouseButtons buttons);
-	void onButtonReleased();
+	//! a single click in the 3D view (slamkit::ClickDetector): plan line, depth-buffer pick or ghost point
+	void onClick(int x, int y);
 	bool screenToGround(int x, int y, CCVector3d& P, bool& fromAbove) const;
 	void addClick(const CCVector3d& P);
 	int clicksNeeded() const;
@@ -114,8 +115,10 @@ private:
 	double m_zRef = 0;                //!< height of the plan-view clicks
 
 	// screen click (press + release without dragging)
-	bool m_pressed = false, m_dragged = false;
-	int m_pressX = 0, m_pressY = 0;
+	slamkit::ClickDetector* m_clicker = nullptr;
+	//! runs of the cloud per 6 m tile: the clicked ghost point is found without CloudCompare's slow
+	//! point picking (built at the first ghost click)
+	std::unique_ptr<slamkit::RunIndex> m_runIdx;
 
 	// trajectory in the local frame of the cloud (cached)
 	ghost::Trajectory m_traj;

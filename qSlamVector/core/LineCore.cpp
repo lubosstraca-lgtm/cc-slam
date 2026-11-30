@@ -486,104 +486,21 @@ TileSource::TileSource(Access a, double voxel, double tile, size_t maxTiles)
     : m_a(std::move(a))
     , m_voxel(std::max(0.002, voxel))
     , m_tile(std::max(1.0, tile))
+    , m_runs(m_a.xyz, m_a.n, m_tile)
     , m_gn(int(std::ceil(std::max(1.0, tile) / 0.25)))
     , m_maxTiles(std::max<size_t>(9, maxTiles))
 {
 }
 
-void TileSource::buildRuns() const
-{
-	m_runsReady = true;
-	const size_t n = m_a.n;
-	const float* X = m_a.xyz;
-	if (!X || n == 0)
-	{
-		m_runsUseless = true;
-		return;
-	}
-	const unsigned nt = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
-	std::vector<std::unordered_map<int64_t, std::vector<std::pair<size_t, size_t>>>> part(nt);
-	std::vector<size_t> count(nt, 0);
-	std::vector<char> gaveUp(nt, 0);
-	const size_t limit = n / 16 + 10000; // more runs than this: the order is too random to help
-	auto work = [&](unsigned t) {
-		const size_t i0 = n * t / nt, i1 = n * (t + 1) / nt;
-		auto& M = part[t];
-		int64_t cur = 0;
-		size_t start = i0;
-		bool open = false;
-		for (size_t i = i0; i < i1; ++i)
-		{
-			const int64_t k = key(int(std::floor(X[3 * i] / m_tile)), int(std::floor(X[3 * i + 1] / m_tile)));
-			if (open && k == cur)
-				continue;
-			if (open)
-			{
-				M[cur].push_back({start, i});
-				if (++count[t] > limit / nt + 1000)
-				{
-					gaveUp[t] = 1; // useless, give up early (its runs are incomplete: never used)
-					return;
-				}
-			}
-			cur = k, start = i, open = true;
-		}
-		if (open)
-			M[cur].push_back({start, i1}), ++count[t];
-	};
-	std::vector<std::thread> th;
-	for (unsigned t = 1; t < nt; ++t)
-		th.emplace_back(work, t);
-	work(0);
-	for (auto& t : th)
-		t.join();
-	size_t total = 0;
-	for (size_t c : count)
-		total += c;
-	if (total > limit || std::find(gaveUp.begin(), gaveUp.end(), 1) != gaveUp.end())
-	{
-		m_runsUseless = true;
-		return;
-	}
-	for (auto& M : part)
-		for (auto& kv : M)
-		{
-			auto& dst = m_runs[kv.first];
-			dst.insert(dst.end(), kv.second.begin(), kv.second.end());
-		}
-}
 
 bool TileSource::runsUsable() const
 {
-	if (!m_runsReady)
-		buildRuns();
-	return !m_runsUseless;
+	return m_runs.usable();
 }
 
 void TileSource::forEachIn(double x0, double y0, double x1, double y1, const std::function<void(size_t)>& f) const
 {
-	const float* X = m_a.xyz;
-	auto inside = [&](size_t i) { return X[3 * i] >= x0 && X[3 * i] <= x1 && X[3 * i + 1] >= y0 && X[3 * i + 1] <= y1; };
-	if (!runsUsable())
-	{
-		for (size_t i = 0; i < m_a.n; ++i)
-			if (inside(i))
-				f(i);
-		return;
-	}
-	const int tx0 = int(std::floor(x0 / m_tile)), tx1 = int(std::floor(x1 / m_tile));
-	const int ty0 = int(std::floor(y0 / m_tile)), ty1 = int(std::floor(y1 / m_tile));
-	for (int ty = ty0; ty <= ty1; ++ty)
-		for (int tx = tx0; tx <= tx1; ++tx)
-		{
-			auto it = m_runs.find(key(tx, ty));
-			if (it == m_runs.end())
-				continue;
-			for (const auto& r : it->second)
-				for (size_t i = r.first; i < r.second; ++i)
-					if (inside(i))
-						f(i);
-		}
+	m_runs.forEachIn(x0, y0, x1, y1, f);
 }
 
 void TileSource::build(int tx, int ty) const
@@ -651,9 +568,8 @@ void TileSource::build(int tx, int ty) const
 	auto finish = [&](size_t s) {
 		if (runs)
 		{
-			auto it = m_runs.find(key(want[s].first, want[s].second));
-			if (it != m_runs.end())
-				for (const auto& r : it->second)
+			if (const auto* runsOfTile = m_runs.runsOfTile(want[s].first, want[s].second))
+				for (const auto& r : *runsOfTile)
 					for (size_t i = r.first; i < r.second; ++i)
 						take(i, s, want[s].first, want[s].second);
 		}

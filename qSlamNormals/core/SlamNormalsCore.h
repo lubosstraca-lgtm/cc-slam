@@ -18,6 +18,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+
+#include "Progress.h"
+#include "Trajectory.h"
 #include <string>
 #include <vector>
 
@@ -45,11 +48,8 @@ struct Params
 };
 
 //! scanner trajectory, in the SAME local frame as the cloud coordinates; any time order
-struct Trajectory
-{
-	std::vector<double> t;
-	std::vector<double> x, y, z;
-};
+//! (slamkit/core/Trajectory.h; only t, x, y, z are used here)
+using Trajectory = slamkit::Trajectory;
 
 struct Input
 {
@@ -96,7 +96,7 @@ struct Report
 };
 
 //! progress(stage, fraction 0..1); return false to cancel
-using Progress = std::function<bool(const char* stage, double fraction)>;
+using Progress = slamkit::Progress;
 
 bool compute(const Input& in, const Params& p, Output& out, Report& rep, const Progress& progress = {});
 

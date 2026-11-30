@@ -1,4 +1,6 @@
 #include "qTreeSeg.h"
+#include "BuildInfo.h"
+#include "CloudUtil.h"
 #include "TreeSegCore.h"
 #include "TreeSegDialog.h"
 #include "TreeSegDxf.h"
@@ -94,32 +96,7 @@ namespace
 
 int setSF(ccPointCloud* pc, const char* name, size_t n, const std::function<ScalarType(size_t)>& val)
 {
-	int old = pc->getScalarFieldIndexByName(name);
-	if (old >= 0)
-		pc->deleteScalarField(old);
-#ifdef TREESEG_CC_SHARED_SF
-	auto sf = std::make_shared<ccScalarField>(name); // CloudCompare 2.14.beta and newer
-	if (!sf->resizeSafe(n))
-		return -1;
-	for (size_t i = 0; i < n; ++i)
-		sf->setValue(i, val(i));
-	sf->computeMinAndMax();
-	return pc->addScalarField(sf);
-#else
-	auto* sf = new ccScalarField(name);
-	if (!sf->resizeSafe(n))
-	{
-		sf->release();
-		return -1;
-	}
-	for (size_t i = 0; i < n; ++i)
-		sf->setValue(i, val(i));
-	sf->computeMinAndMax();
-	int idx = pc->addScalarField(sf);
-	if (idx < 0)
-		sf->release();
-	return idx;
-#endif
+	return cccompat::setScalarFieldFn(pc, name, n, val);
 }
 
 // the cloud's local coordinates as packed floats (used in place, no copy)
@@ -265,6 +242,56 @@ void applyScalarFields(ccPointCloud* pc, const treeseg::Result& result, bool add
 // ASPRS LAS classification (scalar field 'Classification', exported to LAS/LAZ as the class of the
 // point). Classes the cloud already has from 6 up (buildings, water, ...) are kept.
 // ids / cls / hag: values of this cloud's points (hag may be null: from the field or computed)
+//! terrain of the SLAM ground plugin (qSlamGround) in this cloud: Classification = 2 is the
+//! common terrain of all SLAM plugins (TreeSeg keeps it and never makes new class 2 points)
+bool hasSlamGround(const ccPointCloud* pc)
+{
+	return pc && pc->getMetaData("Ground.Source").toString() == "qSlamGround" && pc->getScalarFieldIndexByName("Classification") >= 0;
+}
+
+//! the result made compatible with the other SLAM plugins:
+//!  - noise (Classification 7 / 18, e.g. reflections removed by the Ghost filter) never belongs to a tree
+//!  - with terrain from the SLAM ground plugin: TreeClass "terrain" = exactly its class 2 points
+void applyGroundContract(ccMainAppInterface* app, const std::vector<ccPointCloud*>& clouds, const std::vector<size_t>& offset,
+                         treeseg::Result& r)
+{
+	size_t noise = 0, fixed = 0;
+	for (size_t k = 0; k < clouds.size(); ++k)
+	{
+		CCCoreLib::ScalarField* sf = getSF(clouds[k], "Classification");
+		if (!sf)
+			continue;
+		const bool slamGround = hasSlamGround(clouds[k]);
+		const size_t off = offset[k], m = clouds[k]->size();
+		for (size_t i = 0; i < m && off + i < r.treeId.size(); ++i)
+		{
+			const long c = std::lround(sf->getValue(unsigned(i)));
+			int32_t& id = r.treeId[off + i];
+			uint8_t* cls = r.cls.size() == r.treeId.size() ? &r.cls[off + i] : nullptr;
+			if (c == 7 || c == 18)
+			{
+				if (id > 0 || (cls && *cls))
+					++noise;
+				id = 0;
+				if (cls)
+					*cls = treeseg::CLS_UNCLASSIFIED;
+				continue;
+			}
+			if (!slamGround || !cls)
+				continue;
+			if (c == 2 && id == 0 && *cls != treeseg::CLS_GROUND)
+				*cls = treeseg::CLS_GROUND, ++fixed;
+			else if (c != 2 && *cls == treeseg::CLS_GROUND)
+				*cls = treeseg::CLS_UNCLASSIFIED, ++fixed;
+		}
+	}
+	if (app && (noise || fixed))
+		app->dispToConsole(QString("[TreeSeg] Zjednotenie s ostatnými pluginmi: %1 bodov šumu (trieda 7 / 18) vyradených zo stromov, "
+		                           "%2 bodov terénu zosúladených s klasifikáciou SLAM terén")
+		                       .arg(noise)
+		                       .arg(fixed));
+}
+
 void writeLasClassification(ccMainAppInterface* app, ccPointCloud* pc, const int32_t* ids, const uint8_t* cls, bool hasCls,
                             const float* hagIn = nullptr)
 {
@@ -299,13 +326,17 @@ void writeLasClassification(ccMainAppInterface* app, ccPointCloud* pc, const int
 			old[i] = so->getValue(unsigned(i));
 	}
 	size_t count[6] = {0, 0, 0, 0, 0, 0}, kept = 0;
+	// terrain of the SLAM ground plugin: its class 2 stays, TreeSeg makes no new class 2
+	const bool slamGround = hasSlamGround(pc) && !old.empty();
 	setSF(pc, "Classification", n, [&](size_t i) {
-		if (!old.empty() && std::isfinite(old[i]) && old[i] >= 6)
+		if (!old.empty() && std::isfinite(old[i]) && (old[i] >= 6 || (slamGround && std::lround(old[i]) == 2)))
 		{
 			++kept;
 			return old[i];
 		}
 		uint8_t c = treeseg::lasClass(hasCls ? cls[i] : uint8_t(ids[i] > 0 ? treeseg::CLS_CROWN : 0), ids[i], hag[i]);
+		if (slamGround && c == 2)
+			c = 1;
 		count[c]++;
 		return ScalarType(c);
 	});
@@ -613,6 +644,7 @@ struct CommandTreeSeg : public ccCommandLineInterface::Command
 				cmd.print("[TreeSeg] " + line);
 			if (r.cancelled || r.treeId.size() != J.n)
 				return cmd.error("Segmentation failed");
+			applyGroundContract(nullptr, J.clouds, J.offset, r);
 			for (size_t k = 0; k < J.clouds.size(); ++k)
 			{
 				const size_t off = J.offset[k];
@@ -743,6 +775,9 @@ bool collectGround(ccMainAppInterface* m_app, const Joint& J, ccPointCloud* gc, 
 	eg = treeseg::ExternalGround();
 	if (!gc)
 		return true;
+	// terrain classified in the cloud itself (SLAM ground plugin, drone data): no vertical offset
+	if (std::find(J.clouds.begin(), J.clouds.end(), gc) != J.clouds.end())
+		align = false;
 	int sfIdx = gc->getScalarFieldIndexByName(field.toStdString());
 	if (sfIdx < 0)
 	{
@@ -840,14 +875,7 @@ bool segmentJoint(ccMainAppInterface* m_app, const Joint& J, const TreeSegDialog
 	return true;
 }
 
-std::vector<ccPointCloud*> selectedClouds(ccMainAppInterface* app)
-{
-	std::vector<ccPointCloud*> clouds;
-	for (ccHObject* e : app->getSelectedEntities())
-		if (e && e->isA(CC_TYPES::POINT_CLOUD))
-			clouds.push_back(ccHObjectCaster::ToPointCloud(e));
-	return clouds;
-}
+using slamkit::selectedClouds;
 
 } // namespace
 
@@ -875,6 +903,8 @@ void qTreeSeg::doSegmentation()
 	std::vector<ccPointCloud*> groundCandidates = groundCandidatesFor(m_app, {});
 	TreeSegDialog dlg(m_app->getMainWindow(), groundCandidates);
 	dlg.setCloudCount(int(clouds.size()));
+	if (clouds.size() == 1 && hasSlamGround(clouds.front()))
+		dlg.preferClassifiedGround(clouds.front());
 	if (!dlg.exec())
 		return;
 	dlg.saveSettings();
@@ -908,6 +938,7 @@ void qTreeSeg::doSegmentation()
 		treeseg::Result result;
 		if (!segmentJoint(m_app, J, dlg, result))
 			return;
+		applyGroundContract(m_app, J.clouds, J.offset, result);
 		for (size_t k = 0; k < J.clouds.size(); ++k)
 		{
 			const size_t off = J.offset[k];
@@ -1247,6 +1278,7 @@ void qTreeSeg::doBatch()
 				stopAll = true;
 			return false;
 		}
+		applyGroundContract(m_app, J.clouds, J.offset, result);
 		for (size_t k = 0; k < J.clouds.size(); ++k)
 		{
 			const size_t off = J.offset[k];

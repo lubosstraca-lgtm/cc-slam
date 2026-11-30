@@ -248,6 +248,8 @@ Result classify(const float* xyz, size_t n, const NormalZ& normalZ, const Params
 		any[size_t(c)] = 1;
 		if (useN && std::fabs(normalZ(i)) < minNz)
 			continue;
+		if (p.skip && p.skip(i))
+			continue;
 		const float z = xyz[3 * i + 2];
 		if (cnt[size_t(c)] < 255)
 			++cnt[size_t(c)];
@@ -572,7 +574,7 @@ Result classify(const float* xyz, size_t n, const NormalZ& normalZ, const Params
 		{
 			const float h = xyz[3 * i + 2] - D.height(xyz[3 * i], xyz[3 * i + 1]);
 			R.hag[i] = h;
-			if (h <= float(p.tolerance) && h >= -float(p.below) && (!useN || std::fabs(normalZ(i)) >= minNz))
+			if (h <= float(p.tolerance) && h >= -float(p.below) && (!useN || std::fabs(normalZ(i)) >= minNz) && !(p.skip && p.skip(i)))
 			{
 				R.ground[i] = 1;
 				++local;

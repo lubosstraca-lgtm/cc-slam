@@ -10,25 +10,17 @@
 #include <functional>
 #include <vector>
 
+#include "Progress.h"
+#include "Trajectory.h"
+
 namespace ghost
 {
 
-//! progress callback: stage text, fraction 0..1; returns false to cancel
-using Progress = std::function<bool(const char* stage, double fraction)>;
+//! progress callback (slamkit/core/Progress.h)
+using Progress = slamkit::Progress;
 
-//! scanner trajectory: positions over time, in the local frame of the cloud
-struct Trajectory
-{
-	std::vector<double> t, x, y, z;
-	//! a gap longer than this (time units) is not interpolated; set by prepare()
-	double maxGap = 0.0;
-
-	//! sorts by time, drops duplicate times, sets maxGap (20x the median step); false if < 2 poses
-	bool prepare();
-	//! interpolated position at time tq; hint speeds up nearly ordered queries; false outside / in a gap
-	bool poseAt(double tq, size_t& hint, double out[3]) const;
-	size_t size() const { return t.size(); }
-};
+//! scanner trajectory (slamkit/core/Trajectory.h)
+using Trajectory = slamkit::Trajectory;
 
 //! plane with an orthonormal frame: o origin, u / v in-plane axes, n normal
 struct Plane

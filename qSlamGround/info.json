@@ -1,0 +1,16 @@
+{
+	"type": "Standard",
+	"name": "SLAM ground classification",
+	"icon": ":/CC/plugin/qSlamGround/images/icon.png",
+	"description": "Ground classification for SLAM clouds (several terrain levels, trajectory, normals): writes Classification = 2 and HeightAboveGround, used by TreeSeg, SLAM vectorization and the other SLAM plugins.",
+	"authors": [
+		{
+			"name": "lubosstraca-lgtm"
+		}
+	],
+	"maintainers": [
+		{
+			"name": "lubosstraca-lgtm"
+		}
+	]
+}

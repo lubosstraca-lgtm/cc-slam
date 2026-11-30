@@ -31,15 +31,7 @@ void diagLog(const QString& line)
 
 CCCoreLib::ScalarField* getSF(ccPointCloud* pc, const char* name)
 {
-	int idx = pc->getScalarFieldIndexByName(name);
-	if (idx < 0) // e.g. 'intensity' from PLY / text files
-		for (unsigned i = 0; i < pc->getNumberOfScalarFields(); ++i)
-			if (QString::fromStdString(pc->getScalarFieldName(int(i))).compare(QString(name), Qt::CaseInsensitive) == 0)
-			{
-				idx = int(i);
-				break;
-			}
-	return idx >= 0 ? rawPtr(pc->getScalarField(idx)) : nullptr;
+	return cccompat::sfByName(pc, name);
 }
 
 // Runs job(progress) in a worker thread while the GUI shows a progress dialog.

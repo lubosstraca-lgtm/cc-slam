@@ -1,5 +1,7 @@
 #include "TreeSegDialog.h"
 
+#include <algorithm>
+
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
@@ -877,6 +879,23 @@ treeseg::Params TreeSegDialog::params() const
 bool TreeSegDialog::useIntensity() const { return m_useIntensity->isChecked(); }
 
 bool TreeSegDialog::addHeightField() const { return m_addHag->isChecked(); }
+
+void TreeSegDialog::preferClassifiedGround(ccPointCloud* pc)
+{
+	const auto it = std::find(m_groundCandidates.begin(), m_groundCandidates.end(), pc);
+	if (!pc || it == m_groundCandidates.end())
+		return;
+	m_terrainExt->setChecked(true);
+	m_groundCloud->setCurrentIndex(int(it - m_groundCandidates.begin()));
+	const int f = m_groundField->findText("Classification");
+	if (f >= 0)
+		m_groundField->setCurrentIndex(f);
+	else
+		m_groundField->setEditText("Classification");
+	m_groundClass->setValue(2);
+	m_groundAlign->setChecked(false); // the same cloud: no vertical offset
+	m_terrainExt->setToolTip(m_terrainExt->toolTip() + QString::fromUtf8("\n\nMračno má terén z pluginu SLAM terén (Classification = 2) – predvolene sa použije on."));
+}
 
 ccPointCloud* TreeSegDialog::groundCloud() const
 {

@@ -1,8 +1,8 @@
 // Test harness: treeseg_cli in.bin out_prefix [key=value ...]
 // in.bin: uint64 n, then n*3 double (x,y,z)
 // in.f32: uint64 n, 3 double origin, then n*3 float (x,y,z relative to the origin)
-#include "../qTreeSeg/core/TreeSegCore.h"
-#include "../qTreeSeg/core/TreeSegDxf.h"
+#include "TreeSegCore.h"
+#include "TreeSegDxf.h"
 #include <chrono>
 #include <cstdio>
 #include <cstring>

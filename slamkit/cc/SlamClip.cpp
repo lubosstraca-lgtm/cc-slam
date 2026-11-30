@@ -1,5 +1,8 @@
 #include "SlamClip.h"
 
+#include <QApplication>
+#include <QVariantMap>
+
 // CloudCompare
 #include <ccHObject.h>
 #include <ccMainAppInterface.h>
@@ -21,9 +24,52 @@
 namespace slamclip
 {
 
+// The state is shared by every plugin DLL (each has its own copy of this code): it lives in a
+// dynamic property of the application, read back when another DLL changed it (revision counter).
+namespace
+{
+const char* kProp = "slamkit.slamclip";
+int s_rev = -1;
+
+void loadShared(State& s)
+{
+	const QVariantMap m = qApp ? qApp->property(kProp).toMap() : QVariantMap();
+	const int rev = m.value("rev", -1).toInt();
+	if (rev < 0 || rev == s_rev)
+		return;
+	s_rev = rev;
+	s.on = m.value("on").toBool();
+	s.useBottom = m.value("useBottom", true).toBool();
+	s.useTop = m.value("useTop", true).toBool();
+	s.bottom = m.value("bottom").toDouble();
+	s.top = m.value("top").toDouble();
+	s.storey = m.value("storey", 2.4).toDouble();
+	s.initialised = m.value("initialised").toBool();
+}
+
+void saveShared(const State& s)
+{
+	if (!qApp)
+		return;
+	const int rev = qApp->property(kProp).toMap().value("rev", 0).toInt() + 1;
+	QVariantMap m;
+	m["rev"] = rev;
+	m["on"] = s.on;
+	m["useBottom"] = s.useBottom;
+	m["useTop"] = s.useTop;
+	m["bottom"] = s.bottom;
+	m["top"] = s.top;
+	m["storey"] = s.storey;
+	m["initialised"] = s.initialised;
+	qApp->setProperty(kProp, m);
+	s_rev = rev;
+}
+} // namespace
+
 State& state()
 {
 	static State s;
+	loadShared(s);
 	return s;
 }
 
@@ -69,6 +115,7 @@ void applyTo(ccHObject* obj)
 
 void apply(ccMainAppInterface* app)
 {
+	saveShared(state());
 	ccHObject* root = app ? app->dbRootObject() : nullptr;
 	if (!root)
 		return;

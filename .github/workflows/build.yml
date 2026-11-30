@@ -1,0 +1,143 @@
+name: Build SLAM plugins
+
+# One build of CloudCompare per version, all plugins against it. Releases (main):
+#   plugin-latest = CloudCompare 2.14.alpha (May 11 2025, Qt 5)
+#   plugin-beta   = CloudCompare 2.14.beta  (Nov 21 2026, Qt 6)
+# each with every plugin DLL + a zip of all of them. Other branches publish pre-releases
+# preview-alpha / preview-beta (for testing before a merge).
+# A plugin that fails to build keeps its DLL from the previous release (marked in the notes).
+
+on:
+  push:
+    paths-ignore: [ '**.md' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PLUGINS: "QSLAMNORMALS_PLUGIN QSLAMGROUND_PLUGIN QSLAMVECTOR_PLUGIN QGHOSTFILTER_PLUGIN QXRAY_PLUGIN QTREESEG_PLUGIN"
+  PLUGIN_DIRS: "slamkit qSlamNormals qSlamGround qSlamVector qGhostFilter qXRay qTreeSeg"
+  SLAMKIT_GIT_SHA: ${{ github.sha }}
+
+jobs:
+  core-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Engine tests (pure C++, no CloudCompare)
+        run: tests/run_all.sh
+
+  windows:
+    needs: core-test
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cc: alpha
+            cc_commit: cc2fc1a6
+            cc_label: "2.14.alpha (May 11 2025)"
+            qt: 5.15.2
+            qt_arch: win64_msvc2019_64
+            submodules: libs/qCC_db/extern/CCCoreLib libs/CCAppCommon/QDarkStyleSheet
+            tag: plugin-latest
+          - cc: beta
+            cc_commit: 99d4ad28
+            cc_label: "2.14.beta (Nov 21 2026)"
+            qt: 6.8.3
+            qt_arch: win64_msvc2022_64
+            submodules: libs/qCC_db/extern/CCCoreLib libs/CCAppCommon/QDarkStyleSheet libs/qPCP
+            tag: plugin-beta
+    steps:
+      - name: Checkout plugins
+        uses: actions/checkout@v4
+        with:
+          path: plugin
+
+      - name: Checkout CloudCompare
+        shell: bash
+        run: |
+          git clone --filter=blob:none https://github.com/CloudCompare/CloudCompare.git cc
+          cd cc
+          git checkout ${{ matrix.cc_commit }}
+          git submodule update --init --depth 1 ${{ matrix.submodules }}
+          cd libs/qCC_db/extern/CCCoreLib
+          git submodule update --init --depth 1
+
+      - name: Add the plugins (and slamkit) to the CloudCompare tree
+        shell: bash
+        run: |
+          mkdir -p cc/plugins/private
+          for d in $PLUGIN_DIRS; do cp -r plugin/$d cc/plugins/private/$d; done
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ matrix.qt }}
+          arch: ${{ matrix.qt_arch }}
+          modules: ''
+          cache: true
+
+      - name: MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure
+        shell: cmd
+        run: |
+          cmake -S cc -B build -G Ninja ^
+            -DCMAKE_BUILD_TYPE=Release ^
+            -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl ^
+            -DCMAKE_PREFIX_PATH="%QT_ROOT_DIR%" ^
+            -DOPTION_BUILD_CCVIEWER=OFF ^
+            -DPLUGIN_STANDARD_QSLAMNORMALS=ON -DPLUGIN_STANDARD_QSLAMGROUND=ON -DPLUGIN_STANDARD_QSLAMVECTOR=ON ^
+            -DPLUGIN_STANDARD_QGHOSTFILTER=ON -DPLUGIN_GL_QXRAY=ON -DPLUGIN_STANDARD_QTREESEG=ON
+
+      - name: Build the plugins, each on its own (one failure does not stop the others)
+        shell: bash
+        run: |
+          mkdir -p out
+          : > failed.txt
+          for t in $PLUGINS; do
+            echo "::group::$t"
+            if cmake --build build --target $t --parallel; then
+              find build -name "$t.dll" -exec cp {} out/ \;
+            fi
+            test -f out/$t.dll || echo $t >> failed.txt
+            echo "::endgroup::"
+          done
+          ls -la out
+          if [ -s failed.txt ]; then echo "::error::Failed: $(cat failed.txt | tr '\n' ' ')"; fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SLAM-plugins-CC2.14${{ matrix.cc }}-win64
+          path: out/*.dll
+
+      - name: Publish release
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF_NAME" = "main" ]; then TAG=${{ matrix.tag }}; PRE=""; else TAG=preview-${{ matrix.cc }}; PRE="--prerelease"; fi
+          cd plugin
+          # a plugin that failed keeps its previous DLL
+          mkdir -p ../prev
+          gh release download $TAG -D ../prev -p "*.dll" 2>/dev/null || true
+          NOTE=""
+          for t in $(cat ../failed.txt); do
+            if [ -f ../prev/$t.dll ]; then cp ../prev/$t.dll ../out/; NOTE="$NOTE $t (previous build)"; else NOTE="$NOTE $t (missing)"; fi
+          done
+          (cd ../out && 7z a -tzip ../SLAM-plugins-CC2.14${{ matrix.cc }}-win64.zip *.dll > /dev/null)
+          gh release delete $TAG --yes --cleanup-tag 2>/dev/null || true
+          gh release create $TAG ../out/*.dll ../SLAM-plugins-CC2.14${{ matrix.cc }}-win64.zip $PRE \
+            --title "SLAM plugins for CloudCompare ${{ matrix.cc_label }}, Windows 64-bit" \
+            --notes "Built from ${GITHUB_SHA::7} (${GITHUB_REF_NAME}) against CloudCompare ${{ matrix.cc_commit }} (Qt ${{ matrix.qt }}). Only for CloudCompare ${{ matrix.cc_label }}. Copy the DLLs (or unzip the zip) into the CloudCompare 'plugins' folder, or into %APPDATA%\\CCCorp\\CloudCompare\\plugins (keep one copy of each).${NOTE:+ Not rebuilt:$NOTE.}" \
+            --target ${GITHUB_SHA}
+          if [ -s ../failed.txt ]; then exit 1; fi

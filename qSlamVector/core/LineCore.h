@@ -17,6 +17,7 @@
 // Pure C++17 (no CloudCompare / Qt).
 
 #include "EdgeCore.h"
+#include "RunIndex.h"
 
 #include <array>
 #include <cstdint>
@@ -90,14 +91,11 @@ private:
 		uint64_t lastUse = 0;
 	};
 	void build(int tx, int ty) const; //!< builds the tile and its missing neighbours in one pass
-	//! runs of consecutive points in one tile (one parallel pass over the cloud, at the first use):
-	//! a SLAM cloud is in time order, so a tile is a few thousand runs instead of a scan of everything
-	void buildRuns() const;
-	mutable bool m_runsReady = false, m_runsUseless = false;
-	mutable std::unordered_map<int64_t, std::vector<std::pair<size_t, size_t>>> m_runs;
 	static int64_t key(int tx, int ty) { return (int64_t(tx) << 32) ^ int64_t(uint32_t(ty)); }
 	Access m_a;
 	double m_voxel, m_tile;
+	//! runs of consecutive points per tile (slamkit/core/RunIndex.h, built at the first use)
+	slamkit::RunIndex m_runs;
 	int m_gn;            //!< grid cells per tile side
 	size_t m_maxTiles;
 	mutable std::unordered_map<int64_t, Tile> m_tiles;

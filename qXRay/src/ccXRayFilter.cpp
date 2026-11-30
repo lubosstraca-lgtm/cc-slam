@@ -16,6 +16,12 @@
 #include <QDialog>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
+#include <QTextStream>
+#include <QMessageBox>
+#include <QFileInfo>
+#include <QFileDialog>
+#include <QFile>
+#include <QDialogButtonBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMainWindow>
@@ -208,6 +214,161 @@ static_assert(sizeof(GpuPoint) == 20, "packed vertex");
 int s_instances = 0;
 
 // ------------------------------------------------------------------ settings panel
+//! the 3D view to export: the one the X-ray filter drew last (if it still exists), else the first visible
+ccGLWindowInterface* s_lastWin = nullptr;
+ccGLWindowInterface* exportWindow()
+{
+	ccGLWindowInterface* first = nullptr;
+	for (QWidget* w : QApplication::allWidgets())
+		if (auto* win = dynamic_cast<ccGLWindowInterface*>(w))
+		{
+			if (win == s_lastWin)
+				return win;
+			if (!first && w->isVisible())
+				first = win;
+		}
+	return first;
+}
+
+//! the current top view (orthographic, looking down) as an image of the chosen resolution + world
+//! file (.pgw / .jgw / .tfw) in the global coordinates of the clouds: an underlay for drawing the
+//! planimetry in MicroStation / OpenSite / any CAD or GIS
+void exportGeoImage(QWidget* parent)
+{
+	ccGLWindowInterface* win = exportWindow();
+	if (!win)
+	{
+		QMessageBox::warning(parent, "X-ray", QString::fromUtf8("Nie je otvorené 3D okno."));
+		return;
+	}
+	ccGLCameraParameters cam;
+	win->getGLCameraParameters(cam);
+	const double vw = cam.viewport[2], vh = cam.viewport[3];
+	CCVector3d tl, tr, bl, c0, c1;
+	if (cam.perspective || vw < 2 || vh < 2 || !cam.unproject(CCVector3d(0, vh, 0.5), tl) || !cam.unproject(CCVector3d(vw, vh, 0.5), tr) ||
+	    !cam.unproject(CCVector3d(0, 0, 0.5), bl) || !cam.unproject(CCVector3d(vw / 2, vh / 2, 0.0), c0) ||
+	    !cam.unproject(CCVector3d(vw / 2, vh / 2, 1.0), c1))
+	{
+		QMessageBox::warning(parent, "X-ray", QString::fromUtf8("Export funguje len v ortografickom pohľade zhora.\n"
+		                                                        "Vypni perspektívu (Display → Projection / klávesa F3) a nastav pohľad zhora."));
+		return;
+	}
+	const CCVector3d dir = c1 - c0;
+	if (dir.norm() <= 0 || std::abs(dir.z) / dir.norm() < 0.999)
+	{
+		QMessageBox::warning(parent, "X-ray", QString::fromUtf8("Nastav pohľad zhora (Top view) – obraz s world súborom musí byť pôdorys."));
+		return;
+	}
+	// global coordinates: through the shift of a displayed cloud (all clouds of a job share it)
+	ccPointCloud* ref = nullptr;
+	if (ccHObject* root = win->getSceneDB())
+	{
+		ccHObject::Container all;
+		root->filterChildren(all, true, CC_TYPES::POINT_CLOUD, true);
+		for (ccHObject* o : all)
+			if (o->isDisplayedIn(win))
+			{
+				ref = static_cast<ccPointCloud*>(o);
+				break;
+			}
+	}
+	auto G = [ref](const CCVector3d& L) { return ref ? ref->toGlobal3d(L) : L; };
+	const CCVector3d gTL = G(tl), gTR = G(tr), gBL = G(bl);
+	const double groundW = (gTR - gTL).norm(), groundH = (gBL - gTL).norm();
+
+	// resolution
+	QSettings st;
+	st.beginGroup("qXRay/Export");
+	QDialog dlg(parent);
+	dlg.setWindowTitle(QString::fromUtf8("Export obrazu s world súborom"));
+	auto* form = new QFormLayout(&dlg);
+	auto* res = new QDoubleSpinBox;
+	res->setRange(0.001, 10.0);
+	res->setDecimals(3);
+	res->setSingleStep(0.005);
+	res->setSuffix(QString::fromUtf8(" m/px"));
+	res->setValue(st.value("resolution", 0.01).toDouble());
+	auto* fmt = new QComboBox;
+	fmt->addItems({"PNG (.png + .pgw)", "JPEG (.jpg + .jgw)", "TIFF (.tif + .tfw)"});
+	fmt->setCurrentIndex(st.value("format", 0).toInt());
+	auto* sizeInfo = new QLabel;
+	const double maxSide = 16000.0;
+	auto updateInfo = [&]() {
+		const double w = groundW / res->value(), h = groundH / res->value();
+		const double k = std::min(1.0, maxSide / std::max(w, h));
+		sizeInfo->setText(QString::fromUtf8("Výrez %1 × %2 m → %3 × %4 px%5")
+		                      .arg(groundW, 0, 'f', 1)
+		                      .arg(groundH, 0, 'f', 1)
+		                      .arg(int(w * k))
+		                      .arg(int(h * k))
+		                      .arg(k < 1 ? QString::fromUtf8(" (zmenšené na limit 16000 px – priblíž výrez alebo zväčši m/px)") : QString()));
+	};
+	updateInfo();
+	QObject::connect(res, QOverload<double>::of(&QDoubleSpinBox::valueChanged), &dlg, [&](double) { updateInfo(); });
+	form->addRow(QString::fromUtf8("Rozlíšenie:"), res);
+	form->addRow(QString::fromUtf8("Formát:"), fmt);
+	form->addRow(sizeInfo);
+	auto* note = new QLabel(QString::fromUtf8("Exportuje sa práve zobrazený výrez (pohľad zhora). Súradnice world súboru sú globálne\n"
+	                                          "súradnice mračna (napr. S-JTSK), raster sa v CAD / GIS vloží na správne miesto."));
+	note->setWordWrap(true);
+	form->addRow(note);
+	auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+	QObject::connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+	QObject::connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+	form->addRow(bb);
+	if (dlg.exec() != QDialog::Accepted)
+		return;
+	st.setValue("resolution", res->value());
+	st.setValue("format", fmt->currentIndex());
+
+	static const char* ext[] = {"png", "jpg", "tif"};
+	static const char* wext[] = {"pgw", "jgw", "tfw"};
+	const int f = std::max(0, std::min(2, fmt->currentIndex()));
+	const QString path = QFileDialog::getSaveFileName(parent, QString::fromUtf8("Uložiť obraz"), st.value("dir").toString() + "/xray." + ext[f],
+	                                                  QString("*.%1").arg(ext[f]));
+	if (path.isEmpty())
+		return;
+	st.setValue("dir", QFileInfo(path).absolutePath());
+
+	// zoom of renderToImage: the image is qtWidth() * zoom pixels wide and covers the current view
+	const double wantW = groundW / res->value(), wantH = groundH / res->value();
+	const double k = std::min(1.0, maxSide / std::max(wantW, wantH));
+	const float zoom = float(std::max(0.05, wantW * k / std::max(1, win->qtWidth())));
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	const QImage img = win->renderToImage(zoom, false, false, true);
+	QApplication::restoreOverrideCursor();
+	if (img.isNull() || img.width() < 1 || img.height() < 1)
+	{
+		QMessageBox::warning(parent, "X-ray", QString::fromUtf8("Obraz sa nepodarilo vykresliť (príliš veľký pre grafickú kartu?). Zmenši výrez alebo rozlíšenie."));
+		return;
+	}
+	if (!img.save(path, nullptr, f == 1 ? 92 : -1))
+	{
+		QMessageBox::warning(parent, "X-ray", QString::fromUtf8("Obraz sa nepodarilo uložiť: %1").arg(path));
+		return;
+	}
+	// world file: pixel size and rotation (A D B E), centre of the upper-left pixel (C F)
+	const double A = (gTR.x - gTL.x) / img.width(), D = (gTR.y - gTL.y) / img.width();
+	const double B = (gBL.x - gTL.x) / img.height(), E = (gBL.y - gTL.y) / img.height();
+	const double C = gTL.x + 0.5 * (A + B), F = gTL.y + 0.5 * (D + E);
+	const QString wpath = QFileInfo(path).absolutePath() + "/" + QFileInfo(path).completeBaseName() + "." + wext[f];
+	QFile wf(wpath);
+	if (!wf.open(QIODevice::WriteOnly | QIODevice::Text))
+	{
+		QMessageBox::warning(parent, "X-ray", QString::fromUtf8("World súbor sa nepodarilo zapísať: %1").arg(wpath));
+		return;
+	}
+	QTextStream ts(&wf);
+	for (double v : {A, D, B, E, C, F})
+		ts << QString::number(v, 'f', 10) << "\n";
+	wf.close();
+	ccLog::Print(QString::fromUtf8("[X-ray] Obraz %1 × %2 px, %3 m/px: %4 (+ %5)")
+	                 .arg(img.width())
+	                 .arg(img.height())
+	                 .arg(std::hypot(A, D), 0, 'f', 4)
+	                 .arg(path, QFileInfo(wpath).fileName()));
+}
+
 class Panel : public QDialog
 {
 public:
@@ -379,6 +540,12 @@ public:
 		connect(poly, &QCheckBox::toggled, this, apply);
 		sharp->setEnabled(s.weight == 1);
 		sfCombo->setEnabled(s.color == 4);
+
+		auto* exportBtn = new QPushButton(QString::fromUtf8("Export obrazu s world súborom…"));
+		exportBtn->setToolTip(QString::fromUtf8("Pohľad zhora ako PNG / JPEG / TIFF v zvolenom rozlíšení + world súbor (.pgw / .jgw / .tfw)\n"
+		                                        "v globálnych súradniciach – podklad na kreslenie polohopisu v CAD / GIS"));
+		v->addWidget(exportBtn);
+		connect(exportBtn, &QPushButton::clicked, this, [this]() { exportGeoImage(this); });
 	}
 };
 QPointer<Panel> s_panel;
@@ -708,6 +875,7 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 	};
 
 	ccGLWindowInterface* win = findWindow();
+	s_lastWin = win;
 	if (!win)
 	{
 		passThrough(texColor);

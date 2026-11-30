@@ -1,4 +1,5 @@
 #include "SlamNormalsDialog.h"
+#include "CloudUtil.h"
 
 #include <ccPointCloud.h>
 
@@ -28,29 +29,7 @@ QString sfName(const ccPointCloud* pc, unsigned i)
 
 QString SlamNormalsDialog::guessTimeField(const ccPointCloud* pc)
 {
-	if (!pc)
-		return {};
-	QString best;
-	int bestScore = 0;
-	for (unsigned i = 0; i < pc->getNumberOfScalarFields(); ++i)
-	{
-		const QString name = sfName(pc, i);
-		QString s = name.toLower();
-		s.remove(' ').remove('_').remove('-');
-		int score = 0;
-		if (s == "gpstime")
-			score = 3;
-		else if (s.contains("gps") && s.contains("time"))
-			score = 2;
-		else if (s == "time" || s == "timestamp" || s.contains("gps"))
-			score = 1;
-		if (score > bestScore)
-		{
-			bestScore = score;
-			best = name;
-		}
-	}
-	return best;
+	return slamkit::guessTimeField(pc);
 }
 
 SlamNormalsDialog::SlamNormalsDialog(QWidget* parent, ccPointCloud* firstCloud, const std::vector<ccPointCloud*>& trajectoryCandidates)
