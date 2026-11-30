@@ -1,4 +1,5 @@
 #include "ccXRayFilter.h"
+#include "BuildInfo.h"
 
 // CloudCompare
 #include <ccFrameBufferObject.h>
@@ -376,6 +377,7 @@ public:
 	    : QDialog(parent, Qt::Tool)
 	{
 		setWindowTitle("X-ray – nastavenia");
+		setToolTip(slamkit::buildInfo());
 		auto& s = ccXRayFilter::settings();
 		auto* v = new QVBoxLayout(this);
 		auto* form = new QFormLayout;

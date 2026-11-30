@@ -69,7 +69,7 @@ QList<QAction*> qTreeSeg::getActions()
 	if (!m_actSegment)
 	{
 		m_actSegment = new QAction("Segmentácia stromov", this);
-		m_actSegment->setToolTip(getDescription());
+		m_actSegment->setToolTip(getDescription() + "\n" + slamkit::buildInfo());
 		m_actSegment->setIcon(getIcon());
 		connect(m_actSegment, &QAction::triggered, this, &qTreeSeg::doSegmentation);
 

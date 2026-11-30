@@ -1,4 +1,5 @@
 #include "qGhostFilter.h"
+#include "BuildInfo.h"
 #include "GhostTool.h"
 
 // CloudCompare
@@ -41,7 +42,8 @@ QList<QAction*> qGhostFilter::getActions()
 		m_action = new QAction("Ghosty – zrkadlá a odrazy", this);
 		m_action->setToolTip("Odstráni odrazy zo zrkadiel a vodnej hladiny podľa trajektórie skenera:\n"
 		                     "klikni rovinu zrkadla, v mape prechodov lúčov označ jeho obrys.\n"
-		                     "Vyber mračno (s GPS časom); trajektória musí byť otvorená.");
+		                     "Vyber mračno (s GPS časom); trajektória musí byť otvorená.\n" +
+		                     slamkit::buildInfo());
 		m_action->setIcon(getIcon());
 		connect(m_action, &QAction::triggered, this, &qGhostFilter::doStart);
 	}
