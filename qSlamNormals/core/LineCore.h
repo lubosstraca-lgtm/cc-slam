@@ -128,6 +128,25 @@ struct LineTraceParams
 	float anchorSigma = 0.10f;  //!< (m) the cross-section counts most near the picked points; 0 = uniform
 };
 
+//! what exactly is followed at an anchor: the corner of two surfaces (foot / top of a wall, curb),
+//! or a step of intensity / colour on a surface (paint, asphalt / lawn); found at the clicks and
+//! re-measured at every station, so the line sits on the feature (not on the clicked point)
+enum FeatureKind
+{
+	FEAT_NONE = 0,
+	FEAT_CORNER = 1,
+	FEAT_EDGE = 2
+};
+struct FeatureModel
+{
+	int kind = FEAT_NONE;
+	double arm1[2] = {0, 0}, arm2[2] = {0, 0}; //!< corner: directions of the two surfaces (across, up)
+	int channel = 0;                           //!< edge: CH_INTENSITY or CH_COLOR
+	double axis[3] = {0, 0, 0};                //!< edge in colour: RGB direction of the change
+	double sign = 0;                           //!< edge: + = higher values toward +across
+	double strength = 0;                       //!< corner: angle (deg); edge: contrast / noise
+};
+
 struct LineTemplate
 {
 	bool ok = false;
@@ -142,6 +161,8 @@ struct LineTemplate
 	std::vector<std::vector<std::vector<float>>> patches; //!< per anchor, per channel: +-4 cm patch around it (never adapted)
 	std::vector<std::array<double, 2>> anchors; //!< followed points in the section (across, up), m; [0] usually (0,0)
 	float selfScore = 1;
+	std::vector<FeatureModel> features;         //!< per anchor
+	Vertex seedA{{0, 0, 0}}, seedB{{0, 0, 0}};  //!< the two clicks moved onto the feature (template origin)
 };
 
 struct LineTraceResult
@@ -170,6 +191,8 @@ struct ChannelChoice
 	float consistency[3] = {0, 0, 0};
 	float uniqueness[3] = {0, 0, 0};
 	float quality[3] = {0, 0, 0};
+	float feature[3] = {0, 0, 0}; //!< feature found at both clicks: corner (geometry), edge contrast / noise
+	bool byFeature = false;       //!< decided by a feature found at both clicks
 };
 ChannelChoice chooseLineChannels(const PointSource& src, const Vertex& a, const Vertex& b, const LineTraceParams& p,
                                  const std::vector<std::array<double, 2>>& anchors = {});
@@ -213,6 +236,9 @@ struct SectionPt
 	float i;
 	uint8_t r, g, b2;
 };
+//! the corner of two surfaces nearest to (a, b) within `radius` in a cross-section (two lines fitted
+//! to the points, their intersection); false if there is no clear corner
+bool sectionCornerFit(const std::vector<SectionPt>& pts, double a, double b, double radius, std::array<double, 2>& out, FeatureModel* model = nullptr);
 //! the frame of a cross-section for a line direction: h across (horizontal), v up
 void sectionFrame(const Vertex& dir, Vertex& h, Vertex& v);
 //! points of the cloud in a slab +-slabHalf around `centre`, across `dir`, within +-half

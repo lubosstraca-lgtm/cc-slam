@@ -3921,7 +3921,10 @@ void EdgeTool::traceStart(const edgecore::Vertex& a, const edgecore::Vertex& b, 
 				used << names[k];
 			all << (ch.available[k] ? QString("%1 %2 %").arg(names[k]).arg(ch.quality[k] * 100.0, 0, 'f', 0) : QString::fromUtf8("%1 –").arg(names[k]));
 		}
-		chosen = QString("Sleduje sa podľa: <b>%1</b> (automaticky; vhodnosť: %2).").arg(used.join(" + "), all.join(", "));
+		const QString why = ch.byFeature ? (ch.channels == edgecore::CH_GEOMETRY ? QString::fromUtf8("v oboch bodoch je hrana tvaru")
+		                                                                        : QString::fromUtf8("v oboch bodoch je ostrý prechod %1").arg(ch.channels == edgecore::CH_INTENSITY ? "intenzity" : "farby"))
+		                                 : QString::fromUtf8("podľa zhody profilu");
+		chosen = QString("Sleduje sa podľa: <b>%1</b> (automaticky – %3; vhodnosť: %2).").arg(used.join(" + "), all.join(", "), why);
 		m_app->dispToConsole(tag() + QString("Línia – kanály: %1 (%2)").arg(used.join(" + "), all.join(", ")));
 	}
 	edgecore::LineTemplate T = edgecore::makeLineTemplate(*src, a, b, p, anchors);
@@ -3936,12 +3939,14 @@ void EdgeTool::traceStart(const edgecore::Vertex& a, const edgecore::Vertex& b, 
 	tracePushUndo();
 	m_tr.tplF = T;
 	m_tr.tplB = edgecore::mirroredTemplate(T);
-	const edgecore::Vertex dir = unit3({b[0] - a[0], b[1] - a[1], b[2] - a[2]});
-	const edgecore::LineTraceResult F = edgecore::traceLine(*src, m_tr.tplF, b, dir, p);
+	// the clicks snapped onto the feature (corner of the shape / intensity step), when one was found
+	const edgecore::Vertex sa = T.seedA, sb = T.seedB;
+	const edgecore::Vertex dir = unit3({sb[0] - sa[0], sb[1] - sa[1], sb[2] - sa[2]});
+	const edgecore::LineTraceResult F = edgecore::traceLine(*src, m_tr.tplF, sb, dir, p);
 	const bool both = m_trDir->currentIndex() == 1;
 	edgecore::LineTraceResult B;
 	if (both)
-		B = edgecore::traceLine(*src, m_tr.tplB, a, {-dir[0], -dir[1], -dir[2]}, p, F.pts.empty() ? nullptr : &F.pts.back());
+		B = edgecore::traceLine(*src, m_tr.tplB, sa, {-dir[0], -dir[1], -dir[2]}, p, F.pts.empty() ? nullptr : &F.pts.back());
 	else
 	{
 		B.stop = "start";
@@ -3958,7 +3963,7 @@ void EdgeTool::traceStart(const edgecore::Vertex& a, const edgecore::Vertex& b, 
 	for (size_t an = 0; an < na; ++an)
 		m_tr.lines[an].assign(B.lines[an].rbegin(), B.lines[an].rend());
 	m_tr.seedA = int(m_tr.pts.size());
-	for (const edgecore::Vertex& s : {a, b})
+	for (const edgecore::Vertex& s : {sa, sb})
 	{
 		m_tr.pts.push_back(s);
 		m_tr.score.push_back(1.f);

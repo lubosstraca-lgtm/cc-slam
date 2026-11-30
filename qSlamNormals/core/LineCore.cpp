@@ -748,6 +748,366 @@ void TileSource::query(const Vertex& c, double r, std::vector<TracePt>& out) con
 // =====================================================================================
 // line tracing
 
+// =====================================================================================
+// features: corner of two surfaces / step of intensity or colour, measured in a cross-section
+
+namespace
+{
+struct LP
+{
+	double a, b; //!< across, up relative to the centre
+	float i;
+	uint8_t r, g, bl;
+};
+
+std::vector<LP> localPoints(const PointSource& src, const Vertex& c, const Frame& F, double slabHalf, double R)
+{
+	std::vector<TracePt> pts;
+	src.query(c, std::sqrt(slabHalf * slabHalf + 2 * R * R), pts);
+	std::vector<LP> out;
+	out.reserve(pts.size());
+	for (const TracePt& p : pts)
+	{
+		const Vertex q = {p.x - c[0], p.y - c[1], p.z - c[2]};
+		if (std::fabs(dot(q, F.t)) > slabHalf)
+			continue;
+		const double a = dot(q, F.h), b = dot(q, F.v);
+		if (std::fabs(a) > R || std::fabs(b) > R)
+			continue;
+		out.push_back(LP{a, b, p.i, p.r, p.g, p.b});
+	}
+	return out;
+}
+
+struct Line2
+{
+	double c[2], u[2]; //!< centroid, direction
+	double res = 0;    //!< sum of squared perpendicular distances
+	size_t n = 0;
+};
+
+bool fitLine2(const std::vector<std::array<double, 2>>& P, const std::vector<char>& sel, char which, Line2& L)
+{
+	double sx = 0, sy = 0;
+	size_t n = 0;
+	for (size_t k = 0; k < P.size(); ++k)
+		if (sel[k] == which)
+			sx += P[k][0], sy += P[k][1], ++n;
+	if (n < 6)
+		return false;
+	const double mx = sx / double(n), my = sy / double(n);
+	double xx = 0, xy = 0, yy = 0;
+	for (size_t k = 0; k < P.size(); ++k)
+		if (sel[k] == which)
+		{
+			const double dx = P[k][0] - mx, dy = P[k][1] - my;
+			xx += dx * dx, xy += dx * dy, yy += dy * dy;
+		}
+	const double tr = xx + yy, det = xx * yy - xy * xy;
+	const double l1 = 0.5 * tr + std::sqrt(std::max(0.0, 0.25 * tr * tr - det)), l2 = tr - l1;
+	double ux = xy, uy = l1 - xx;
+	if (std::fabs(ux) + std::fabs(uy) < 1e-12)
+		ux = xx >= yy ? 1 : 0, uy = xx >= yy ? 0 : 1;
+	const double ul = std::hypot(ux, uy);
+	L.c[0] = mx, L.c[1] = my, L.u[0] = ux / ul, L.u[1] = uy / ul;
+	L.res = std::max(0.0, l2);
+	L.n = n;
+	return true;
+}
+
+double perp(const Line2& L, const std::array<double, 2>& p)
+{
+	return std::fabs((p[0] - L.c[0]) * L.u[1] - (p[1] - L.c[1]) * L.u[0]);
+}
+
+double angleDeg2(const double a[2], const double b[2])
+{
+	return std::acos(std::max(-1.0, std::min(1.0, a[0] * b[0] + a[1] * b[1]))) * 180.0 / kPi;
+}
+
+//! two lines through the points around (ga, gb): their intersection, if it is a real corner
+//! (>= 20 deg, small residuals, both surfaces reaching away from it); with `ref` the arms must point
+//! like the reference ones (within 25 deg)
+bool fitCorner(const std::vector<std::array<double, 2>>& all, double ga, double gb, double R, const FeatureModel* ref, double& ca, double& cb, FeatureModel& out)
+{
+	std::vector<std::array<double, 2>> P;
+	for (const auto& p : all)
+		if (std::hypot(p[0] - ga, p[1] - gb) <= R)
+			P.push_back(p);
+	if (P.size() < 20)
+		return false;
+	std::vector<char> sel(P.size());
+	double bestCost = 1e300;
+	std::vector<char> bestSel;
+	for (int deg = 0; deg < 180; deg += 10)
+	{
+		const double ux = std::cos(deg * kPi / 180.0), uy = std::sin(deg * kPi / 180.0);
+		for (size_t k = 0; k < P.size(); ++k)
+			sel[k] = ((P[k][0] - ga) * uy - (P[k][1] - gb) * ux) > 0 ? 1 : 0;
+		Line2 A, B;
+		if (!fitLine2(P, sel, 0, A) || !fitLine2(P, sel, 1, B))
+			continue;
+		const double cost = A.res + B.res;
+		if (cost < bestCost)
+			bestCost = cost, bestSel = sel;
+	}
+	if (bestSel.empty())
+		return false;
+	sel = bestSel;
+	Line2 A, B;
+	// k-lines; points far from both lines (another surface in the circle: the top of a low kerb,
+	// a gutter, grass) are left out (2)
+	for (int it = 0; it < 5; ++it)
+	{
+		if (!fitLine2(P, sel, 0, A) || !fitLine2(P, sel, 1, B))
+			return false;
+		const double na = double(std::max<size_t>(A.n, 2)), nb = double(std::max<size_t>(B.n, 2));
+		const double tol = it < 1 ? 1e9 : std::max(0.006, 3.0 * std::sqrt((A.res + B.res) / (na + nb)));
+		for (size_t k = 0; k < P.size(); ++k)
+		{
+			const double da = perp(A, P[k]), db = perp(B, P[k]);
+			sel[k] = std::min(da, db) > tol ? 2 : (da <= db ? 0 : 1);
+		}
+	}
+	if (!fitLine2(P, sel, 0, A) || !fitLine2(P, sel, 1, B))
+		return false;
+	if (double(A.n + B.n) < 0.55 * double(P.size()))
+		return false;
+	const double ang = std::acos(std::min(1.0, std::fabs(A.u[0] * B.u[0] + A.u[1] * B.u[1]))) * 180.0 / kPi;
+	if (ang < 20)
+		return false;
+	const double rms = std::sqrt((A.res + B.res) / double(A.n + B.n));
+	if (rms > 0.008)
+		return false;
+	// intersection
+	const double den = A.u[0] * B.u[1] - A.u[1] * B.u[0];
+	if (std::fabs(den) < 1e-9)
+		return false;
+	const double s = ((B.c[0] - A.c[0]) * B.u[1] - (B.c[1] - A.c[1]) * B.u[0]) / den;
+	ca = A.c[0] + s * A.u[0], cb = A.c[1] + s * A.u[1];
+	if (std::hypot(ca - ga, cb - gb) > 0.8 * R)
+		return false;
+	// arms point from the corner toward their points, and the points must reach away from it
+	FeatureModel M;
+	M.kind = FEAT_CORNER;
+	M.strength = ang;
+	for (int side = 0; side < 2; ++side)
+	{
+		const Line2& L = side ? B : A;
+		double mx = 0, ext = 0;
+		size_t n = 0;
+		for (size_t k = 0; k < P.size(); ++k)
+			if (sel[k] == side)
+			{
+				const double t = (P[k][0] - ca) * L.u[0] + (P[k][1] - cb) * L.u[1];
+				mx += t, ++n, ext = std::max(ext, std::fabs(t));
+			}
+		const double sg = mx >= 0 ? 1 : -1;
+		double* arm = side ? M.arm2 : M.arm1;
+		arm[0] = sg * L.u[0], arm[1] = sg * L.u[1];
+		if (ext < 0.5 * R)
+			return false;
+	}
+	if (ref && ref->kind == FEAT_CORNER)
+	{
+		const double s1 = std::max(angleDeg2(M.arm1, ref->arm1), angleDeg2(M.arm2, ref->arm2));
+		const double s2 = std::max(angleDeg2(M.arm1, ref->arm2), angleDeg2(M.arm2, ref->arm1));
+		if (std::min(s1, s2) > 25)
+			return false;
+		if (s2 < s1)
+			std::swap(M.arm1, M.arm2);
+	}
+	out = M;
+	return true;
+}
+
+double medianOf(std::vector<double>& v)
+{
+	if (v.empty())
+		return 0;
+	std::nth_element(v.begin(), v.begin() + std::ptrdiff_t(v.size() / 2), v.end());
+	return v[v.size() / 2];
+}
+
+//! a step of intensity / colour across the line on the surface around (ga, gb)
+bool fitEdge(const std::vector<LP>& all, double ga, double gb, int channel, const FeatureModel* ref, double& ea, double& eb, FeatureModel& out)
+{
+	const double R = 0.05, H = 0.06;
+	std::vector<const LP*> P;
+	for (const LP& p : all)
+		if (std::fabs(p.a - ga) <= R + 0.04 && std::fabs(p.b - gb) <= H)
+			P.push_back(&p);
+	if (P.size() < 30)
+		return false;
+	// colour: the direction of the change in RGB (from the reference, or measured here)
+	double axis[3] = {0, 0, 0};
+	if (channel == CH_COLOR)
+	{
+		if (ref && ref->kind == FEAT_EDGE)
+			std::copy(ref->axis, ref->axis + 3, axis);
+		else
+		{
+			double l[3] = {0, 0, 0}, r[3] = {0, 0, 0};
+			size_t nl = 0, nr = 0;
+			for (const LP* p : P)
+			{
+				double* s = p->a < ga ? l : r;
+				(p->a < ga ? nl : nr)++;
+				s[0] += p->r, s[1] += p->g, s[2] += p->bl;
+			}
+			if (!nl || !nr)
+				return false;
+			double n = 0;
+			for (int k = 0; k < 3; ++k)
+				axis[k] = r[k] / double(nr) - l[k] / double(nl), n += axis[k] * axis[k];
+			n = std::sqrt(n);
+			if (n < 1e-6)
+				return false;
+			for (double& v : axis)
+				v /= n;
+		}
+	}
+	auto value = [&](const LP* p) { return channel == CH_COLOR ? axis[0] * p->r + axis[1] * p->g + axis[2] * p->bl : double(p->i); };
+	double best = -1e300, bestX = ga, bestT = 0, bestD = 0;
+	std::vector<double> L, Rv;
+	for (double x = ga - 0.04; x <= ga + 0.04 + 1e-9; x += 0.0025)
+	{
+		L.clear(), Rv.clear();
+		for (const LP* p : P)
+		{
+			if (p->a >= x - R && p->a < x)
+				L.push_back(value(p));
+			else if (p->a > x && p->a <= x + R)
+				Rv.push_back(value(p));
+		}
+		if (L.size() < 8 || Rv.size() < 8)
+			continue;
+		const double ml = medianOf(L), mr = medianOf(Rv);
+		std::vector<double> dl(L.size()), dr(Rv.size());
+		for (size_t k = 0; k < L.size(); ++k)
+			dl[k] = std::fabs(L[k] - ml);
+		for (size_t k = 0; k < Rv.size(); ++k)
+			dr[k] = std::fabs(Rv[k] - mr);
+		const double noise = 0.5 * (medianOf(dl) + medianOf(dr)) + 1e-6;
+		const double d = mr - ml;
+		const double score = (ref && ref->kind == FEAT_EDGE) ? ref->sign * d : std::fabs(d);
+		if (score / noise > best)
+			best = score / noise, bestX = x, bestT = std::fabs(d) / noise, bestD = d;
+	}
+	const double need = (ref && ref->kind == FEAT_EDGE) ? std::max(0.8, 0.35 * ref->strength) : 1.5;
+	if (!(best >= need))
+		return false;
+	// a narrow stripe (road marking, joint) is not a step: past the edge the values come back.
+	// Its centre is followed by the profile match, not one of its edges.
+	{
+		std::vector<double> lo, hi;
+		const double s = bestD >= 0 ? 1 : -1; // + side has the higher values
+		for (const LP& p : all)
+		{
+			if (std::fabs(p.b - gb) > H)
+				continue;
+			const double u = s * (p.a - bestX);
+			if (u > 0.07 && u <= 0.16)
+				hi.push_back(value(&p));
+			else if (u < -0.07 && u >= -0.16)
+				lo.push_back(value(&p));
+		}
+		const double d = std::fabs(bestD);
+		double nearHi = 0, nearLo = 0;
+		{
+			std::vector<double> h1, l1;
+			for (const LP& p : all)
+				if (std::fabs(p.b - gb) <= H)
+				{
+					const double u = s * (p.a - bestX);
+					if (u > 0 && u <= R)
+						h1.push_back(value(&p));
+					else if (u < 0 && u >= -R)
+						l1.push_back(value(&p));
+				}
+			if (h1.size() < 5 || l1.size() < 5)
+				return false;
+			nearHi = medianOf(h1), nearLo = medianOf(l1);
+		}
+		if (hi.size() >= 8 && medianOf(hi) - nearLo < 0.5 * d)
+			return false; // a bright stripe: the high side drops back
+		if (lo.size() >= 8 && nearHi - medianOf(lo) < 0.5 * d)
+			return false; // a dark stripe: the low side rises back
+	}
+	std::vector<double> zb;
+	for (const LP* p : P)
+		if (std::fabs(p->a - bestX) <= 0.01)
+			zb.push_back(p->b);
+	if (zb.size() < 3)
+		return false;
+	ea = bestX, eb = medianOf(zb);
+	out = FeatureModel{};
+	out.kind = FEAT_EDGE;
+	out.channel = channel;
+	std::copy(axis, axis + 3, out.axis);
+	out.sign = bestD >= 0 ? 1 : -1;
+	out.strength = bestT;
+	return true;
+}
+
+std::vector<std::array<double, 2>> ab(const std::vector<LP>& P)
+{
+	std::vector<std::array<double, 2>> out(P.size());
+	for (size_t k = 0; k < P.size(); ++k)
+		out[k] = {P[k].a, P[k].b};
+	return out;
+}
+
+//! the feature at `pos` (cross-section across F): corner (geometry) or edge (intensity / colour);
+//! `ref` = the seed's model (tracking) or null (detection at a click). Moves `pos` onto it.
+bool measureFeature(const PointSource& src, Vertex& pos, const Frame& F, int channels, const FeatureModel* ref, FeatureModel& found, double radius = 0.06)
+{
+	const double slabHalf = 0.035; // stations are 10 cm apart: a 7 cm slab averages the surface
+	const std::vector<LP> P = localPoints(src, pos, F, slabHalf, std::max(radius, 0.1));
+	if (P.size() < 20)
+		return false;
+	double a = 0, b = 0;
+	const bool tryCorner = ref ? ref->kind == FEAT_CORNER : (channels & CH_GEOMETRY) != 0;
+	if (tryCorner && fitCorner(ab(P), 0, 0, radius, ref, a, b, found))
+	{
+		pos = F.at(pos, a, b);
+		return true;
+	}
+	if (ref && ref->kind != FEAT_EDGE)
+		return false;
+	std::vector<LP> W;
+	for (int ch : {CH_INTENSITY, CH_COLOR})
+	{
+		if (ref ? ref->channel != ch : !(channels & ch))
+			continue;
+		if (W.empty())
+			W = localPoints(src, pos, F, 0.05, 0.2);
+		if (fitEdge(W, 0, 0, ch, ref, a, b, found))
+		{
+			pos = F.at(pos, a, b);
+			return true;
+		}
+	}
+	return false;
+}
+} // namespace
+
+bool sectionCornerFit(const std::vector<SectionPt>& pts, double a, double b, double radius, std::array<double, 2>& out, FeatureModel* model)
+{
+	std::vector<std::array<double, 2>> P;
+	P.reserve(pts.size());
+	for (const SectionPt& p : pts)
+		P.push_back({p.a, p.b});
+	double ca = 0, cb = 0;
+	FeatureModel M;
+	if (!fitCorner(P, a, b, radius, nullptr, ca, cb, M))
+		return false;
+	out = {ca, cb};
+	if (model)
+		*model = M;
+	return true;
+}
+
 LineTemplate makeLineTemplate(const PointSource& src, const Vertex& a, const Vertex& b, const LineTraceParams& p, const std::vector<std::array<double, 2>>& anchors)
 {
 	LineTemplate T;
@@ -761,15 +1121,48 @@ LineTemplate makeLineTemplate(const PointSource& src, const Vertex& a, const Ver
 	if (!T.channels)
 		T.channels = CH_GEOMETRY;
 	T.anchors = anchors.empty() ? std::vector<std::array<double, 2>>{{0.0, 0.0}} : anchors;
-	const double L = dist(a, b);
-	if (L < 0.02)
+	if (dist(a, b) < 0.02)
 	{
 		T.error = "points too close";
 		return T;
 	}
-	const Frame F(sub(b, a));
+	// the clicks onto the feature: corner of two surfaces, or a step of intensity / colour
+	Vertex sa = a, sb = b;
+	T.features.assign(T.anchors.size(), FeatureModel{});
+	if (anchors.empty())
+	{
+		const Frame F0(sub(b, a));
+		Vertex pa = a, pb = b;
+		FeatureModel fa, fb;
+		if (measureFeature(src, pa, F0, T.channels, nullptr, fa) && measureFeature(src, pb, F0, T.channels, &fa, fb) && fa.kind == fb.kind &&
+		    dist(pa, a) < 0.06 && dist(pb, b) < 0.06)
+		{
+			sa = pa, sb = pb;
+			T.features[0] = fa;
+		}
+	}
+	else
+	{
+		const Frame F0(sub(b, a));
+		const Vertex m0 = mul(add(a, b), 0.5);
+		for (size_t k = 0; k < T.anchors.size(); ++k)
+		{
+			Vertex q = F0.at(m0, T.anchors[k][0], T.anchors[k][1]);
+			const Vertex q0 = q;
+			FeatureModel f;
+			if (measureFeature(src, q, F0, T.channels, nullptr, f, 0.05) && dist(q, q0) < 0.05)
+			{
+				const Vertex d = sub(q, m0);
+				T.anchors[k] = {dot(d, F0.h), dot(d, F0.v)};
+				T.features[k] = f;
+			}
+		}
+	}
+	T.seedA = sa, T.seedB = sb;
+	const double L = dist(sa, sb);
+	const Frame F(sub(sb, sa));
 	const double slab = std::max(0.06, 0.5 * L);
-	const Vertex mid = mul(add(a, b), 0.5);
+	const Vertex mid = mul(add(sa, sb), 0.5);
 	Raster R = crossSection(src, mid, F, slab, p.halfWidth, p.cell, T.channels);
 	if (R.points < 20)
 	{
@@ -817,7 +1210,7 @@ LineTemplate makeLineTemplate(const PointSource& src, const Vertex& a, const Ver
 	// reference: how well the template matches the section at its own end
 	const std::vector<double> wch = channelWeights(T.channels);
 	const double slabHalf = 0.5 * std::max(double(p.step), 0.12);
-	Raster S = crossSection(src, b, F, slabHalf, p.halfWidth + p.search, p.cell, T.channels);
+	Raster S = crossSection(src, sb, F, slabHalf, p.halfWidth + p.search, p.cell, T.channels);
 	const Match M = bestMatch(T.ch, T.n, S, wch, 0, 0, -1, &T.mask);
 	T.selfScore = std::max(0.2f, M.score);
 	T.ok = true;
@@ -864,10 +1257,61 @@ ChannelChoice chooseLineChannels(const PointSource& src, const Vertex& a, const 
 		score = M.score;
 		unique = std::max(0.f, (M.score - second) / std::max(1e-3f, M.score));
 	};
+	for (int k = 0; k < 3; ++k)
+		R.available[k] = avail[k];
+	// 1) a feature found at both clicks decides: a corner in the shape (wall foot / top, kerb)
+	//    is the most exact; otherwise the clearest step in intensity or colour (lawn / asphalt)
+	if (anchors.empty())
+	{
+		float feat[3] = {0, 0, 0};
+		const Vertex mid = mul(add(a, b), 0.5);
+		for (int k = 0; k < 3; ++k)
+		{
+			if (!avail[k])
+				continue;
+			FeatureModel fa, fb, fm;
+			Vertex pa = a, pb = b, pm = mid;
+			if (!measureFeature(src, pa, F, flags[k], nullptr, fa) || !measureFeature(src, pb, F, flags[k], &fa, fb))
+				continue;
+			// the same feature at both: close to the clicks, the line between them stays on it
+			if (dist(pa, a) > 0.06 || dist(pb, b) > 0.06)
+				continue;
+			const bool midOk = L < 0.15 || measureFeature(src, pm, F, flags[k], &fa, fm, 0.05);
+			if (fa.kind == FEAT_CORNER)
+				feat[k] = midOk ? 10.f : 5.f; // a corner beats any colour edge
+			else
+				feat[k] = float(std::min(fa.strength, fb.strength)) * (midOk ? 1.f : 0.5f);
+			R.feature[k] = feat[k];
+		}
+		int pick = -1;
+		if (feat[0] >= 5.f)
+			pick = 0;
+		else
+		{
+			// intensity is not fooled by shadows: prefer it unless colour is clearly stronger
+			// (SLAM colour comes from a camera: shadows and a few cm of misregistration;
+			//  the laser intensity edge sits where the surface really changes)
+			const float fi = feat[1], fc = feat[2];
+			if (fi >= 2.f)
+				pick = 1;
+			else if (fc >= 2.5f)
+				pick = 2;
+			else if (fi >= 1.5f)
+				pick = 1;
+		}
+		if (pick >= 0)
+		{
+			R.channels = flags[pick];
+			R.byFeature = true;
+			for (int k = 0; k < 3; ++k)
+				R.quality[k] = k == 0 ? std::min(1.f, feat[0] / 10.f) : std::min(1.f, feat[k] / 6.f);
+			return R;
+		}
+	}
+	// 2) otherwise: template consistency along the line x a unique position across it
 	float best = 0;
 	for (int k = 0; k < 3; ++k)
 	{
-		R.available[k] = avail[k];
 		if (!avail[k])
 			continue;
 		float s1 = 0, u1 = 0, s2 = 0, u2 = 0;
@@ -906,6 +1350,12 @@ LineTemplate mirroredTemplate(const LineTemplate& t)
 	}
 	for (auto& a : m.anchors)
 		a[0] = -a[0];
+	for (auto& f : m.features)
+	{
+		f.arm1[0] = -f.arm1[0], f.arm2[0] = -f.arm2[0];
+		f.sign = -f.sign;
+	}
+	std::swap(m.seedA, m.seedB);
 	const int pn = 9;
 	for (auto& patch : m.patches)
 		for (auto& q : patch)
@@ -959,6 +1409,34 @@ LineTraceResult traceLine(const PointSource& src, LineTemplate& tpl, const Verte
 		StationFit S = fitStation(src, tpl, pred, F, p, double(p.search), &curOff);
 		const bool forcing = forced < forceLength;
 		bool accept = S.ok && ((S.conf >= p.minScore && S.score >= 0.4f) || (forcing && S.score > 0.1f));
+		// the line sits on the feature: every followed point is re-measured in the section
+		// (corner of the two surfaces / step of intensity or colour) - no drift of the template
+		if (accept)
+		{
+			int withFeature = 0, lost = 0;
+			for (size_t an = 0; an < S.anchors.size() && an < tpl.features.size(); ++an)
+			{
+				if (tpl.features[an].kind == FEAT_NONE)
+					continue;
+				++withFeature;
+				Vertex q = S.anchors[an];
+				FeatureModel f;
+				if (measureFeature(src, q, F, tpl.channels, &tpl.features[an], f, 0.06) && dist(q, S.anchors[an]) <= 0.03)
+				{
+					if (tpl.anchors.size() == 1)
+						S.origin = add(S.origin, sub(q, S.anchors[an]));
+					S.anchors[an] = q;
+				}
+				else
+					++lost;
+			}
+			// no feature is there (any more): only a very clear match of the whole profile goes on
+			// (several lines at once: one of them may fade out, e.g. a curb lowered at a driveway)
+			// (single line from clicks in the cloud only: with lines picked in the section the user
+			//  defined the profile, it is followed by the match of the whole profile)
+			if (tpl.anchors.size() == 1 && withFeature && lost == withFeature && !forcing && S.conf < 0.85f)
+				accept = false;
+		}
 		Vertex nd = t;
 		double turn = 0;
 		if (accept)
