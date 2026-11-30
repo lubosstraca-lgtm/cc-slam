@@ -19,7 +19,10 @@ class ccPolyline;
 class ccHObject;
 class QCheckBox;
 class QComboBox;
+class QAction;
 #include <QStringList>
+#include <QKeySequence>
+#include <QList>
 class QDialog;
 class QSpinBox;
 class QDoubleSpinBox;
@@ -213,6 +216,10 @@ private:
 	void removeResult(size_t index, bool decrement);
 	void refreshResults();
 	void openSettings();
+	//! the panel is as tall as its content, at most as the 3D view (then it scrolls)
+	void fitPanel();
+	//! CloudCompare's own Delete shortcut (deletes the selected entity!) is switched off while a tool is open
+	void blockAppDelete(bool block);
 	void updateSelectionHint();
 	void joinCorners();
 	void makeDeviation(const edgecore::Plane& pl);
@@ -351,6 +358,9 @@ private:
 	QCheckBox* m_mergeAuto = nullptr;
 	QCheckBox* m_mergeNext = nullptr;
 	QDialog* m_settingsDlg = nullptr;
+	QWidget* m_content = nullptr;
+	class QScrollArea* m_scroll = nullptr;
+	std::vector<std::pair<QAction*, QList<QKeySequence>>> m_blockedDelete;
 	slamclip::Panel* m_clipPanel = nullptr;
 	int m_clipPick = 0;
 	QTimer* m_clickTimer = nullptr;

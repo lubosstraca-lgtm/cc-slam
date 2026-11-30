@@ -60,6 +60,10 @@ zvýraznenie plochy). Nastavenia nástroja sú priamo v paneli v rozbaľovacích
 - **Výsledky** – všetko, čo nástroj v tejto relácii vytvoril; ktorýkoľvek výsledok sa dá označiť a
   **Odstrániť** (zmaže sa aj z DB). *Späť* (Backspace) odstráni posledný.
 
+Kým je panel otvorený, kláves **Delete** maže len označenú položku v paneli (rovinu, stenu) – skratka
+CloudCompare *Delete* (zmazanie vybraného mračna v DB) je dovtedy vypnutá a po zatvorení panela sa vráti.
+Vysoký panel sa neskracuje, ale dá sa posúvať.
+
 *3D kurzor* sa prichytáva na mračno: šípka ukazuje normálu (zelená = k tebe, červená = od teba, ⊙ / ⊗ pri
 pohľade v osi normály), pod panelom sú súradnice bodu a typ plochy. Plocha pod kurzorom sa zvýrazní ešte
 pred kliknutím.

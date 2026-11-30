@@ -28,6 +28,10 @@
 #include <QDialogButtonBox>
 #include <QGroupBox>
 #include <QSpinBox>
+#include <QAction>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QShortcut>
 #include <QToolButton>
 #include <QKeyEvent>
 #include <QCheckBox>
@@ -226,7 +230,7 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 			s.beginGroup(kGroup);
 			s.setValue("open_" + key, on);
 			s.endGroup();
-			adjustSize();
+			fitPanel();
 		});
 		l->addWidget(b);
 		l->addWidget(content);
@@ -689,9 +693,20 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		return l;
 	};
 
-	auto* v = new QVBoxLayout(this);
+	// everything in a scroll area: a tall panel scrolls instead of squeezing its rows
+	m_content = new QWidget;
+	auto* v = new QVBoxLayout(m_content);
 	v->setContentsMargins(8, 8, 8, 8);
 	v->setSpacing(5);
+	v->setSizeConstraint(QLayout::SetMinAndMaxSize);
+	m_scroll = new QScrollArea;
+	m_scroll->setWidget(m_content);
+	m_scroll->setWidgetResizable(true);
+	m_scroll->setFrameShape(QFrame::NoFrame);
+	m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	auto* outer = new QVBoxLayout(this);
+	outer->setContentsMargins(0, 0, 0, 0);
+	outer->addWidget(m_scroll);
 	m_modeRow = new QWidget;
 	{
 		auto* modeRow = new QHBoxLayout(m_modeRow);
@@ -817,7 +832,7 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		m_trAutoBox->setVisible(m_trAuto->isChecked());
 		const int ch = m_trChannels->currentData().toInt();
 		m_trIntField->setEnabled(ch == 0 || (ch & edgecore::CH_INTENSITY) != 0);
-		adjustSize();
+		fitPanel();
 	};
 	// switching Auto / Ručne keeps the line: it goes on in the other mode
 	connect(m_trAuto, &QRadioButton::toggled, this, [this, traceUi](bool) {
@@ -851,6 +866,10 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	addOverriddenShortcut(Qt::Key_Enter);
 	addOverriddenShortcut(Qt::Key_Backspace);
 	addOverriddenShortcut(Qt::Key_Delete);
+	// Delete while the focus is in the panel (the list of planes): only our item is removed
+	auto* del = new QShortcut(QKeySequence(Qt::Key_Delete), this);
+	del->setContext(Qt::WidgetWithChildrenShortcut);
+	connect(del, &QShortcut::activated, this, [this]() { onShortcut(Qt::Key_Delete); });
 	connect(this, &ccOverlayDialog::shortcutTriggered, this, &EdgeTool::onShortcut);
 
 	m_cursorTimer = new QTimer(this);
@@ -897,6 +916,7 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 
 EdgeTool::~EdgeTool()
 {
+	blockAppDelete(false);
 	clearPreviews();
 	setHoverRegion(-1);
 	for (ccPolyline* pl : m_cursor)
@@ -973,11 +993,15 @@ bool EdgeTool::start()
 	if (slamclip::active())
 		slamclip::apply(m_app); // clouds loaded since the clip was set
 	onToolChanged();
-	return ccOverlayDialog::start();
+	blockAppDelete(true);
+	const bool ok = ccOverlayDialog::start();
+	fitPanel();
+	return ok;
 }
 
 void EdgeTool::stop(bool accepted)
 {
+	blockAppDelete(false);
 	saveSettings();
 	traceDiscard();
 	m_settingsDlg->hide();
@@ -1241,6 +1265,53 @@ void EdgeTool::updateSelectionHint()
 		h = "Steny miestnosti: klik na stenu v 3D = pridať, Delete = odobrať označenú.";
 	m_selHint->setText(h);
 	m_selHint->setVisible(!h.isEmpty());
+}
+
+void EdgeTool::fitPanel()
+{
+	if (!m_content || !m_scroll)
+		return;
+	m_content->adjustSize();
+	const QSize want = m_content->sizeHint();
+	int maxH = 4000;
+	if (m_associatedWin)
+		maxH = std::max(200, m_associatedWin->qtHeight() - 16);
+	const int h = std::min(want.height() + 2, maxH);
+	const int w = want.width() + (want.height() + 2 > maxH ? m_scroll->verticalScrollBar()->sizeHint().width() : 0) + 2;
+	setMinimumSize(0, 0);
+	setMaximumSize(QWIDGETSIZE_MAX, maxH);
+	resize(w, h);
+	update(); // no leftovers of the former size
+}
+
+void EdgeTool::blockAppDelete(bool block)
+{
+	if (block)
+	{
+		if (!m_blockedDelete.empty())
+			return;
+		QWidget* mw = m_app ? m_app->getMainWindow() : nullptr;
+		if (!mw)
+			return;
+		const QKeySequence del(Qt::Key_Delete);
+		for (QAction* a : mw->findChildren<QAction*>())
+		{
+			const QList<QKeySequence> keys = a->shortcuts();
+			if (!keys.contains(del))
+				continue;
+			m_blockedDelete.push_back({a, keys});
+			QList<QKeySequence> rest = keys;
+			rest.removeAll(del);
+			a->setShortcuts(rest);
+		}
+	}
+	else
+	{
+		for (auto& b : m_blockedDelete)
+			if (b.first)
+				b.first->setShortcuts(b.second);
+		m_blockedDelete.clear();
+	}
 }
 
 void EdgeTool::openSettings()
@@ -1856,7 +1927,7 @@ void EdgeTool::onToolChanged()
 		m_associatedWin->displayNewMessage(msg3d, ccGLWindowInterface::UPPER_CENTER_MESSAGE, false, 3600, ccGLWindowInterface::MANUAL_SEGMENTATION_MESSAGE);
 		refresh();
 	}
-	adjustSize();
+	fitPanel();
 }
 
 void EdgeTool::resetPicks(bool keepFirst)
