@@ -1,0 +1,16 @@
+{
+	"type" : "Standard",
+	"name" : "SLAM normals (trajectory oriented)",
+	"icon" : ":/CC/plugin/qSlamNormals/images/icon.png",
+	"description": "Per-point normals for SLAM point clouds: sharp at edges and corners, oriented toward the scanner position at capture time (trajectory + GPS time), with sign clean-up among coplanar neighbours.",
+	"authors" : [
+		{
+			"name" : "lubosstraca-lgtm"
+		}
+	],
+	"maintainers" : [
+		{
+			"name" : "lubosstraca-lgtm"
+		}
+	]
+}

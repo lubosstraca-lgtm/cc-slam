@@ -1,0 +1,53 @@
+#pragma once
+// Pipes / cylinders on the edge-tool working cloud (line tracing: LineCore.h).
+//
+// Line tracing: the user clicks two points on the feature. The cross-section of the cloud
+// around that segment (an occupancy image across the line, 1 cm cells) becomes the template;
+// the tracer then steps along the line, cuts the cloud across it, finds the offset where the
+// cross-section matches the template best (normalised cross-correlation) and moves the line
+// there. When the match drops below the confidence threshold for longer than the allowed gap,
+// the line stops.
+//
+// Pipes: a click on a pipe fits a cylinder (axis from the normals, circle fit across it) and
+// follows it along the axis, re-fitting every step, so it follows bends as well.
+//
+// Pure C++17 (no CloudCompare / Qt).
+
+#include "EdgeCore.h"
+#include "LineCore.h"
+
+#include <string>
+#include <vector>
+
+namespace edgecore
+{
+
+//! ---------------------------------------------------------------- pipes / cylinders
+struct PipeParams
+{
+	float minRadius = 0.02f;   //!< (m)
+	float maxRadius = 0.60f;   //!< (m)
+	float tolerance = 0.0f;    //!< (m) points within this of the surface belong to it; 0 = auto (max(1 cm, 10 % R))
+	float maxTurnDeg = 25.0f;  //!< per station (bends)
+	float maxGap = 0.50f;      //!< (m) occluded stretches bridged
+	float radiusChange = 0.20f; //!< relative change of the radius that ends the pipe (reducers, branches)
+	float maxLength = 200.0f;  //!< (m) per direction
+};
+
+struct Pipe
+{
+	bool ok = false;
+	std::string error;
+	double radius = 0;          //!< median radius (m)
+	double rms = 0;             //!< surface residual (m)
+	std::vector<Vertex> axis;   //!< axis stations (end to end)
+	std::vector<double> radii;  //!< radius per station
+	std::string stopA, stopB;   //!< why each end stopped
+	double length = 0;
+	std::vector<uint32_t> members; //!< working points on the pipe surface (for the preview)
+};
+
+//! fits a cylinder at the clicked surface point and follows it both ways along the axis
+Pipe tracePipe(const Index& idx, const float click[3], const PipeParams& p);
+
+} // namespace edgecore
