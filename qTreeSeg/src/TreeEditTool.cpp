@@ -685,6 +685,39 @@ std::set<int> TreeEditTool::visibleTrees() const
 	return shown;
 }
 
+bool TreeEditTool::trunkXY(int id, double& x, double& y) const
+{
+	auto g = m_geom.find(id);
+	if (g != m_geom.end() && !g->second.axis.empty() && !m_dirty.count(id))
+	{
+		x = g->second.axis.front().x;
+		y = g->second.axis.front().y;
+		return true;
+	}
+	auto t = m_trees.find(id);
+	if (t == m_trees.end() || t->second.idx.empty())
+		return false;
+	// stem points, otherwise the lowest metre of the tree
+	double sx = 0, sy = 0;
+	size_t cnt = 0;
+	for (int pass = 0; pass < 2 && cnt == 0; ++pass)
+		for (unsigned i : t->second.idx)
+		{
+			const CCVector3* P = m_cloud->getPoint(i);
+			if (pass == 0 ? clsAt(i) == treeseg::CLS_STEM : P->z <= t->second.minZ + 1.0)
+			{
+				sx += P->x;
+				sy += P->y;
+				++cnt;
+			}
+		}
+	if (!cnt)
+		return false;
+	x = sx / cnt;
+	y = sy / cnt;
+	return true;
+}
+
 void TreeEditTool::updateVisibility()
 {
 	auto& vis = m_cloud->getTheVisibilityArray();
@@ -695,9 +728,11 @@ void TreeEditTool::updateVisibility()
 	if ((view == VIEW_ACTIVE || view == VIEW_NEIGHBOURS || view == VIEW_SURROUNDING) && (m_active <= 0 || !m_trees.count(m_active)))
 		view = VIEW_TREES;
 	const std::set<int> shown = visibleTrees();
-	double bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
+	double bx0 = 0, by0 = 0, bx1 = 0, by1 = 0, tx = 0, ty = 0;
+	bool trunk = false;
 	if (view == VIEW_SURROUNDING)
 	{
+		trunk = trunkXY(m_active, tx, ty);
 		const TreeStat& A = m_trees.at(m_active);
 		const double m = m_surround->value();
 		bx0 = A.minX - m;
@@ -715,7 +750,10 @@ void TreeEditTool::updateVisibility()
 		else if (view == VIEW_SURROUNDING)
 		{
 			const CCVector3* P = m_cloud->getPoint(i);
-			v = P->x >= bx0 && P->x <= bx1 && P->y >= by0 && P->y <= by1 && clsAt(i) != treeseg::CLS_GROUND;
+			v = P->x >= bx0 && P->x <= bx1 && P->y >= by0 && P->y <= by1;
+			// terrain only right at the trunk (the base of the trunk can be classified as ground)
+			if (v && clsAt(i) == treeseg::CLS_GROUND)
+				v = trunk && std::hypot(P->x - tx, P->y - ty) <= kTrunkGroundR;
 		}
 		vis[i] = v ? CCCoreLib::POINT_VISIBLE : CCCoreLib::POINT_HIDDEN;
 	}
@@ -1257,6 +1295,40 @@ void TreeEditTool::assignPolygon(int target)
 	else
 		what = QString("Body %1 priradené stromu %2").arg(where).arg(target);
 
+	// terrain points in the polygon (e.g. the base of the trunk classified as ground) go to the tree too,
+	// but only right at its trunk: the polygon cuts through the whole depth of the view
+	double tx = 0, ty = 0;
+	bool trunk = false;
+	if (newId > 0 && m_trees.count(newId))
+		trunk = trunkXY(newId, tx, ty);
+	else if (newId > 0)
+	{
+		// new tree: the lowest metre of the selected (non-ground) points
+		double zmin = 1e300, sx = 0, sy = 0;
+		size_t cnt = 0;
+		for (unsigned i = 0; i < n; ++i)
+			if (sel[i] && clsAt(i) != treeseg::CLS_GROUND)
+				zmin = std::min<double>(zmin, m_cloud->getPoint(i)->z);
+		for (unsigned i = 0; i < n; ++i)
+			if (sel[i] && clsAt(i) != treeseg::CLS_GROUND)
+			{
+				const CCVector3* P = m_cloud->getPoint(i);
+				if (P->z <= zmin + 1.0)
+				{
+					sx += P->x;
+					sy += P->y;
+					++cnt;
+				}
+			}
+		if (cnt)
+		{
+			tx = sx / cnt;
+			ty = sy / cnt;
+			trunk = true;
+		}
+	}
+	size_t nGround = 0;
+
 	Change c;
 	beginChange(c, what);
 	for (unsigned i = 0; i < n; ++i)
@@ -1265,7 +1337,14 @@ void TreeEditTool::assignPolygon(int target)
 			continue;
 		int k = clsAt(i);
 		if (k == treeseg::CLS_GROUND)
-			continue; // terrain is never changed by the polygon
+		{
+			if (newId <= 0 || !trunk)
+				continue; // "unassigned" never changes the terrain
+			const CCVector3* P = m_cloud->getPoint(i);
+			if (std::hypot(P->x - tx, P->y - ty) > kTrunkGroundR)
+				continue;
+			++nGround;
+		}
 		int id = idAt(i);
 		if (newId > 0)
 		{
@@ -1290,6 +1369,8 @@ void TreeEditTool::assignPolygon(int target)
 	clearPolygon();
 	if (target < 0 && !c.idx.empty())
 		m_active = newId;
+	if (nGround)
+		c.what += QString(" – z toho terén pri kmeni %1 b.").arg(nGround);
 	commit(c);
 	// like Trim in CloudCompare: the polygon is done, the camera can rotate again (Space = next polygon)
 	const QString msg = m_status->text();

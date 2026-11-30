@@ -128,6 +128,9 @@ private:
 	bool recomputeTrees(std::set<int> ids, bool redetect, const treeseg::Params* params = nullptr);
 	void recompute();
 	void resegment();
+	//! position of the trunk base (stem axis, stem points or the lowest metre of the tree)
+	bool trunkXY(int id, double& x, double& y) const;
+	static constexpr double kTrunkGroundR = 1.5; // [m] terrain this close to the trunk can be given to the tree
 	std::vector<char> polygonSelection(bool outside, bool heightFilter) const;
 	void updatePreview();
 
