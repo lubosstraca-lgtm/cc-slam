@@ -3740,11 +3740,6 @@ StemRedetection redetectStem(const double* xyz, size_t n, const uint8_t* isTree,
 	}
 	if (!out.stemFound)
 		log << "No stem found\n";
-	size_t nw = 0;
-	for (auto w : out.wall)
-		nw += w;
-	if (nw)
-		log << "Wall / fence points: " << nw << "\n";
 	out.log = log.str();
 	return out;
 }

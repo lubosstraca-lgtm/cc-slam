@@ -15,6 +15,10 @@
 #include <vector>
 
 class ccMainAppInterface;
+namespace treeseg
+{
+struct Params;
+}
 class ccPointCloud;
 class ccPolyline;
 class ccHObject;
@@ -121,7 +125,7 @@ private:
 	void forgetTree(int id);
 
 	// stems & parameters
-	bool recomputeTrees(std::set<int> ids, bool redetect);
+	bool recomputeTrees(std::set<int> ids, bool redetect, const treeseg::Params* params = nullptr);
 	void recompute();
 	void resegment();
 	std::vector<char> polygonSelection(bool outside, bool heightFilter) const;

@@ -215,10 +215,9 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	auto* renum = button("Prečíslovať…", "Prečíslovať všetky stromy podľa polohy");
 	auto* delTree = button("Zrušiť strom", "Aktívny strom prestane byť stromom: body budú nezaradené (TreeID 0, TreeClass 0), nie podrast. (Delete)\n"
 	                                      "Napr. stĺp, budova alebo iný objekt, ktorý nie je strom ani podrast.");
-	auto* stemBtn = button("Segmentovať znova (R)", "Celá segmentácia znova (terén, steny, kmene, stromy, podrast) s nastaviteľnými parametrami:\n"
-	                                               "– s uzavretým polygónom: všetky zobrazené body v polygóne (okrem terénu),\n"
-	                                               "– inak: aktívny strom a všetky body pri ňom, ktoré nepatria žiadnemu stromu (susedné stromy sa nemenia).\n"
-	                                               "Zapíše TreeID a TreeClass, nové stromy dostanú ďalšie voľné čísla. Ctrl+Z vráti.");
+	auto* stemBtn = button("Kmeň a koruna znova (R)", "Aktívny strom: s nastaviteľnými parametrami segmentácie znova nájde kmeň\n"
+	                                                 "a body stromu rozdelí na kmeň a korunu (TreeClass). Body stromu ani TreeID sa nemenia,\n"
+	                                                 "terén okolo sa použije len na výšku nad terénom. Ctrl+Z vráti.");
 	m_btnReviewed = button("✓ Skontrolovaný (K)", "Označiť aktívny strom ako skontrolovaný – Ďalší podozrivý ho preskočí.\n"
 	                                             "Uloží sa do mračna (metadata, formát BIN).");
 	m_btnReviewed->setCheckable(true);
@@ -1645,7 +1644,7 @@ void TreeEditTool::recompute()
 	}
 }
 
-bool TreeEditTool::recomputeTrees(std::set<int> ids, bool redetect)
+bool TreeEditTool::recomputeTrees(std::set<int> ids, bool redetect, const treeseg::Params* params)
 {
 	for (auto it = ids.begin(); it != ids.end();)
 		it = m_trees.count(*it) ? std::next(it) : ids.erase(it);
@@ -1653,8 +1652,8 @@ bool TreeEditTool::recomputeTrees(std::set<int> ids, bool redetect)
 		return true;
 	const unsigned n = m_cloud->size();
 
-	// every tree with the terrain and the unassigned points around it (2 m): the whole extent of a
-	// wall next to the tree is needed to recognise it
+	// only the points of the tree (cleaned by the user, nothing is added or removed) and the terrain
+	// around it (2 m, read only) for the heights above ground
 	struct Sub
 	{
 		int id;
@@ -1692,7 +1691,7 @@ bool TreeEditTool::recomputeTrees(std::set<int> ids, bool redetect)
 		}
 		if (id > 0)
 			continue; // other trees
-		if (!redetect && m_sfCls && clsAt(i) != treeseg::CLS_GROUND)
+		if (m_sfCls && clsAt(i) != treeseg::CLS_GROUND)
 			continue;
 		const CCVector3* P = m_cloud->getPoint(i);
 		for (Sub& s : subs)
@@ -1703,7 +1702,7 @@ bool TreeEditTool::recomputeTrees(std::set<int> ids, bool redetect)
 			}
 	}
 
-	const treeseg::Params p = savedSegmentationParams(m_app->getMainWindow());
+	const treeseg::Params p = params ? *params : savedSegmentationParams(m_app->getMainWindow());
 	std::string log;
 	QString err;
 	bool ok = runWithProgress(
@@ -1734,18 +1733,10 @@ bool TreeEditTool::recomputeTrees(std::set<int> ids, bool redetect)
 			    {
 				    s.sr = treeseg::redetectStem(xyz.data(), m, s.isTree.data(), p);
 				    log += "Strom " + std::to_string(s.id) + ": " + s.sr.log;
-				    for (size_t q = 0; q < m; ++q)
-				    {
-					    if (!s.isTree[q])
-						    continue;
-					    if (s.sr.wall[q])
-					    {
-						    tid[q] = 0;
-						    cls[q] = treeseg::CLS_UNCLASSIFIED;
-					    }
-					    else if (s.sr.stemFound)
-						    cls[q] = s.sr.cls[q];
-				    }
+				    if (s.sr.stemFound)
+					    for (size_t q = 0; q < m; ++q)
+						    if (s.isTree[q])
+							    cls[q] = s.sr.cls[q];
 			    }
 			    treeseg::AnalysisParams ap;
 			    ap.computeSkeleton = false;
@@ -1768,9 +1759,9 @@ bool TreeEditTool::recomputeTrees(std::set<int> ids, bool redetect)
 		return false;
 	}
 
-	// apply the new stem classes, take the wall points out of the trees
+	// apply the new stem / crown classes (TreeID stays as it is)
 	Change c;
-	size_t walls = 0, noStem = 0;
+	size_t noStem = 0, nStem = 0, nCrown = 0;
 	beginChange(c, QString("%1 (%2 %3)").arg(redetect ? "Kmene prepočítané" : "Parametre prepočítané").arg(subs.size()).arg(subs.size() == 1 ? "strom" : "stromov"));
 	for (Sub& s : subs)
 	{
@@ -1782,15 +1773,10 @@ bool TreeEditTool::recomputeTrees(std::set<int> ids, bool redetect)
 			if (!s.isTree[q])
 				continue;
 			const unsigned i = s.idx[q];
-			if (s.sr.wall[q])
-			{
-				record(c, i);
-				m_sfId->setValue(i, 0);
-				if (m_sfCls)
-					m_sfCls->setValue(i, ScalarType(treeseg::CLS_UNCLASSIFIED));
-				++walls;
-			}
-			else if (s.sr.stemFound && m_sfCls && clsAt(i) != s.sr.cls[q])
+			if (!s.sr.stemFound)
+				continue;
+			(s.sr.cls[q] == treeseg::CLS_STEM ? nStem : nCrown)++;
+			if (m_sfCls && clsAt(i) != s.sr.cls[q])
 			{
 				record(c, i);
 				m_sfCls->setValue(i, ScalarType(s.sr.cls[q]));
@@ -1822,8 +1808,8 @@ bool TreeEditTool::recomputeTrees(std::set<int> ids, bool redetect)
 	}
 	m_qcValid = m_dirty.empty();
 	QString msg = c.what;
-	if (walls)
-		msg += QString(", %1 bodov stien / plotov vyradených").arg(walls);
+	if (redetect && subs.size() == 1 && !noStem)
+		msg += QString(": kmeň %1 b., koruna %2 b.").arg(nStem).arg(nCrown);
 	if (noStem)
 		msg += QString(", bez nájdeného kmeňa: %1 (triedy ponechané)").arg(noStem);
 	c.what = msg;
@@ -1930,213 +1916,19 @@ void TreeEditTool::toggleReviewed()
 	refresh();
 }
 
-// ------------------------------------------------------------------ re-segmentation of a part of the cloud
+// ------------------------------------------------------------------ stem and crown of the active tree again
 
 void TreeEditTool::resegment()
 {
-	const bool byPolygon = polygonReady();
-	if (!byPolygon && (m_active <= 0 || !m_trees.count(m_active)))
+	if (m_active <= 0 || !m_trees.count(m_active))
 	{
-		updateInfo("Segmentovať znova: vyber strom alebo uzavri polygón.");
+		updateInfo("Kmeň a koruna znova: najprv vyber strom.");
 		return;
 	}
-	const unsigned n = m_cloud->size();
-	const int active = m_active;
-
-	// region = the points segmented again and written back (never the terrain)
-	std::vector<char> region;
-	if (byPolygon)
-	{
-		region = polygonSelection(false, false);
-		if (m_sfCls)
-			for (unsigned i = 0; i < n; ++i)
-				if (region[i] && clsAt(i) == treeseg::CLS_GROUND)
-					region[i] = 0;
-	}
-	else
-	{
-		// the active tree and all the points around it that belong to no tree (neighbours stay intact)
-		region.assign(n, 0);
-		const TreeStat& T = m_trees[active];
-		const double x0 = T.minX - 2, y0 = T.minY - 2, x1 = T.maxX + 2, y1 = T.maxY + 2;
-		for (unsigned i = 0; i < n; ++i)
-		{
-			const int id = idAt(i);
-			if (id == active)
-				region[i] = 1;
-			else if (id <= 0 && !(m_sfCls && clsAt(i) == treeseg::CLS_GROUND))
-			{
-				const CCVector3* P = m_cloud->getPoint(i);
-				if (P->x >= x0 && P->x <= x1 && P->y >= y0 && P->y <= y1)
-					region[i] = 1;
-			}
-		}
-	}
-	double bx0 = 1e30, by0 = 1e30, bx1 = -1e30, by1 = -1e30;
-	size_t nReg = 0;
-	for (unsigned i = 0; i < n; ++i)
-		if (region[i])
-		{
-			const CCVector3* P = m_cloud->getPoint(i);
-			bx0 = std::min<double>(bx0, P->x);
-			by0 = std::min<double>(by0, P->y);
-			bx1 = std::max<double>(bx1, P->x);
-			by1 = std::max<double>(by1, P->y);
-			++nReg;
-		}
-	if (nReg < 100)
-	{
-		updateInfo("Segmentovať znova: v oblasti je príliš málo bodov.");
-		return;
-	}
-
 	TreeSegDialog dlg(m_app->getMainWindow());
-	dlg.setRegionMode(byPolygon ? QString("Segmentovať znova – body v polygóne (%1)").arg(nReg)
-	                            : QString("Segmentovať znova – strom %1 a body pri ňom (%2)").arg(active).arg(nReg));
+	dlg.setRegionMode(QString("Kmeň a koruna znova – strom %1 (%2 bodov)").arg(m_active).arg(m_trees[m_active].idx.size()));
 	if (dlg.exec() != QDialog::Accepted)
 		return;
 	const treeseg::Params p = dlg.params();
-
-	// input: the region + the terrain around it (2 m) for the heights above ground
-	std::vector<unsigned> idx;
-	std::vector<char> isReg;
-	for (unsigned i = 0; i < n; ++i)
-	{
-		if (region[i])
-		{
-			idx.push_back(i);
-			isReg.push_back(1);
-			continue;
-		}
-		if (!m_sfCls || clsAt(i) != treeseg::CLS_GROUND)
-			continue;
-		const CCVector3* P = m_cloud->getPoint(i);
-		if (P->x >= bx0 - 2 && P->x <= bx1 + 2 && P->y >= by0 - 2 && P->y <= by1 + 2)
-		{
-			idx.push_back(i);
-			isReg.push_back(0);
-		}
-	}
-	std::vector<char>().swap(region);
-	const size_t m = idx.size();
-	std::vector<double> xyz(3 * m);
-	for (size_t q = 0; q < m; ++q)
-	{
-		const CCVector3* P = m_cloud->getPoint(idx[q]);
-		xyz[3 * q] = P->x;
-		xyz[3 * q + 1] = P->y;
-		xyz[3 * q + 2] = P->z;
-	}
-	std::vector<float> inten;
-	if (p.aerial && dlg.useIntensity())
-		if (CCCoreLib::ScalarField* sf = getSF(m_cloud, "Intensity"))
-		{
-			inten.resize(m);
-			for (size_t q = 0; q < m; ++q)
-				inten[q] = sf->getValue(idx[q]);
-		}
-
-	treeseg::Result r;
-	QString err;
-	bool ok = runWithProgress(
-	    m_app->getMainWindow(), "Segmentovať znova",
-	    [&](const treeseg::ProgressFn& pf) { r = treeseg::segment(xyz.data(), m, p, pf, nullptr, inten.empty() ? nullptr : inten.data()); }, err);
-	if (!ok || r.cancelled || r.treeId.size() != m)
-	{
-		updateInfo("Segmentácia zlyhala alebo bola zrušená. " + err);
-		return;
-	}
-	for (const QString& l : QString::fromStdString(r.log).split('\n', Qt::SkipEmptyParts))
-		m_app->dispToConsole("[TreeSeg] " + l);
-
-	// numbers: a new tree keeps the old number most of its points had (if still free), else the next free number
-	std::map<int32_t, std::map<int, size_t>> votes;
-	std::map<int32_t, size_t> size;
-	for (size_t q = 0; q < m; ++q)
-		if (isReg[q] && r.treeId[q] > 0)
-		{
-			++size[r.treeId[q]];
-			const int old = idAt(idx[q]);
-			if (old > 0)
-				++votes[r.treeId[q]][old];
-		}
-	std::vector<std::pair<size_t, int32_t>> order;
-	for (auto& kv : size)
-		order.push_back({kv.second, kv.first});
-	std::sort(order.rbegin(), order.rend());
-	std::map<int32_t, int> newId;
-	std::set<int> used;
-	int next = (m_trees.empty() ? 0 : m_trees.rbegin()->first) + 1;
-	for (auto& o : order)
-	{
-		int best = 0;
-		size_t bestVotes = 0;
-		for (auto& v : votes[o.second])
-			if (!used.count(v.first) && v.second > bestVotes)
-			{
-				best = v.first;
-				bestVotes = v.second;
-			}
-		if (best == 0)
-			best = next++;
-		used.insert(best);
-		newId[o.second] = best;
-	}
-
-	// write TreeID / TreeClass of the region
-	Change c;
-	beginChange(c, byPolygon ? QString("Segmentované znova (polygón)") : QString("Segmentované znova (strom %1)").arg(active));
-	std::set<int> touched;
-	size_t nUnder = 0, nUncl = 0;
-	for (size_t q = 0; q < m; ++q)
-	{
-		if (!isReg[q])
-			continue;
-		const unsigned i = idx[q];
-		const int nid = r.treeId[q] > 0 ? newId[r.treeId[q]] : 0;
-		const int ncls = r.cls[q];
-		nUnder += (nid == 0 && ncls == treeseg::CLS_UNDERSTORY);
-		nUncl += (nid == 0 && ncls == treeseg::CLS_UNCLASSIFIED);
-		const int oid = idAt(i);
-		if (oid == nid && (!m_sfCls || clsAt(i) == ncls))
-			continue;
-		if (oid > 0)
-			touched.insert(oid);
-		if (nid > 0)
-			touched.insert(nid);
-		record(c, i);
-		m_sfId->setValue(i, ScalarType(nid));
-		if (m_sfCls)
-			m_sfCls->setValue(i, ScalarType(ncls));
-	}
-	for (auto& kv : newId)
-		touched.insert(kv.second);
-	if (byPolygon)
-	{
-		clearPolygon();
-		setMode(MODE_PICK);
-	}
-	if (c.idx.empty())
-	{
-		updateInfo("Segmentácia dala rovnaký výsledok – nič sa nezmenilo.");
-		return;
-	}
-	// active tree: the one that kept the number, else the largest new one
-	if (!byPolygon && !used.count(active) && !order.empty())
-		m_active = newId[order.front().second];
-	commit(c);
-
-	// parameters of all the trees involved (the stems were just found, no second detection)
-	recomputeTrees(touched, false);
-
-	QStringList ids;
-	for (auto& o : order)
-		ids << QString::number(newId[o.second]);
-	QString msg = QString("Segmentované znova: %1 %2").arg(order.size()).arg(order.size() == 1 ? "strom" : (order.size() >= 2 && order.size() <= 4 ? "stromy" : "stromov"));
-	if (!ids.isEmpty())
-		msg += " (" + ids.join(", ") + ")";
-	msg += QString("; v oblasti podrast %1 b., nezaradené %2 b.").arg(nUnder).arg(nUncl);
-	m_app->dispToConsole("[TreeSeg] " + msg);
-	updateInfo(msg);
-	setActive(m_trees.count(m_active) ? m_active : (order.empty() ? 0 : newId[order.front().second]), false);
+	recomputeTrees({m_active}, true, &p);
 }
