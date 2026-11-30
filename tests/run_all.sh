@@ -9,7 +9,14 @@ CXX="${CXX:-g++} -O2 -std=c++17 -pthread -Wall -Wextra -Werror -Islamkit/core"
 SK=slamkit/core
 N=qSlamNormals/core V=qSlamVector/core G=qSlamGround/core H=qGhostFilter/core T=qTreeSeg/core
 
-build() { local name=$1; shift; echo "--- $name"; $CXX "$@" -o "$OUT/$name"; }
+# the shared engine sources are compiled once (objects), the tests only link them
+obj() { local o="$OUT/$(echo "$1" | tr '/' '_').o"; [ "$o" -nt "$1" ] || $CXX -c "$1" -I$V -I$N -I$G -I$H -I$T -o "$o"; echo "$o"; }
+build() {
+	local name=$1; shift; echo "--- $name"
+	local args=()
+	for a in "$@"; do if [[ "$a" == */core/*.cpp ]]; then args+=("$(obj "$a")"); else args+=("$a"); fi; done
+	$CXX "${args[@]}" -o "$OUT/$name"
+}
 run() { build "$@"; "$OUT/$1" > "$OUT/$1.log" 2>&1 || { tail -20 "$OUT/$1.log"; exit 1; }; tail -1 "$OUT/$1.log"; }
 
 # SLAM normals

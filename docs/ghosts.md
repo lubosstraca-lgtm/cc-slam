@@ -5,21 +5,9 @@ Zrkadlový odraz vzniká tak, že lúč sa na zrkadle odrazí, ale skener ho zap
 bod sa objaví **za** zrkadlom. Plugin pre každý bod zistí polohu skenera v čase merania (trajektória +
 GPS čas) a ak úsečka skener → bod prešla obrysom zrkadla, bod je ghost.
 
-Plugin je pre Windows 64-bit, v dvoch verziách – DLL musí sedieť s verziou CloudCompare:
-
-| CloudCompare | Release |
-|---|---|
-| **2.14.beta** (build z 21. 11. 2026, Qt 6) | [plugin-beta](../../releases/tag/plugin-beta) |
-| **2.14.alpha** (build z 11. 5. 2025, Qt 5) | [plugin-latest](../../releases/tag/plugin-latest) |
-
-Verziu zistíš v CloudCompare cez *Help → About*.
-
 ## Inštalácia
 
-1. Stiahni `QGHOSTFILTER_PLUGIN.dll` z release pre tvoju verziu CloudCompare.
-2. Skopíruj ho do priečinka `plugins` v adresári CloudCompare, alebo bez admin práv do
-   `%APPDATA%\CCCorp\CloudCompare\plugins` (drž len jednu kópiu).
-3. Spusti CloudCompare – v menu *Plugins* pribudne **Ghosty – zrkadlá a odrazy**.
+Plugin je súčasťou balíka SLAM pluginov – návod na inštaláciu je v [README](../README.md).
 
 ## Použitie
 
@@ -101,6 +89,14 @@ Verziu zistíš v CloudCompare cez *Help → About*.
 
 Body, ktorých čas leží mimo trajektórie (napr. mračno spojené z dvoch skenov), sa nefiltrujú.
 
+## Klikanie
+
+Všetky režimy berú bod z hĺbky práve zobrazeného obrazu (spoločná knižnica `slamkit`, rovnako ako SLAM
+vektorizácia) – klik je okamžitý aj pri 10 GB mračne a platí aj cez *orez výšky*. Pri režime *Z ghost bodov*
+sa ku kliknutiu nájde najbližší bod mračna cez index úsekov (pri prvom kliku jeden paralelný prechod
+mračnom, potom milisekundy) – potrebuje jeho GPS čas na lúč ku skeneru. Dvojklik ostáva CloudCompare
+(presun stredu otáčania).
+
 ## Ako to funguje
 
 Pre každý bod: poloha skenera interpolovaná z trajektórie v čase bodu → ak skener a bod ležia na
@@ -136,10 +132,5 @@ prichytila na stenu; *Navrhnúť všetky* našlo zrkadlo 0,80 × 1,28 m (skóre 
 
 ## Vývoj
 
-Jadro (`qGhostFilter/core`) nezávisí od CloudCompare a testuje sa samostatne:
-
-```
-g++ -O2 -std=c++17 -pthread -IqGhostFilter/core test/run_core.cpp qGhostFilter/core/GhostCore.cpp -o run_core && ./run_core
-```
-
-`test/run_file.cpp` spustí celý postup na binárnom výpise mračna a trajektórie (dáta nie sú v repozitári).
+Jadro (`qGhostFilter/core`) nezávisí od CloudCompare, testuje sa v `tests/run_all.sh`.
+`tests/ghosts/run_file.cpp` spustí celý postup na binárnom výpise mračna a trajektórie (dáta nie sú v repozitári).

@@ -318,28 +318,31 @@ void writeLasClassification(ccMainAppInterface* app, ccPointCloud* pc, const int
 		}
 		hag = hagLocal.data();
 	}
-	std::vector<ScalarType> old;
-	if (CCCoreLib::ScalarField* so = getSF(pc, "Classification"))
-	{
-		old.resize(n);
-		for (size_t i = 0; i < n; ++i)
-			old[i] = so->getValue(unsigned(i));
-	}
+	// in place when the field exists (no copy of the classes of a large cloud)
+	CCCoreLib::ScalarField* so = getSF(pc, "Classification");
 	size_t count[6] = {0, 0, 0, 0, 0, 0}, kept = 0;
 	// terrain of the SLAM ground plugin: its class 2 stays, TreeSeg makes no new class 2
-	const bool slamGround = hasSlamGround(pc) && !old.empty();
-	setSF(pc, "Classification", n, [&](size_t i) {
-		if (!old.empty() && std::isfinite(old[i]) && (old[i] >= 6 || (slamGround && std::lround(old[i]) == 2)))
+	const bool slamGround = hasSlamGround(pc) && so;
+	auto value = [&](size_t i, ScalarType old, bool hasOld) {
+		if (hasOld && std::isfinite(old) && (old >= 6 || (slamGround && std::lround(old) == 2)))
 		{
 			++kept;
-			return old[i];
+			return old;
 		}
 		uint8_t c = treeseg::lasClass(hasCls ? cls[i] : uint8_t(ids[i] > 0 ? treeseg::CLS_CROWN : 0), ids[i], hag[i]);
 		if (slamGround && c == 2)
 			c = 1;
 		count[c]++;
 		return ScalarType(c);
-	});
+	};
+	if (so && so->size() == n)
+	{
+		for (size_t i = 0; i < n; ++i)
+			so->setValue(unsigned(i), value(i, so->getValue(unsigned(i)), true));
+		so->computeMinAndMax();
+	}
+	else
+		setSF(pc, "Classification", n, [&](size_t i) { return value(i, 0, false); });
 	if (app)
 		app->dispToConsole(QString("[TreeSeg] LAS klasifikácia (Classification): terén 2: %1, nízka veg. 3: %2, stredná veg. 4: %3, vysoká veg. 5: %4, "
 		                           "nezaradené 1: %5%6")

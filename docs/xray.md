@@ -4,20 +4,9 @@ Röntgenový pohľad na mračná bodov: **shader ako EDL a SSAO**. Zapína sa v 
 naraz pre všetky mračná v okne, kým sa nevypne. Pri zapnutí sa otvorí malé okno nastavení (dá sa zavrieť,
 nastavenia sa pamätajú).
 
-Plugin je pre Windows 64-bit:
-- **CloudCompare 2.14.beta** (build z 21. 11. 2026, Qt 6) → release [plugin-beta](../../releases/tag/plugin-beta)
-- **CloudCompare 2.14.alpha** (build z 11. 5. 2025, Qt 5) → release [plugin-latest](../../releases/tag/plugin-latest)
-
 ## Inštalácia
 
-1. Stiahni `QXRAY_PLUGIN.dll` z release pre svoju verziu CloudCompare.
-2. Skopíruj ho do priečinka `plugins` v adresári CloudCompare, alebo bez admin práv do
-   `%APPDATA%\CCCorp\CloudCompare\plugins` (drž len jednu kópiu).
-3. Spusti CloudCompare a zapni *Display → Shaders → X-ray*.
-
-Nič iné sa neinštaluje. Plugin je nezávislý od pluginu SLAM normály
-([cc-normals](https://github.com/lubosstraca-lgtm/cc-normals)), ale spolupracuje s ním: polylínie z jeho
-nástrojov sa kreslia navrch a jeho *orez výšky (stály)* platí aj v X-ray.
+Plugin je súčasťou balíka SLAM pluginov – návod na inštaláciu je v [README](../README.md).
 
 ## Ako to počíta (rovnaký princíp ako EDL)
 
@@ -41,11 +30,16 @@ zmene mračna, budgetu alebo farieb. Orezové roviny mračien (clipping) platia 
 - **Jas** a automatický jas, **kompresia jasu**, **sila a polomer tieňovania**, váhy mierok A0 / A1 / A2,
   veľkosť bodu, max. počet bodov v grafike, polylínie navrch.
 
-## Build
+## Export obrazu s world súborom
 
-GitHub Actions (`.github/workflows/build-windows.yml`) zostaví DLL oproti CloudCompare `99d4ad28`
-(2.14.beta, Qt 6.8.3, MSVC 2022) → release `plugin-beta`, a oproti `cc2fc1a6` (2.14.alpha, Qt 5.15.2) →
-release `plugin-latest`. Rozdiely medzi verziami CloudCompare (podpis `ccGlFilter::init`, skalárne polia
-v zdieľaných / obyčajných ukazovateľoch) rieši `qXRay/CMakeLists.txt` a kód automaticky.
+Tlačidlo **Export obrazu s world súborom…** v okne nastavení X-ray uloží práve zobrazený výrez ako
+PNG / JPEG / TIFF v zvolenom rozlíšení (napr. 0,01 m/px) a k nemu world súbor (.pgw / .jgw / .tfw)
+v globálnych súradniciach mračna (napr. S-JTSK). Raster sa v MicroStation, OpenSite alebo v GIS vloží
+na správne miesto – podklad na kreslenie polohopisu.
 
-História súborov siaha do repozitára cc-normals, kde X-ray vznikol (presunuté 29. 11. 2026).
+- Pohľad musí byť **zhora a ortografický** (vypnutá perspektíva). Pootočenie okolo zvislej osi
+  world súbor zapíše (členy rotácie).
+- Obraz je najviac 16 000 px na stranu; dialóg ukáže výslednú veľkosť a pri väčšom výreze
+  rozlíšenie zníži.
+- Exportuje sa to, čo je v okne: s X-ray hustota s tieňovaním, polylínie navrch podľa nastavenia,
+  orez výšky platí.

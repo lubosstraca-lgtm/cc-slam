@@ -4,17 +4,7 @@ Plugin do CloudCompare na segmentáciu jednotlivých stromov v hustých lesných
 
 ## Inštalácia
 
-1. Stiahni `QTREESEG_PLUGIN.dll` pre svoju verziu CloudCompare:
-
-   | CloudCompare | Qt | Release |
-   |---|---|---|
-   | 2.14.alpha z 11. 5. 2025 | 5.15 | [plugin-latest](../../releases/tag/plugin-latest) |
-   | 2.14.beta z 21. 11. 2026 | 6.8 | [plugin-beta](../../releases/tag/plugin-beta) |
-
-2. Skopíruj ho do priečinka `plugins` v adresári CloudCompare (vedľa ostatných `Q*_PLUGIN.dll`).
-3. Spusti CloudCompare a v menu **Plugins** nájdeš **TreeSeg**.
-
-> Plugin sa dá použiť len v tej verzii CloudCompare, pre ktorú je skompilovaný. S inou verziou sa nenačíta, lebo sa líši Qt aj knižnice CloudCompare. Verzia CloudCompare je v `.github/workflows/build-windows.yml` (`CC_COMMIT` pre alfu, `CC_BETA_COMMIT` pre betu).
+Plugin je súčasťou balíka SLAM pluginov – návod na inštaláciu je v [README](../README.md).
 
 ## Použitie
 
@@ -38,6 +28,11 @@ Plugin pridá tieto scalar fieldy:
 | `TreeID` | číslo stromu (0 = nepatrí žiadnemu stromu); číslovanie od zadaného čísla |
 | `TreeClass` | 1 terén, 2 podrast, 3 kmeň, 4 koruna/konáre, 0 nezaradené |
 | `HeightAboveGround` | výška nad DTM (voliteľné) |
+
+**Terén zo SLAM terénu:** ak má mračno terén z pluginu [SLAM terén](ground.md) (metadáta `Ground.Source`), dialóg
+predvolí terén „z klasifikovaného mračna“ = to isté mračno, trieda 2, bez dorovnania výšky. Body triedy 2 ostanú
+terénom (aj v LAS klasifikácii) a TreeSeg nové body triedy 2 nevytvára. Body šumu (triedy 7 a 18, napr. odrazy
+z Ghostov) nikdy nepatria stromu.
 
 **Terén** sa dá vytvoriť dvoma spôsobmi:
 - **zo SLAM mračna** (robustný filter najnižších bodov),
@@ -185,7 +180,6 @@ CloudCompare -SILENT -O mracno.laz [-O mracno2.laz] -TREESEG [-VOXEL 0.05] [-MIN
 
 ## Vývoj
 
-- `qTreeSeg/core/` – algoritmus (čisté C++17 bez závislostí okrem `nanoflann.hpp`)
+- `qTreeSeg/core/` – algoritmus (čisté C++17, `nanoflann.hpp` je v `slamkit/core`)
 - `qTreeSeg/src`, `qTreeSeg/include` – plugin pre CloudCompare a dialóg parametrov
-- `cli/treeseg_cli.cpp` – testovacia konzolová aplikácia (`g++ -O2 -std=c++17 -pthread qTreeSeg/core/TreeSegCore.cpp cli/treeseg_cli.cpp`)
-- `.github/workflows/build-windows.yml` – po každom pushi zostaví DLL pre 2.14.alpha (release `plugin-latest`) aj pre 2.14.beta (release `plugin-beta`)
+- `tests/treeseg/treeseg_cli.cpp` – testovacia konzolová aplikácia (zostaví ju `tests/run_all.sh`)

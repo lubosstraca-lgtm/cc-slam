@@ -343,20 +343,22 @@ void qSlamGround::doGround()
 	//  Classification: new terrain = 2, former terrain that is not terrain any more = 1, every other
 	//  class stays (vegetation 3-5, buildings 6, noise 7 / 18...); created when missing (others = 1)
 	//  HeightAboveGround: height above the terrain model (m)
-	std::vector<float> cls(n, 1.0f);
-	if (clsField)
-		for (size_t i = 0; i < n; ++i)
-			cls[i] = clsField->getValue(unsigned(i));
+	// in place when the field exists (no copy of a 2-10 GB cloud's classes)
 	size_t was2 = 0;
-	for (size_t i = 0; i < n; ++i)
+	int cIdx = pc->getScalarFieldIndexByName("Classification");
+	if (clsField && cIdx >= 0)
 	{
-		if (R.ground[i])
-			cls[i] = 2.0f;
-		else if (std::lround(cls[i]) == 2)
-			cls[i] = 1.0f, ++was2;
+		for (size_t i = 0; i < n; ++i)
+		{
+			if (R.ground[i])
+				clsField->setValue(unsigned(i), ScalarType(2));
+			else if (std::lround(clsField->getValue(unsigned(i))) == 2)
+				clsField->setValue(unsigned(i), ScalarType(1)), ++was2;
+		}
+		clsField->computeMinAndMax();
 	}
-	const int cIdx = cccompat::setScalarField(pc, "Classification", cls);
-	std::vector<float>().swap(cls);
+	else
+		cIdx = cccompat::setScalarFieldFn(pc, "Classification", n, [&R](size_t i) { return R.ground[i] ? 2.0f : 1.0f; });
 	cccompat::setScalarFieldFn(pc, "HeightAboveGround", n, [&R](size_t i) { return R.hag[i]; });
 	if (gs.legacyFields)
 	{
