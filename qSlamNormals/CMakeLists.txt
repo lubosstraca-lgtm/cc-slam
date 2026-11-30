@@ -46,6 +46,8 @@ if( PLUGIN_STANDARD_QSLAMNORMALS )
 			${SLAMNRM_CORE_DIR}/TraceCore.cpp
 			${SLAMNRM_CORE_DIR}/LineCore.h
 			${SLAMNRM_CORE_DIR}/LineCore.cpp
+			${SLAMNRM_CORE_DIR}/WireCore.h
+			${SLAMNRM_CORE_DIR}/WireCore.cpp
 	)
 	target_include_directories( ${PROJECT_NAME}
 		PRIVATE

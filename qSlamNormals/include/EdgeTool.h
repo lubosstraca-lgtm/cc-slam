@@ -3,6 +3,7 @@
 #include "EdgeCore.h"
 #include "LineCore.h"
 #include "TraceCore.h"
+#include "WireCore.h"
 
 // CloudCompare
 #include <CCGeom.h>
@@ -84,7 +85,9 @@ private:
 		T_PIPE,
 		T_PLAN,    //!< floor plan of a storey in one click
 		T_SECTION, //!< section: 2 clicks -> profile window (measure, digitise)
-		T_SPOT     //!< spot heights (click / grid)
+		T_SPOT,    //!< spot heights (click / grid)
+		T_WIRE,    //!< overhead wire: click -> conductor (catenary), clearance
+		T_SIGN     //!< sign boards: click -> plate outline, or all in the cloud
 	};
 	struct TraceState
 	{
@@ -144,6 +147,11 @@ private:
 	// line tracing
 	edgecore::LineTraceParams traceParams() const;
 	edgecore::PointSource* traceSource();
+	// wires / signs
+	void wireClick(const float click[3]);
+	void signClick(const float click[3]);
+	void signFindAll();
+	ccHObject* signObject(const edgecore::SignBoard& B, int number);
 	bool traceAuto() const;
 	bool tracePickSection() const;
 	void fillTraceFields();
@@ -329,6 +337,9 @@ private:
 	QComboBox* m_trDir = nullptr;
 	QComboBox* m_trShape = nullptr;    //!< output: polyline / straight segments + arcs
 	QCheckBox* m_trJoinOn = nullptr;   //!< join the ends to existing lines
+	QCheckBox* m_trDash = nullptr;     //!< painted line: go on across gaps (dashed lines)
+	QDoubleSpinBox* m_trDashGap = nullptr;
+	QComboBox* m_trPaint = nullptr;    //!< painted line result: axis / outline / both
 	QDoubleSpinBox* m_trJoinTol = nullptr;
 	QComboBox* m_trIntField = nullptr;
 	QPushButton* m_trForce = nullptr;
@@ -342,6 +353,15 @@ private:
 	QWidget* m_pipePanel = nullptr;
 	QDoubleSpinBox* m_pipeMax = nullptr;
 	QDoubleSpinBox* m_pipeGap = nullptr;
+	QWidget* m_wirePanel = nullptr;
+	QDoubleSpinBox* m_wireRadius = nullptr;
+	QDoubleSpinBox* m_wireGap = nullptr;
+	QCheckBox* m_wireClear = nullptr;
+	int m_wireCounter = 0;
+	QWidget* m_signPanel = nullptr;
+	QDoubleSpinBox* m_signMinInt = nullptr;
+	QDoubleSpinBox* m_signMinArea = nullptr;
+	int m_signCounter = 0;
 	QWidget* m_planPanel = nullptr;
 	QDoubleSpinBox* m_planCut = nullptr;
 	QDoubleSpinBox* m_planGap = nullptr;

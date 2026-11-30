@@ -189,6 +189,71 @@ int main()
 		if (!X.corner || cornerErr > 0.02 || ymax < 5.0 || worst > 0.02)
 			++fails;
 	}
+	// ------------------------------------------------------------------ dashed line: 6 m paint, 12 m gaps, gentle curve (R 300 m)
+	{
+		std::vector<float> X;
+		std::vector<float> I;
+		const double Rc = 300.0, w = 0.15;
+		auto lineY = [&](double x) { return x * x / (2 * Rc); };
+		auto paintAt = [&](double x) { const double m = std::fmod(x + 1.0, 18.0); return m >= 0 && m < 6.0; }; // dashes from x = -1, 17, 35 ...
+		for (double x = -2; x <= 44; x += 0.012)
+			for (double dy = -0.6; dy <= 0.6; dy += 0.01)
+			{
+				const double y = lineY(x) + dy;
+				X.insert(X.end(), {float(x), float(y), float(0.003 * noise(rng))});
+				const bool paint = std::fabs(dy) * std::cos(std::atan(x / Rc)) < 0.5 * w && paintAt(x);
+				I.push_back(float((paint ? 120.0 : 6.0) + 2.0 * noise(rng) / 0.003));
+			}
+		edgecore::TileSource::Access acc;
+		acc.xyz = X.data();
+		acc.n = X.size() / 3;
+		acc.intensity = [&I](size_t i) { return I[i]; };
+		const edgecore::TileSource src(acc, 0.01, 6.0);
+		edgecore::LineTraceParams p;
+		p.dashGap = 15;
+		const Vertex a = {0.5, lineY(0.5) + 0.02, 0}, b = {1.5, lineY(1.5) + 0.02, 0};
+		p.channels = edgecore::chooseLineChannels(src, a, b, p).channels;
+		edgecore::LineTemplate T = edgecore::makeLineTemplate(src, a, b, p);
+		const Vertex d = {b[0] - a[0], b[1] - a[1], 0};
+		const double dl = std::hypot(d[0], d[1]);
+		const edgecore::LineTraceResult F = edgecore::traceLine(src, T, T.seedB, Vertex{d[0] / dl, d[1] / dl, 0}, p);
+		double worst = 0, wsum = 0;
+		int wn = 0;
+		for (size_t k = 0; k < F.pts.size(); ++k)
+		{
+			worst = std::max(worst, std::fabs(F.pts[k][1] - lineY(F.pts[k][0])));
+			if (F.width[k] > 0)
+				wsum += F.width[k], ++wn;
+		}
+		// the dash ends (exact): 5, 17, 23, 35, 41
+		double endErr = 0;
+		std::vector<size_t> st{0};
+		for (size_t b2 : F.breaks)
+			st.push_back(b2);
+		st.push_back(F.pts.size());
+		for (size_t pc = 0; pc + 1 < st.size(); ++pc)
+		{
+			const size_t s0 = st[pc], s1 = st[pc + 1] - 1;
+			if (s1 < s0 + 12)
+				continue;
+			const Vertex dd = {F.pts[s1 - 2][0] - F.pts[s1 - 10][0], F.pts[s1 - 2][1] - F.pts[s1 - 10][1], 0};
+			bool found = false;
+			const Vertex e1 = edgecore::stripeEnd(src, T, F.pts[s1 - 2], dd, 0.5, &found);
+			const double want1 = 5.0 + 18.0 * double(pc);
+			endErr = std::max(endErr, found ? std::fabs(e1[0] - want1) : 1.0);
+			if (pc)
+			{
+				const Vertex d0 = {F.pts[s0 + 2][0] - F.pts[s0 + 10][0], F.pts[s0 + 2][1] - F.pts[s0 + 10][1], 0};
+				const Vertex e0 = edgecore::stripeEnd(src, T, F.pts[s0 + 2], d0, 0.5, &found);
+				endErr = std::max(endErr, found ? std::fabs(e0[0] - (want1 - 6.0)) : 1.0);
+			}
+		}
+		printf("dashed: channels %d feature %d, traced to x %.2f (%s), pieces %zu, worst %.4f, width %.3f (true %.3f), worst dash end %.3f\n", p.channels,
+		       edgecore::templateFeature(T), F.pts.empty() ? 0.0 : F.pts.back()[0], F.stop.c_str(), F.breaks.size() + 1, worst, wn ? wsum / wn : 0.0, w, endErr);
+		if (edgecore::templateFeature(T) != edgecore::FEAT_STRIPE || F.breaks.size() + 1 < 3 || worst > 0.01 || std::fabs(wsum / std::max(1, wn) - w) > 0.015 ||
+		    endErr > 0.03)
+			++fails;
+	}
 	// ------------------------------------------------------------------ road marking by intensity (flat: no geometry)
 	{
 		std::vector<float> X;

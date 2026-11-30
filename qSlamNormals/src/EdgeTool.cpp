@@ -354,6 +354,17 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	                       "výsledku ich vráti.");
 	m_trJoinOn->setChecked(true);
 	m_trJoinTol = spin(0.01, 2, 0.15, 2, 0.05, " m", "Najväčšia vzdialenosť konca od existujúcej línie pri napájaní");
+	m_trDash = new QCheckBox(QString::fromUtf8("Prerušovaná čiara: preskočiť medzery do"));
+	m_trDash->setToolTip(QString::fromUtf8("Vodorovné značenie (pruh farby): kde farba skončí, sledovanie hľadá ďalší úsek čiary\n"
+	                                       "v predĺžení (aj v oblúku) až do tejto vzdialenosti. Každý úsek je samostatná čiara / obrys."));
+	m_trDash->setChecked(true);
+	m_trDashGap = spin(1, 40, 15, 1, 1, " m", QString::fromUtf8("Najdlhšia medzera medzi úsekmi prerušovanej čiary"));
+	m_trPaint = new QComboBox;
+	m_trPaint->addItem(QString::fromUtf8("os čiary"));
+	m_trPaint->addItem(QString::fromUtf8("obrys (uzavretý)"));
+	m_trPaint->addItem(QString::fromUtf8("os aj obrys"));
+	m_trPaint->setToolTip(QString::fromUtf8("Pre vodorovné značenie: os = stred pruhu, obrys = uzavretý polygón okrajov a koncov pruhu\n"
+	                                        "(šírka sa meria v každom kroku). Iné línie (hrany, rohy) majú vždy len os."));
 	m_trIntField = new QComboBox;
 	m_trIntField->setToolTip("Skalárne pole s intenzitou");
 	m_trForce = new QPushButton("Pokračovať napriek tomu");
@@ -389,6 +400,13 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		auto* outForm = new QFormLayout;
 		outForm->setContentsMargins(0, 0, 0, 0);
 		outForm->addRow("Výstup:", m_trShape);
+		outForm->addRow(QString::fromUtf8("Značenie:"), m_trPaint);
+		auto* dr = new QHBoxLayout;
+		dr->addWidget(m_trDash);
+		dr->addWidget(m_trDashGap);
+		dr->addStretch();
+		outForm->addRow(dr);
+		connect(m_trDash, &QCheckBox::toggled, m_trDashGap, &QWidget::setEnabled);
 		auto* jr = new QHBoxLayout;
 		jr->addWidget(m_trJoinOn);
 		jr->addWidget(m_trJoinTol);
@@ -606,6 +624,37 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		kf->addRow(hint("Klik = kóta s popisom výšky. Kóty sa exportujú do DXF (vrstva KOTY: bod + text)."));
 	}
 
+	// ---- overhead wire panel
+	m_wireRadius = spin(0.02, 0.5, 0.08, 2, 0.01, " m", QString::fromUtf8("Body vodiča sú najviac takto ďaleko od preloženej reťazovky"));
+	m_wireGap = spin(1, 60, 12, 1, 1, " m", QString::fromUtf8("Úsek bez bodov vodiča, ktorý sa ešte premostí"));
+	m_wireClear = new QCheckBox(QString::fromUtf8("Zmerať výšku nad terénom / vozovkou"));
+	m_wireClear->setChecked(true);
+	m_wirePanel = new QWidget;
+	{
+		auto* wf = new QFormLayout(m_wirePanel);
+		wf->setContentsMargins(0, 0, 0, 0);
+		wf->addRow(QString::fromUtf8("Tolerancia:"), m_wireRadius);
+		wf->addRow(QString::fromUtf8("Premostiť do:"), m_wireGap);
+		wf->addRow(m_wireClear);
+		wf->addRow(hint(QString::fromUtf8("Klik na vodič → vodič sa sleduje oboma smermi (v pôdoryse priamka, vo zvislej rovine reťazovka) "
+		                                  "a uloží sa ako 3D línia (vrstva VEDENIE) s najnižším bodom a výškou nad terénom. Každý vodič zvlášť.")));
+	}
+	// ---- sign boards panel
+	m_signMinInt = spin(0, 65535, 0, 0, 10, "", QString::fromUtf8("Body reflexnej fólie majú aspoň takúto intenzitu (0 = automaticky z okolia kliku; pre hľadanie v celom mračne 0 = 60 % maxima)"));
+	m_signMinArea = spin(0.02, 20, 0.15, 2, 0.05, QString::fromUtf8(" m²"), QString::fromUtf8("Menšie reflexné plochy (odrazky, ŠPZ) sa pri hľadaní v celom mračne vynechajú"));
+	auto* btnSigns = new QPushButton(QString::fromUtf8("Nájsť všetky značky v mračne"));
+	connect(btnSigns, &QPushButton::clicked, this, &EdgeTool::signFindAll);
+	m_signPanel = new QWidget;
+	{
+		auto* sf = new QFormLayout(m_signPanel);
+		sf->setContentsMargins(0, 0, 0, 0);
+		sf->addRow(QString::fromUtf8("Min. intenzita:"), m_signMinInt);
+		sf->addRow(QString::fromUtf8("Min. plocha:"), m_signMinArea);
+		sf->addRow(btnSigns);
+		sf->addRow(hint(QString::fromUtf8("Klik na tabuľu značky → obdĺžnik tabule (rozmer, výška spodnej hrany), vrstva ZNACKY. "
+		                                  "Hľadá sa podľa reflexnej fólie (vysoká intenzita) – pole intenzity sa berie z nastavenia Sledovania línie.")));
+	}
+
 	// ---- settings dialog
 	m_cursorOn = new QCheckBox("3D kurzor prichytený na mračno");
 	m_cursorOn->setChecked(true);
@@ -732,6 +781,8 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	v->addWidget(m_tracePanel);
 	v->addWidget(m_sectionPanel);
 	v->addWidget(m_spotPanel);
+	v->addWidget(m_wirePanel);
+	v->addWidget(m_signPanel);
 	v->addWidget(m_pipePanel);
 	v->addWidget(m_planeOpts);
 	v->addWidget(m_selPanel);
@@ -1113,6 +1164,8 @@ void EdgeTool::fillToolCombo(int preferTool)
 	    {T_TRACE, "Sledovanie línie", "Päta / hrana obrubníka, päta steny, schod, značenie… – automaticky alebo ručne klikaním vrcholov"},
 	    {T_SECTION, "Rez (profil)", "2 kliky = os rezu → okno profilu s meraním a kreslením, uloženie do 3D"},
 	    {T_SPOT, "Výškové kóty", "Klik = kóta (bod s výškou); mriežka kót na teréne; export do DXF"},
+	    {T_WIRE, "Vzdušné vedenie", "Klik na vodič → 3D reťazovka vodiča, najnižší bod, výška nad terénom"},
+	    {T_SIGN, "Dopravné značky / tabule", "Klik na tabuľu → obdĺžnik tabule s rozmermi; alebo všetky reflexné tabule v mračne naraz"},
 	    {T_PIPE, "Potrubie / valec", "Klik na rúru, stĺp, zábradlie → os valca s priemerom, sleduje sa aj cez kolená"}};
 	std::vector<int> list;
 	switch (m_family)
@@ -1121,7 +1174,7 @@ void EdgeTool::fillToolCombo(int preferTool)
 		list = exterior() ? std::vector<int>{T_EDGE, T_SHAPE} : std::vector<int>{T_EDGE, T_SHAPE, T_ROOM, T_OPEN, T_PLAN};
 		break;
 	case F_LINES:
-		list = {T_TRACE, T_SECTION, T_SPOT};
+		list = {T_TRACE, T_SECTION, T_SPOT, T_WIRE, T_SIGN};
 		break;
 	case F_PIPES:
 		list = {T_PIPE};
@@ -1243,6 +1296,8 @@ void EdgeTool::updatePanels()
 	m_tracePanel->setVisible(t == T_TRACE);
 	m_sectionPanel->setVisible(t == T_SECTION);
 	m_spotPanel->setVisible(t == T_SPOT);
+	m_wirePanel->setVisible(t == T_WIRE);
+	m_signPanel->setVisible(t == T_SIGN);
 	m_pipePanel->setVisible(t == T_PIPE);
 	m_selPanel->setVisible(t == T_EDGE || t == T_SHAPE || t == T_ROOM || t == T_OPEN || t == T_DEV);
 	m_planeOpts->setVisible(t == T_EDGE || t == T_SHAPE || t == T_ROOM || t == T_OPEN || t == T_PLAN || t == T_DEV);
@@ -1466,7 +1521,7 @@ void EdgeTool::onShortcut(int key)
 			undoLast();
 		return;
 	}
-	if (t == T_SPOT || t == T_PIPE || t == T_PLAN)
+	if (t == T_SPOT || t == T_PIPE || t == T_PLAN || t == T_WIRE || t == T_SIGN)
 	{
 		if (key == Qt::Key_Backspace)
 			undoLast();
@@ -1694,6 +1749,12 @@ void EdgeTool::handleClick(const float clickIn[3])
 	case T_SPOT:
 		spotClick(click);
 		return;
+	case T_WIRE:
+		wireClick(click);
+		return;
+	case T_SIGN:
+		signClick(click);
+		return;
 	default:
 		break;
 	}
@@ -1912,6 +1973,14 @@ void EdgeTool::onToolChanged()
 	case T_SPOT:
 		setInfo("Klikni bod – vznikne výšková kóta.");
 		msg3d = "Kóty: klikaj body";
+		break;
+	case T_WIRE:
+		setInfo(QString::fromUtf8("Klikni na <b>vodič</b> vzdušného vedenia."));
+		msg3d = QString::fromUtf8("Vedenie: klikni na vodič");
+		break;
+	case T_SIGN:
+		setInfo(QString::fromUtf8("Klikni na <b>tabuľu</b> značky (alebo Nájsť všetky značky v mračne)."));
+		msg3d = QString::fromUtf8("Značky: klikni na tabuľu");
 		break;
 	case T_PIPE:
 		setInfo("Klikni na <b>rúru</b> alebo stĺp.");
@@ -2256,6 +2325,12 @@ void EdgeTool::removeResult(size_t index, bool decrement)
 		case 10:
 			--m_spotCounter;
 			break;
+		case 11:
+			--m_wireCounter;
+			break;
+		case 12:
+			--m_signCounter;
+			break;
 		default:
 			break;
 		}
@@ -2283,6 +2358,8 @@ void EdgeTool::undoLast()
 	                     : kind == 8            ? "Posledný pôdorys odstránený."
 	                     : kind == 9            ? "Posledný rez odstránený."
 	                     : kind == 10           ? "Posledná kóta odstránená."
+	                     : kind == 11           ? QString::fromUtf8("Posledný vodič odstránený.")
+	                     : kind == 12           ? QString::fromUtf8("Posledné značky odstránené.")
 	                                            : "Posledná hrana odstránená.";
 	if (shapeMode())
 		updateShapeInfo(what);
@@ -3306,6 +3383,10 @@ void EdgeTool::loadSettings()
 	m_trDir->setCurrentIndex(st.value("trBoth", false).toBool() ? 1 : 0);
 	m_trShape->setCurrentIndex(st.value("trArcs", false).toBool() ? 1 : 0);
 	m_trJoinOn->setChecked(st.value("trJoin", true).toBool());
+	m_trDash->setChecked(st.value("trDash", true).toBool());
+	m_trDashGap->setValue(st.value("trDashGap", 15.0).toDouble());
+	m_trDashGap->setEnabled(m_trDash->isChecked());
+	m_trPaint->setCurrentIndex(std::clamp(st.value("trPaint", 0).toInt(), 0, 2));
 	m_trJoinTol->setValue(st.value("trJoinTol", m_trJoinTol->value()).toDouble());
 	m_trJoinTol->setEnabled(m_trJoinOn->isChecked());
 	m_mergeAuto->setChecked(st.value("mergeAuto", false).toBool());
@@ -3362,6 +3443,9 @@ void EdgeTool::saveSettings() const
 	st.setValue("trBoth", m_trDir->currentIndex() == 1);
 	st.setValue("trArcs", m_trShape->currentIndex() == 1);
 	st.setValue("trJoin", m_trJoinOn->isChecked());
+	st.setValue("trDash", m_trDash->isChecked());
+	st.setValue("trDashGap", m_trDashGap->value());
+	st.setValue("trPaint", m_trPaint->currentIndex());
 	st.setValue("trJoinTol", m_trJoinTol->value());
 	st.setValue("mergeAuto", m_mergeAuto->isChecked());
 	st.setValue("planCut", m_planCut->value());
@@ -3545,6 +3629,7 @@ edgecore::LineTraceParams EdgeTool::traceParams() const
 	p.halfWidth = float(m_trHalf->value() / 100.0);
 	p.minScore = float(m_trConf->value() / 100.0);
 	p.maxGap = float(m_trGap->value());
+	p.dashGap = m_trDash->isChecked() ? float(m_trDashGap->value()) : 0.f;
 	p.channels = m_trChannels->currentData().toInt();
 	if (p.channels == 0) // automatic: resolved when the template is made
 		p.channels = edgecore::CH_GEOMETRY;
@@ -3602,6 +3687,8 @@ QString EdgeTool::traceStopText(int end) const
 		return QString::fromUtf8("1. klik (sleduje sa len jedným smerom)");
 	else if (s == "hand")
 		return "ručne";
+	else if (s == "end of paint")
+		return QString::fromUtf8("koniec čiary (ďalší úsek sa nenašiel)");
 	else
 		t = QString::fromStdString(s);
 	return QString("<font color='#c03030'>%1</font> (zhoda %2 %%3)")
@@ -4360,64 +4447,210 @@ void EdgeTool::traceFinish()
 			R.push_back({v, 0.0});
 		return R;
 	};
+	// painted stripes: dashes are separate pieces (a jump between stations = a gap that was crossed),
+	// their ends are put where the paint ends, the outline is measured along them
+	edgecore::PointSource* tsrc = traceSource();
+	const int paintMode = m_trPaint->currentIndex(); // 0 axis, 1 outline, 2 both
+	const double jump = double(p.maxGap) + 2.0 * double(p.step);
+	std::vector<std::pair<ccPolyline*, QString>> made;
 	for (size_t an = 0; an < nl; ++an)
 	{
-		const auto& src = m_tr.lines[an];
-		if (src.size() < 2)
+		const auto& srcLine = m_tr.lines[an];
+		if (srcLine.size() < 2)
 			continue;
-		const double len = polyLength(src);
-		bool closed = src.size() > 3 && len > 2.0 && dist3(src.front(), src.back()) < 1.5 * double(p.step);
-		std::vector<edgecore::Vertex> base = src;
-		std::vector<bool> hard(base.size(), false);
-		for (size_t k = 0; k < base.size() && k < m_tr.score.size(); ++k)
-			hard[k] = m_tr.score[k] < 0;
-		if (closed)
-			base.push_back(base.front()), hard.push_back(hard.front()); // the fit closes exactly
-		std::vector<edgecore::ArcVertex> A;
-		size_t r0 = 0;
-		for (size_t k = 1; k < base.size(); ++k)
-			if (hard[k] || k + 1 == base.size())
+		const edgecore::LineTemplate& T = m_tr.tplF;
+		const bool stripe = tsrc && !m_tr.manual && an < T.features.size() && T.features[an].kind == edgecore::FEAT_STRIPE;
+		std::vector<bool> hardAll(srcLine.size(), false);
+		for (size_t k = 0; k < srcLine.size() && k < m_tr.score.size(); ++k)
+			hardAll[k] = m_tr.score[k] < 0;
+		// pieces
+		std::vector<std::pair<size_t, size_t>> pieces; // [first, last]
+		{
+			size_t p0 = 0;
+			for (size_t k = 1; k < srcLine.size(); ++k)
+				if (stripe && !hardAll[k] && !hardAll[k - 1] && dist3(srcLine[k], srcLine[k - 1]) > jump)
+					pieces.push_back({p0, k - 1}), p0 = k;
+			pieces.push_back({p0, srcLine.size() - 1});
+		}
+		for (size_t pc = 0; pc < pieces.size(); ++pc)
+		{
+			const size_t i0 = pieces[pc].first, i1 = pieces[pc].second;
+			if (i1 <= i0)
+				continue;
+			std::vector<edgecore::Vertex> base(srcLine.begin() + std::ptrdiff_t(i0), srcLine.begin() + std::ptrdiff_t(i1 + 1));
+			std::vector<bool> hard(hardAll.begin() + std::ptrdiff_t(i0), hardAll.begin() + std::ptrdiff_t(i1 + 1));
+			// ends of the paint (not at hand-placed vertices, not where the line was cut by hand)
+			if (stripe && base.size() >= 4)
 			{
-				const std::vector<edgecore::Vertex> run(base.begin() + std::ptrdiff_t(r0), base.begin() + std::ptrdiff_t(k + 1));
-				std::vector<edgecore::ArcVertex> R = fitRun(run);
-				if (!A.empty())
-					A.pop_back(); // the shared vertex comes again as the first one of this run
-				A.insert(A.end(), R.begin(), R.end());
-				r0 = k;
+				for (int e = 0; e < 2; ++e)
+				{
+					const bool atLineEnd = e == 0 ? pc == 0 : pc + 1 == pieces.size();
+					const std::string& why = m_tr.stop[e];
+					if ((e == 0 ? hard.front() : hard.back()) || (atLineEnd && (why == "manual" || why == "hand")))
+						continue;
+					const size_t n = base.size();
+					const size_t in = e ? n - 1 - std::min<size_t>(2, n - 1) : std::min<size_t>(2, n - 1);
+					const size_t far = e ? n - 1 - std::min<size_t>(10, n - 1) : std::min<size_t>(10, n - 1);
+					const edgecore::Vertex d = {base[in][0] - base[far][0], base[in][1] - base[far][1], base[in][2] - base[far][2]};
+					bool found = false;
+					const edgecore::Vertex E = edgecore::stripeEnd(*tsrc, T, base[in], d, 0.5, &found);
+					if (!found)
+						continue;
+					// the stations past the inner one are replaced by the exact end
+					if (e)
+					{
+						base.resize(in + 1), hard.resize(in + 1);
+						base.push_back(E), hard.push_back(false);
+					}
+					else
+					{
+						base.erase(base.begin(), base.begin() + std::ptrdiff_t(in)), hard.erase(hard.begin(), hard.begin() + std::ptrdiff_t(in));
+						base.insert(base.begin(), E), hard.insert(hard.begin(), false);
+					}
+				}
 			}
-		if (closed && A.size() > 2)
-			A.pop_back();
-		QStringList joined;
-		if (m_trJoinOn->isChecked())
-			joinToExisting(A, closed, m_trJoinTol->value(), hidden, joined);
-		const std::vector<edgecore::Vertex> shown = arcmeta::hasArcs(A) ? edgecore::densifyArcs(A, closed, 0.003) : [&]() {
-			std::vector<edgecore::Vertex> v;
+			const double len = polyLength(base);
+			bool closed = pieces.size() == 1 && base.size() > 3 && len > 2.0 && dist3(base.front(), base.back()) < 1.5 * double(p.step);
+			const QString pname = pieces.size() > 1 ? QString(" úsek %1").arg(pc + 1) : QString();
+			const QString lname = nl > 1 ? QString("Línia %1.%2%3").arg(m_lineCounter).arg(an + 1).arg(pname) : QString("Línia %1%2").arg(m_lineCounter).arg(pname);
+			// outline of the paint: width measured at the stations (running median), both edges + the ends
+			if (stripe && paintMode > 0 && base.size() >= 2)
+			{
+				const size_t n = base.size();
+				std::vector<double> w(n, T.features[an].width);
+				std::vector<double> meas;
+				std::vector<int> have(n, 0);
+				for (size_t k = 0; k < n; ++k)
+				{
+					const size_t ka = k ? k - 1 : 0, kb = std::min(n - 1, k + 1);
+					const edgecore::Vertex d = {base[kb][0] - base[ka][0], base[kb][1] - base[ka][1], base[kb][2] - base[ka][2]};
+					edgecore::Vertex c;
+					double wk = 0;
+					if (k > 0 && k + 1 < n && edgecore::stripeAt(*tsrc, T, an, base[k], d, c, wk))
+						w[k] = wk, have[k] = 1;
+				}
+				std::vector<double> ws(n);
+				for (size_t k = 0; k < n; ++k)
+				{
+					meas.clear();
+					for (size_t j = k >= 10 ? k - 10 : 0; j < std::min(n, k + 11); ++j)
+						if (have[j])
+							meas.push_back(w[j]);
+					if (meas.empty())
+						ws[k] = T.features[an].width;
+					else
+					{
+						std::nth_element(meas.begin(), meas.begin() + std::ptrdiff_t(meas.size() / 2), meas.end());
+						ws[k] = meas[meas.size() / 2];
+					}
+				}
+				std::vector<edgecore::Vertex> left, right;
+				for (size_t k = 0; k < n; ++k)
+				{
+					const size_t ka = k ? k - 1 : 0, kb = std::min(n - 1, k + 1);
+					double tx = base[kb][0] - base[ka][0], ty = base[kb][1] - base[ka][1];
+					const double tl = std::hypot(tx, ty);
+					if (tl < 1e-9)
+						continue;
+					tx /= tl, ty /= tl;
+					const double h = 0.5 * ws[k];
+					left.push_back({base[k][0] - ty * h, base[k][1] + tx * h, base[k][2]});
+					right.push_back({base[k][0] + ty * h, base[k][1] - tx * h, base[k][2]});
+				}
+				if (left.size() >= 2)
+				{
+					std::vector<edgecore::Vertex> ring = closed ? left : left;
+					if (closed)
+					{
+						// a closed line: two separate closed edges
+						for (auto* side : {&left, &right})
+						{
+							std::vector<edgecore::Vertex> S2 = m_trTol->value() > 0 ? edgecore::simplifyPolyline(*side, m_trTol->value() / 100.0) : *side;
+							ccPolyline* pl = makePolyline(S2, true, lname + " – okraj", ccColor::Rgba(255, 220, 0, 255), "ZNACENIE", *m_cloud);
+							if (pl)
+								made.push_back({pl, QString("okraj %1 m").arg(polyLength(S2), 0, 'f', 2)});
+						}
+					}
+					else
+					{
+						ring.insert(ring.end(), right.rbegin(), right.rend());
+						std::vector<edgecore::Vertex> S2 = ring;
+						if (m_trTol->value() > 0)
+						{
+							// simplify each edge on its own (the four corners stay)
+							std::vector<edgecore::Vertex> L2 = edgecore::simplifyPolyline(left, m_trTol->value() / 200.0);
+							std::vector<edgecore::Vertex> R2 = edgecore::simplifyPolyline(right, m_trTol->value() / 200.0);
+							S2 = L2;
+							S2.insert(S2.end(), R2.rbegin(), R2.rend());
+						}
+						ccPolyline* pl = makePolyline(S2, true, lname + QString(" – obrys (š. %1 cm)").arg(100.0 * ws[n / 2], 0, 'f', 1), ccColor::Rgba(255, 220, 0, 255), "ZNACENIE", *m_cloud);
+						if (pl)
+							made.push_back({pl, QString("obrys %1 × %2 cm").arg(len, 0, 'f', 2).arg(100.0 * ws[n / 2], 0, 'f', 1)});
+					}
+				}
+				if (paintMode == 1)
+					continue;
+			}
+			if (closed)
+				base.push_back(base.front()), hard.push_back(hard.front()); // the fit closes exactly
+			std::vector<edgecore::ArcVertex> A;
+			size_t r0 = 0;
+			for (size_t k = 1; k < base.size(); ++k)
+				if (hard[k] || k + 1 == base.size())
+				{
+					const std::vector<edgecore::Vertex> run(base.begin() + std::ptrdiff_t(r0), base.begin() + std::ptrdiff_t(k + 1));
+					std::vector<edgecore::ArcVertex> R = fitRun(run);
+					if (!A.empty())
+						A.pop_back(); // the shared vertex comes again as the first one of this run
+					A.insert(A.end(), R.begin(), R.end());
+					r0 = k;
+				}
+			if (closed && A.size() > 2)
+				A.pop_back();
+			QStringList joined;
+			if (m_trJoinOn->isChecked() && pieces.size() == 1)
+				joinToExisting(A, closed, m_trJoinTol->value(), hidden, joined);
+			const std::vector<edgecore::Vertex> shown = arcmeta::hasArcs(A) ? edgecore::densifyArcs(A, closed, 0.003) : [&]() {
+				std::vector<edgecore::Vertex> v;
+				for (const auto& a : A)
+					v.push_back(a.p);
+				return v;
+			}();
+			double total = 0;
+			for (size_t k = 1; k < shown.size(); ++k)
+				total += dist3(shown[k - 1], shown[k]);
+			ccPolyline* pl = makePolyline(shown, closed, lname + QString(" (%1 m)").arg(total, 0, 'f', 2), ccColor::Rgba(255, 140, 0, 255), "LINIE", *m_cloud);
+			if (!pl)
+				continue;
+			int nArcs = 0;
 			for (const auto& a : A)
-				v.push_back(a.p);
-			return v;
-		}();
-		double total = 0;
-		for (size_t k = 1; k < shown.size(); ++k)
-			total += dist3(shown[k - 1], shown[k]);
-		const QString name = nl > 1 ? QString("Línia %1.%2 (%3 m)").arg(m_lineCounter).arg(an + 1).arg(total, 0, 'f', 2) : QString("Línia %1 (%2 m)").arg(m_lineCounter).arg(total, 0, 'f', 2);
-		ccPolyline* pl = makePolyline(shown, closed, name, ccColor::Rgba(255, 140, 0, 255), "LINIE", *m_cloud);
-		if (!pl)
-			continue;
-		int nArcs = 0;
-		for (const auto& a : A)
-			nArcs += a.bulge != 0.0 ? 1 : 0;
-		if (nArcs)
-			pl->setMetaData("SN_arcs", arcmeta::encode(A));
-		pl->setWidth(2);
-		parent->addChild(pl);
-		single = pl;
-		msg << QString("%1 m, %2 vrcholov%3%4%5")
-		           .arg(total, 0, 'f', 3)
-		           .arg(A.size())
-		           .arg(nArcs ? QString(", %1 oblúkov").arg(nArcs) : QString())
-		           .arg(closed ? ", uzavretá" : "")
-		           .arg(joined.isEmpty() ? QString() : QString(", napojená: %1").arg(joined.join(", ")));
+				nArcs += a.bulge != 0.0 ? 1 : 0;
+			if (nArcs)
+				pl->setMetaData("SN_arcs", arcmeta::encode(A));
+			made.push_back({pl, QString("%1 m, %2 vrcholov%3%4%5")
+			                        .arg(total, 0, 'f', 3)
+			                        .arg(A.size())
+			                        .arg(nArcs ? QString(", %1 oblúkov").arg(nArcs) : QString())
+			                        .arg(closed ? ", uzavretá" : "")
+			                        .arg(joined.isEmpty() ? QString() : QString(", napojená: %1").arg(joined.join(", ")))});
+		}
 	}
+	if (!holder && made.size() > 1)
+	{
+		holder = new ccHObject(QString("Línia %1 (%2 častí)").arg(m_lineCounter).arg(made.size()));
+		parent = holder;
+	}
+	for (auto& m : made)
+	{
+		m.first->setWidth(2);
+		parent->addChild(m.first);
+		single = m.first;
+	}
+	if (made.size() <= 4)
+		for (auto& m : made)
+			msg << m.second;
+	else if (!made.empty())
+		msg << QString("%1 častí").arg(made.size());
 	if (msg.isEmpty())
 	{
 		delete holder;
@@ -4924,6 +5157,174 @@ void EdgeTool::makePipe(const float click[3])
 	                        .arg(P.rms * 1000.0, 0, 'f', 1)
 	                        .arg(stopTxt(P.stopA), stopTxt(P.stopB));
 	setInfo(msg + "<br>Klikni na ďalšiu rúru (Backspace = odstrániť poslednú).");
+	m_app->dispToConsole(tag() + msg);
+	m_app->updateUI();
+	refresh();
+}
+
+// =====================================================================================
+// overhead wires
+
+void EdgeTool::wireClick(const float click[3])
+{
+	edgecore::PointSource* src = traceSource();
+	if (!src || !m_cloud)
+		return;
+	edgecore::WireParams p;
+	p.radius = m_wireRadius->value();
+	p.maxGap = m_wireGap->value();
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	const edgecore::WireResult W = edgecore::traceWire(*src, {click[0], click[1], click[2]}, p);
+	edgecore::Clearance C;
+	if (W.ok && m_wireClear->isChecked())
+		C = edgecore::wireClearance(*src, W);
+	QApplication::restoreOverrideCursor();
+	if (!W.ok || W.curve.size() < 2)
+	{
+		setInfo(QString::fromUtf8("<font color='#c03030'>Vodič sa nenašiel: %1.</font> Klikni presne na vodič.").arg(QString::fromStdString(W.error)));
+		return;
+	}
+	++m_wireCounter;
+	const double len = W.sMax - W.sMin;
+	const double lowZ = m_cloud->toGlobal3d(CCVector3d(W.lowest[0], W.lowest[1], W.lowest[2])).z;
+	QString name = QString::fromUtf8("Vodič %1 (%2 m, najnižší %3 m n. m.").arg(m_wireCounter).arg(len, 0, 'f', 1).arg(lowZ, 0, 'f', 2);
+	if (C.ok)
+		name += QString::fromUtf8(", nad terénom %1 m").arg(C.minClear, 0, 'f', 2);
+	name += ")";
+	ccPolyline* pl = makePolyline(W.curve, false, name, ccColor::Rgba(0, 160, 255, 255), "VEDENIE", *m_cloud);
+	if (!pl)
+		return;
+	pl->setMetaData("SN_wire_points", qulonglong(W.points));
+	pl->setMetaData("SN_wire_rms", W.rms);
+	bool newGroup = false;
+	ccHObject* group = resultGroup(newGroup);
+	ccHObject* holder = pl;
+	if (C.ok)
+	{
+		holder = new ccHObject(name);
+		holder->addChild(pl);
+		ccPolyline* cl = makePolyline({C.wire, C.ground}, false, QString::fromUtf8("Výška nad terénom %1 m").arg(C.minClear, 0, 'f', 2), ccColor::Rgba(255, 60, 60, 255),
+		                              "VEDENIE", *m_cloud);
+		if (cl)
+			holder->addChild(cl);
+	}
+	group->addChild(holder);
+	addResult(holder, newGroup, group);
+	pushResult({holder->getUniqueID()}, 11);
+	QString msg = QString::fromUtf8("Vodič %1: %2 m, %3 bodov (odchýlka %4 cm)%5")
+	                  .arg(m_wireCounter)
+	                  .arg(len, 0, 'f', 1)
+	                  .arg(W.points)
+	                  .arg(100.0 * W.rms, 0, 'f', 1)
+	                  .arg(W.sampleGap.empty() ? QString() : QString::fromUtf8(", %1 m premostených").arg(0.5 * double(W.sampleGap.size()), 0, 'f', 0));
+	if (C.ok)
+		msg += QString::fromUtf8(", najmenšia výška nad terénom <b>%1 m</b>").arg(C.minClear, 0, 'f', 2);
+	setInfo(msg + QString::fromUtf8(".<br>Klikni na ďalší vodič (Backspace = odstrániť posledný)."));
+	m_app->dispToConsole(tag() + msg);
+	m_app->updateUI();
+	refresh();
+}
+
+// =====================================================================================
+// sign boards
+
+ccHObject* EdgeTool::signObject(const edgecore::SignBoard& B, int number)
+{
+	std::vector<edgecore::Vertex> R(B.corners, B.corners + 4);
+	const double bottom = m_cloud->toGlobal3d(CCVector3d(0, 0, B.bottom)).z;
+	ccPolyline* pl = makePolyline(R, true,
+	                              QString::fromUtf8("Značka %1 (%2 × %3 m, spodok %4 m n. m.)").arg(number).arg(B.width, 0, 'f', 2).arg(B.height, 0, 'f', 2).arg(bottom, 0, 'f', 2),
+	                              ccColor::Rgba(255, 255, 255, 255), "ZNACKY", *m_cloud);
+	if (pl)
+	{
+		pl->setMetaData("SN_sign_width", B.width);
+		pl->setMetaData("SN_sign_height", B.height);
+	}
+	return pl;
+}
+
+void EdgeTool::signClick(const float click[3])
+{
+	edgecore::PointSource* src = traceSource();
+	if (!src || !m_cloud)
+		return;
+	edgecore::SignParams p;
+	p.minIntensity = float(m_signMinInt->value());
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	const edgecore::SignBoard B = edgecore::signAt(*src, {click[0], click[1], click[2]}, p);
+	QApplication::restoreOverrideCursor();
+	if (!B.ok)
+	{
+		setInfo(QString::fromUtf8("<font color='#c03030'>Tabuľa sa nenašla: %1.</font>%2")
+		            .arg(QString::fromStdString(B.error))
+		            .arg(m_trIntField->currentIndex() <= 0 ? QString::fromUtf8("<br>Nastav pole intenzity (Sledovanie línie → Intenzita z poľa).") : QString()));
+		return;
+	}
+	ccHObject* o = signObject(B, m_signCounter + 1);
+	if (!o)
+		return;
+	++m_signCounter;
+	bool newGroup = false;
+	ccHObject* group = resultGroup(newGroup);
+	group->addChild(o);
+	addResult(o, newGroup, group);
+	pushResult({o->getUniqueID()}, 12);
+	const QString msg = QString::fromUtf8("Značka %1: %2 × %3 m, spodná hrana %4 m n. m., %5 bodov.")
+	                        .arg(m_signCounter)
+	                        .arg(B.width, 0, 'f', 2)
+	                        .arg(B.height, 0, 'f', 2)
+	                        .arg(m_cloud->toGlobal3d(CCVector3d(0, 0, B.bottom)).z, 0, 'f', 2)
+	                        .arg(B.points);
+	setInfo(msg + QString::fromUtf8("<br>Klikni na ďalšiu tabuľu."));
+	m_app->dispToConsole(tag() + msg);
+	m_app->updateUI();
+	refresh();
+}
+
+void EdgeTool::signFindAll()
+{
+	if (!m_cloud)
+		return;
+	const QString intName = m_trIntField->currentIndex() > 0 ? m_trIntField->currentText() : QString();
+	const int sfIdx = intName.isEmpty() ? -1 : m_cloud->getScalarFieldIndexByName(intName.toStdString());
+	CCCoreLib::ScalarField* sf = sfIdx >= 0 ? cccompat::rawPtr(m_cloud->getScalarField(sfIdx)) : nullptr;
+	if (!sf)
+	{
+		setInfo(QString::fromUtf8("<font color='#c03030'>Mračno nemá zvolené pole intenzity</font> – nastav ho v Sledovaní línie (Intenzita z poľa)."));
+		return;
+	}
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	const size_t n = m_cloud->size();
+	std::vector<float> I(n);
+	float mx = 0;
+	for (size_t k = 0; k < n; ++k)
+	{
+		I[k] = float(sf->getValue(unsigned(k)));
+		if (std::isfinite(I[k]))
+			mx = std::max(mx, I[k]);
+	}
+	const float thr = m_signMinInt->value() > 0 ? float(m_signMinInt->value()) : 0.6f * mx;
+	const std::vector<edgecore::SignBoard> S =
+	    edgecore::findSigns(reinterpret_cast<const float*>(m_cloud->getPoint(0)), n, I.data(), thr, m_signMinArea->value());
+	QApplication::restoreOverrideCursor();
+	if (S.empty())
+	{
+		setInfo(QString::fromUtf8("Nenašla sa žiadna reflexná tabuľa (intenzita ≥ %1). Skús nižšiu min. intenzitu.").arg(thr, 0, 'f', 0));
+		return;
+	}
+	auto* holder = new ccHObject(QString::fromUtf8("Značky (%1)").arg(S.size()));
+	int k = 0;
+	for (const edgecore::SignBoard& B : S)
+		if (ccHObject* o = signObject(B, m_signCounter + (++k)))
+			holder->addChild(o);
+	m_signCounter += k;
+	bool newGroup = false;
+	ccHObject* group = resultGroup(newGroup);
+	group->addChild(holder);
+	addResult(holder, newGroup, group);
+	pushResult({holder->getUniqueID()}, 12);
+	const QString msg = QString::fromUtf8("Nájdených %1 tabúľ značiek (intenzita ≥ %2, plocha ≥ %3 m²).").arg(S.size()).arg(thr, 0, 'f', 0).arg(m_signMinArea->value(), 0, 'f', 2);
+	setInfo(msg);
 	m_app->dispToConsole(tag() + msg);
 	m_app->updateUI();
 	refresh();

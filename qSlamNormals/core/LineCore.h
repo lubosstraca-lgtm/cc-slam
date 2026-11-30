@@ -126,6 +126,8 @@ struct LineTraceParams
 	float adapt = 0.05f;        //!< template update rate on confident stations
 	int channels = CH_GEOMETRY; //!< what the cross-sections are compared by (LineChannel flags)
 	float anchorSigma = 0.10f;  //!< (m) the cross-section counts most near the picked points; 0 = uniform
+	float dashGap = 0.0f;       //!< (m) a painted stripe (FEAT_STRIPE) may be interrupted for up to this:
+	                            //!< dashed lines go on to the next dash (0 = stop at the end of the paint)
 };
 
 //! what exactly is followed at an anchor: the corner of two surfaces (foot / top of a wall, curb),
@@ -135,7 +137,8 @@ enum FeatureKind
 {
 	FEAT_NONE = 0,
 	FEAT_CORNER = 1,
-	FEAT_EDGE = 2
+	FEAT_EDGE = 2,
+	FEAT_STRIPE = 3 //!< a painted line / joint: a band of other intensity (colour); its centre is followed
 };
 struct FeatureModel
 {
@@ -144,7 +147,9 @@ struct FeatureModel
 	int channel = 0;                           //!< edge: CH_INTENSITY or CH_COLOR
 	double axis[3] = {0, 0, 0};                //!< edge in colour: RGB direction of the change
 	double sign = 0;                           //!< edge: + = higher values toward +across
-	double strength = 0;                       //!< corner: angle (deg); edge: contrast / noise
+	double strength = 0;                       //!< corner: angle (deg); edge / stripe: contrast / noise
+	double width = 0;                          //!< stripe: width (m)
+	double polarity = 0;                       //!< stripe: +1 brighter than its surroundings, -1 darker
 };
 
 struct LineTemplate
@@ -174,7 +179,18 @@ struct LineTraceResult
 	float stopScore = 0;                      //!< confidence at the station that stopped it
 	float stopTurnDeg = 0;                    //!< turn there
 	double length = 0;
+	std::vector<float> width;                 //!< per station: width of a followed stripe (0 = not a stripe)
+	std::vector<size_t> breaks;               //!< station indices where a new piece starts (after a dash gap)
 };
+
+//! the exact end of a painted stripe: from `last` (a station on it) along `dir`, up to `maxLook` m;
+//! returns the point on the stripe's axis where the paint ends (or `last` if it is not found)
+Vertex stripeEnd(const PointSource& src, const LineTemplate& tpl, const Vertex& last, const Vertex& dir, double maxLook = 0.3, bool* found = nullptr);
+//! the stripe followed by anchor `an` of the template, measured at `pos` (section across `dir`):
+//! its middle and width; false when the paint is not there
+bool stripeAt(const PointSource& src, const LineTemplate& tpl, size_t an, const Vertex& pos, const Vertex& dir, Vertex& centre, double& width);
+//! the feature followed by the template's first anchor (for the UI): FEAT_NONE / CORNER / EDGE / STRIPE
+inline int templateFeature(const LineTemplate& t);
 
 //! template from the segment a -> b on the feature; anchors: points to follow in the section frame
 //! of the direction a -> b (across = horizontal, up), relative to the line a-b (empty = the line itself)
@@ -247,4 +263,8 @@ std::vector<SectionPt> sectionPoints(const PointSource& src, const Vertex& centr
 //! within `radius` (a corner of a curb, a wall foot...); falls back to the nearest point
 std::array<double, 2> sectionCorner(const std::vector<SectionPt>& pts, double a, double b, double radius);
 
+inline int templateFeature(const LineTemplate& t)
+{
+	return t.features.empty() ? FEAT_NONE : t.features[0].kind;
+}
 } // namespace edgecore

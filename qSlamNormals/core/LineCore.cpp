@@ -988,7 +988,7 @@ bool fitEdge(const std::vector<LP>& all, double ga, double gb, int channel, cons
 			dl[k] = std::fabs(L[k] - ml);
 		for (size_t k = 0; k < Rv.size(); ++k)
 			dr[k] = std::fabs(Rv[k] - mr);
-		const double noise = 0.5 * (medianOf(dl) + medianOf(dr)) + 1e-6;
+		const double noise = std::max(0.5 * (medianOf(dl) + medianOf(dr)), 0.5);
 		const double d = mr - ml;
 		const double score = (ref && ref->kind == FEAT_EDGE) ? ref->sign * d : std::fabs(d);
 		if (score / noise > best)
@@ -1050,6 +1050,127 @@ bool fitEdge(const std::vector<LP>& all, double ga, double gb, int channel, cons
 	return true;
 }
 
+//! a painted stripe (or a dark joint) around ga: binned profile across, the band of other values that
+//! contains ga; its edges at half the contrast. Centre -> (ea, eb), width / polarity / contrast -> out
+bool fitStripe(const std::vector<LP>& all, double ga, double gb, int channel, const FeatureModel* ref, double& ea, double& eb, FeatureModel& out)
+{
+	const double H = 0.06, bin = 0.01, half = 0.34;
+	const int nb = int(2 * half / bin);
+	std::vector<std::vector<double>> B(nb);
+	auto value = [&](const LP& p) { return channel == CH_COLOR ? double(p.r) + p.g + p.bl : double(p.i); };
+	for (const LP& p : all)
+	{
+		if (std::fabs(p.b - gb) > H)
+			continue;
+		const int k = int(std::floor((p.a - ga + half) / bin));
+		if (k >= 0 && k < nb)
+			B[k].push_back(value(p));
+	}
+	std::vector<double> m(nb, std::nan(""));
+	std::vector<double> dev;
+	for (int k = 0; k < nb; ++k)
+		if (B[k].size() >= 2)
+		{
+			m[k] = medianOf(B[k]);
+			for (double v : B[k])
+				dev.push_back(std::fabs(v - m[k]));
+		}
+	if (dev.size() < 20)
+		return false;
+	const double noise = std::max(medianOf(dev), 0.5);
+	auto level = [&](double a0, double a1) {
+		std::vector<double> v;
+		for (int k = 0; k < nb; ++k)
+		{
+			const double a = -half + (k + 0.5) * bin;
+			if (a >= a0 && a <= a1 && !std::isnan(m[k]))
+				v.push_back(m[k]);
+		}
+		return v.size() >= 2 ? medianOf(v) : std::nan("");
+	};
+	const double c = level(-0.02, 0.02);
+	if (std::isnan(c))
+		return false;
+	// walk out from the centre to where the values reach the surroundings
+	const int c0 = nb / 2;
+	// (structured / worn paint has short dips: the edge is where the values stay outside for 3 cm)
+	auto walk = [&](int dirk, double thr, double pol, double& edge) {
+		int last = c0, firstOut = -1, run = 0;
+		for (int k = c0; k >= 0 && k < nb; k += dirk)
+		{
+			if (std::isnan(m[k]))
+				continue;
+			if (pol * (m[k] - thr) < 0)
+			{
+				if (firstOut < 0)
+					firstOut = k;
+				if (++run >= 3)
+				{
+					// interpolate between the last inside bin and the first outside one
+					const double a1 = -half + (last + 0.5) * bin, a2 = -half + (firstOut + 0.5) * bin;
+					const double v1 = m[last], v2 = m[firstOut];
+					const double f = std::fabs(v1 - v2) > 1e-9 ? (v1 - thr) / (v1 - v2) : 0.5;
+					edge = a1 + std::clamp(f, 0.0, 1.0) * (a2 - a1);
+					return true;
+				}
+			}
+			else
+				last = k, firstOut = -1, run = 0;
+		}
+		return false;
+	};
+	// surroundings: beyond the stripe on both sides (its width is not known yet: the far parts)
+	double bestScore = 0;
+	bool ok = false;
+	for (int pass = 0; pass < 2; ++pass)
+	{
+		const double outer = ref && ref->kind == FEAT_STRIPE ? std::min(half - 0.02, 0.5 * ref->width + 0.06) : (pass ? 0.12 : 0.30);
+		const double l = level(-half, -outer), r = level(outer, half);
+		if (std::isnan(l) || std::isnan(r))
+			continue;
+		const double bg = 0.5 * (l + r);
+		const double pol = c > bg ? 1.0 : -1.0;
+		if (ref && ref->kind == FEAT_STRIPE && pol != ref->polarity)
+			continue;
+		const double contrast = std::min(pol * (c - l), pol * (c - r));
+		if (contrast <= 0)
+			continue;
+		const double thr = 0.5 * (c + bg);
+		double eL = 0, eR = 0;
+		if (!walk(-1, thr, pol, eL) || !walk(+1, thr, pol, eR))
+			continue;
+		const double w = eR - eL;
+		const double t = contrast / noise;
+		if (w < 0.04 || w > 0.6 || t < (ref && ref->kind == FEAT_STRIPE ? std::max(1.0, 0.35 * ref->strength) : 2.0))
+			continue;
+		if (ref && ref->kind == FEAT_STRIPE && std::fabs(w - ref->width) > std::max(0.04, 0.4 * ref->width))
+			continue;
+		if (t > bestScore)
+		{
+			bestScore = t, ok = true;
+			ea = ga + 0.5 * (eL + eR);
+			out = FeatureModel{};
+			out.kind = FEAT_STRIPE;
+			out.channel = channel;
+			out.width = w;
+			out.polarity = pol;
+			out.strength = t;
+		}
+		if (ref)
+			break;
+	}
+	if (!ok)
+		return false;
+	std::vector<double> zb;
+	for (const LP& p : all)
+		if (std::fabs(p.a - ea) <= 0.5 * out.width && std::fabs(p.b - gb) <= H)
+			zb.push_back(p.b);
+	if (zb.size() < 3)
+		return false;
+	eb = medianOf(zb);
+	return true;
+}
+
 std::vector<std::array<double, 2>> ab(const std::vector<LP>& P)
 {
 	std::vector<std::array<double, 2>> out(P.size());
@@ -1073,7 +1194,7 @@ bool measureFeature(const PointSource& src, Vertex& pos, const Frame& F, int cha
 		pos = F.at(pos, a, b);
 		return true;
 	}
-	if (ref && ref->kind != FEAT_EDGE)
+	if (ref && ref->kind != FEAT_EDGE && ref->kind != FEAT_STRIPE)
 		return false;
 	std::vector<LP> W;
 	for (int ch : {CH_INTENSITY, CH_COLOR})
@@ -1081,8 +1202,14 @@ bool measureFeature(const PointSource& src, Vertex& pos, const Frame& F, int cha
 		if (ref ? ref->channel != ch : !(channels & ch))
 			continue;
 		if (W.empty())
-			W = localPoints(src, pos, F, 0.05, 0.2);
-		if (fitEdge(W, 0, 0, ch, ref, a, b, found))
+			W = localPoints(src, pos, F, 0.05, 0.36);
+		// a stripe around the point (painted line: its centre), else a step (lawn / asphalt)
+		if ((!ref || ref->kind == FEAT_STRIPE) && fitStripe(W, 0, 0, ch, ref, a, b, found))
+		{
+			pos = F.at(pos, a, b);
+			return true;
+		}
+		if ((!ref || ref->kind == FEAT_EDGE) && fitEdge(W, 0, 0, ch, ref, a, b, found))
 		{
 			pos = F.at(pos, a, b);
 			return true;
@@ -1397,6 +1524,90 @@ LineTraceResult traceLine(const PointSource& src, LineTemplate& tpl, const Verte
 	double gap = 0, forced = 0;
 	size_t lastGood = 0;
 	std::vector<std::array<double, 2>> curOff = tpl.anchors;
+	// dashed line: a painted stripe may stop and go on after a gap (the path is predicted with the
+	// curvature of the line so far)
+	const bool dashed = p.dashGap > 0 && templateFeature(tpl) == FEAT_STRIPE;
+	bool inDash = false;
+	// path across a gap: y(s) = g0 + g1 s + g2 s^2 across the last direction, fitted to the line so far
+	// (across earlier gaps too: dashes 6 m long are too short for the curvature alone)
+	Vertex go{0, 0, 0}, gu{1, 0, 0}, gn{0, 1, 0};
+	double g[3] = {0, 0, 0}, gz[2] = {0, 0}, gs = 0;
+	auto gapPoint = [&](double sAlong, Vertex& tan) {
+		const double y = g[0] + g[1] * sAlong + g[2] * sAlong * sAlong, dy = g[1] + 2 * g[2] * sAlong;
+		tan = unit(Vertex{gu[0] + dy * gn[0], gu[1] + dy * gn[1], gz[1]});
+		return Vertex{go[0] + gu[0] * sAlong + gn[0] * y, go[1] + gu[1] * sAlong + gn[1] * y, go[2] + gz[0] + gz[1] * sAlong};
+	};
+	auto startGap = [&]() {
+		const Vertex last = hist.back();
+		Vertex u = unit(Vertex{t[0], t[1], 0});
+		go = last, gu = u, gn = Vertex{-u[1], u[0], 0};
+		std::vector<std::array<double, 3>> q; // s, y, z
+		double smin = 0;
+		for (size_t k = hist.size(); k-- > 0;)
+		{
+			const Vertex d = sub(hist[k], last);
+			const double sk = d[0] * gu[0] + d[1] * gu[1];
+			if (sk < -40.0)
+				break;
+			q.push_back({sk, d[0] * gn[0] + d[1] * gn[1], d[2]});
+			smin = std::min(smin, sk);
+		}
+		const int deg = smin < -4.0 ? 2 : 1; // a 6 m dash already shows the curvature of a ramp
+		// least squares (weights: recent stations more)
+		double A[3][3] = {{0}}, b[3] = {0}, Az[2][2] = {{0}}, bz[2] = {0};
+		for (const auto& e : q)
+		{
+			const double w = std::exp(e[0] / 20.0), f[3] = {1, e[0], e[0] * e[0]};
+			for (int i = 0; i <= deg; ++i)
+			{
+				b[i] += w * f[i] * e[1];
+				for (int j = 0; j <= deg; ++j)
+					A[i][j] += w * f[i] * f[j];
+			}
+			for (int i = 0; i < 2; ++i)
+			{
+				bz[i] += w * f[i] * e[2];
+				for (int j = 0; j < 2; ++j)
+					Az[i][j] += w * f[i] * f[j];
+			}
+		}
+		g[0] = g[1] = g[2] = 0;
+		gz[0] = gz[1] = 0;
+		if (q.size() >= 5)
+		{
+			// Gauss elimination (2x2 or 3x3)
+			const int n = deg + 1;
+			for (int i = 0; i < n; ++i)
+			{
+				int piv = i;
+				for (int r = i + 1; r < n; ++r)
+					if (std::fabs(A[r][i]) > std::fabs(A[piv][i]))
+						piv = r;
+				std::swap(A[i], A[piv]);
+				std::swap(b[i], b[piv]);
+				if (std::fabs(A[i][i]) < 1e-12)
+					return;
+				for (int r = i + 1; r < n; ++r)
+				{
+					const double f = A[r][i] / A[i][i];
+					for (int c2 = i; c2 < n; ++c2)
+						A[r][c2] -= f * A[i][c2];
+					b[r] -= f * b[i];
+				}
+			}
+			for (int i = n; i-- > 0;)
+			{
+				double v = b[i];
+				for (int c2 = i + 1; c2 < n; ++c2)
+					v -= A[i][c2] * g[c2];
+				g[i] = v / A[i][i];
+			}
+			const double det = Az[0][0] * Az[1][1] - Az[0][1] * Az[1][0];
+			if (std::fabs(det) > 1e-12)
+				gz[0] = (bz[0] * Az[1][1] - bz[1] * Az[0][1]) / det, gz[1] = (Az[0][0] * bz[1] - Az[1][0] * bz[0]) / det;
+		}
+		gs = 0;
+	};
 	while (true)
 	{
 		if (R.length > double(p.maxLength))
@@ -1404,9 +1615,12 @@ LineTraceResult traceLine(const PointSource& src, LineTemplate& tpl, const Verte
 			R.stop = "max length";
 			break;
 		}
-		const Vertex pred = add(c, mul(t, step));
-		const Frame F(t);
-		StationFit S = fitStation(src, tpl, pred, F, p, double(p.search), &curOff);
+		Vertex gapTan = t;
+		const Vertex pred = inDash ? gapPoint(gs + step, gapTan) : add(c, mul(t, step));
+		const Frame F(inDash ? gapTan : t);
+		// across a gap the prediction gets less sure with the distance: wider search
+		StationFit S = fitStation(src, tpl, pred, F, p, inDash ? std::max(std::min(0.35, 0.12 + 0.015 * gap), double(p.search)) : double(p.search), &curOff);
+		float width = 0;
 		const bool forcing = forced < forceLength;
 		bool accept = S.ok && ((S.conf >= p.minScore && S.score >= 0.4f) || (forcing && S.score > 0.1f));
 		// the line sits on the feature: every followed point is re-measured in the section
@@ -1426,6 +1640,8 @@ LineTraceResult traceLine(const PointSource& src, LineTemplate& tpl, const Verte
 					if (tpl.anchors.size() == 1)
 						S.origin = add(S.origin, sub(q, S.anchors[an]));
 					S.anchors[an] = q;
+					if (an == 0 && f.kind == FEAT_STRIPE)
+						width = float(f.width);
 				}
 				else
 					++lost;
@@ -1435,6 +1651,9 @@ LineTraceResult traceLine(const PointSource& src, LineTemplate& tpl, const Verte
 			// (single line from clicks in the cloud only: with lines picked in the section the user
 			//  defined the profile, it is followed by the match of the whole profile)
 			if (tpl.anchors.size() == 1 && withFeature && lost == withFeature && !forcing && S.conf < 0.85f)
+				accept = false;
+			// across a dash gap only the paint itself is taken
+			if (inDash && lost)
 				accept = false;
 		}
 		Vertex nd = t;
@@ -1451,6 +1670,12 @@ LineTraceResult traceLine(const PointSource& src, LineTemplate& tpl, const Verte
 		if (accept)
 		{
 			const Vertex q = S.origin;
+			if (inDash)
+			{
+				R.breaks.push_back(R.pts.size());
+				inDash = false;
+				gap = 0;
+			}
 			if (gap > 0)
 			{
 				// the lost stretch: linearly interpolated (origin and every anchor)
@@ -1481,6 +1706,7 @@ LineTraceResult traceLine(const PointSource& src, LineTemplate& tpl, const Verte
 				curOff[an] = {dot(d, F.h), dot(d, F.v)};
 			}
 			R.score.push_back(S.conf);
+			R.width.push_back(width);
 			lastGood = R.pts.size();
 			hist.push_back(q);
 			t = nd;
@@ -1509,13 +1735,36 @@ LineTraceResult traceLine(const PointSource& src, LineTemplate& tpl, const Verte
 		else
 		{
 			gap += step;
-			if (gap > double(p.maxGap) + 1e-9)
+			if (dashed && gap > double(p.maxGap) + 1e-9 && gap <= double(p.dashGap) + 1e-9 && lastGood > 0)
+			{
+				// between two dashes: no stations, the path goes on with the curvature so far
+				if (!inDash)
+				{
+					R.pts.resize(lastGood);
+					for (auto& L : R.lines)
+						L.resize(lastGood);
+					R.score.resize(lastGood);
+					R.width.resize(lastGood);
+					inDash = true;
+					startGap();
+					// from the last station on the paint (the stations since were placeholders)
+					gs = gap - step;
+				}
+				else
+					gs += step;
+				c = pred;
+				t = gapTan;
+				R.length += step;
+				continue;
+			}
+			if (inDash || gap > double(p.maxGap) + 1e-9)
 			{
 				R.pts.resize(lastGood);
 				for (auto& L : R.lines)
 					L.resize(lastGood);
 				R.score.resize(lastGood);
-				R.stop = !S.ok && S.S.points < 10 ? "no points" : (turn > maxTurn ? "turn" : "lost");
+				R.width.resize(lastGood);
+				R.stop = inDash ? "end of paint" : !S.ok && S.S.points < 10 ? "no points" : (turn > maxTurn ? "turn" : "lost");
 				R.stopScore = S.conf;
 				R.stopTurnDeg = float(turn * 180.0 / kPi);
 				break;
@@ -1526,13 +1775,146 @@ LineTraceResult traceLine(const PointSource& src, LineTemplate& tpl, const Verte
 			for (size_t an = 0; an < R.lines.size(); ++an)
 				R.lines[an].push_back(F.at(pred, curOff[an][0], curOff[an][1]));
 			R.score.push_back(S.conf);
+			R.width.push_back(0);
 		}
+	}
+	// a "dash" of a few stations after a gap is a speck of paint, not the next dash
+	if (!R.breaks.empty())
+	{
+		std::vector<size_t> st{0};
+		st.insert(st.end(), R.breaks.begin(), R.breaks.end());
+		st.push_back(R.pts.size());
+		LineTraceResult C = R;
+		C.pts.clear(), C.score.clear(), C.width.clear(), C.breaks.clear();
+		for (auto& L : C.lines)
+			L.clear();
+		for (size_t pc = 0; pc + 1 < st.size(); ++pc)
+		{
+			if (pc > 0 && st[pc + 1] - st[pc] < 5)
+				continue;
+			if (pc > 0)
+				C.breaks.push_back(C.pts.size());
+			for (size_t k = st[pc]; k < st[pc + 1]; ++k)
+			{
+				C.pts.push_back(R.pts[k]), C.score.push_back(R.score[k]), C.width.push_back(R.width[k]);
+				for (size_t an = 0; an < R.lines.size(); ++an)
+					C.lines[an].push_back(R.lines[an][k]);
+			}
+		}
+		R = std::move(C);
 	}
 	R.length = 0;
 	Vertex prev = from;
 	for (const Vertex& q : R.pts)
 		R.length += dist(prev, q), prev = q;
 	return R;
+}
+
+bool stripeAt(const PointSource& src, const LineTemplate& tpl, size_t an, const Vertex& pos, const Vertex& dir, Vertex& centre, double& width)
+{
+	if (an >= tpl.features.size() || tpl.features[an].kind != FEAT_STRIPE)
+		return false;
+	Vertex q = pos;
+	FeatureModel f;
+	if (!measureFeature(src, q, Frame(unit(dir)), tpl.channels, &tpl.features[an], f, 0.06) || f.kind != FEAT_STRIPE)
+		return false;
+	centre = q, width = f.width;
+	return true;
+}
+
+Vertex stripeEnd(const PointSource& src, const LineTemplate& tpl, const Vertex& last, const Vertex& dirIn, double maxLook, bool* found)
+{
+	if (found)
+		*found = false;
+	if (tpl.features.empty() || tpl.features[0].kind != FEAT_STRIPE)
+		return last;
+	const FeatureModel& ref = tpl.features[0];
+	const Vertex dir = unit(dirIn);
+	const Frame F(dir);
+	// profile along the axis: 1 cm bins of the paint's middle; the end where it falls to half way
+	// between the paint and the surface beside it
+	const double back = 0.3, half = 0.5 * ref.width;
+	std::vector<TracePt> pts;
+	src.query(add(last, mul(dir, 0.5 * (maxLook - back))), 0.5 * (maxLook + back) + half + 0.25, pts);
+	const int nb = int((maxLook + back) / 0.01) + 1;
+	std::vector<std::vector<double>> B(nb);
+	std::vector<double> paint, beside;
+	struct WV
+	{
+		double w, v;
+	};
+	std::vector<WV> across; // the paint's position across (the last station may sit off its middle)
+	for (const TracePt& q : pts)
+	{
+		const Vertex d = {q.x - last[0], q.y - last[1], q.z - last[2]};
+		const double s = dot(d, F.t), w = dot(d, F.h), z = dot(d, F.v);
+		if (std::fabs(z) > 0.06 || s < -back || s > maxLook)
+			continue;
+		const double v = ref.channel == CH_COLOR ? double(q.r) + q.g + q.b : double(q.i);
+		if (s < -0.05 && std::fabs(w) <= half + 0.06)
+			across.push_back({w, v});
+		if (std::fabs(w) <= 0.4 * half)
+		{
+			B[std::min(nb - 1, int((s + back) / 0.01))].push_back(v);
+			if (s < -0.05)
+				paint.push_back(v);
+		}
+		else if (std::fabs(w) >= half + 0.04 && std::fabs(w) <= half + 0.2 && s < 0)
+			beside.push_back(v);
+	}
+	if (paint.size() < 10 || beside.size() < 10)
+		return last;
+	const double lp = medianOf(paint), lb = medianOf(beside), thr = 0.5 * (lp + lb), pol = lp > lb ? 1 : -1;
+	std::vector<double> m(nb, std::nan(""));
+	for (int k = 0; k < nb; ++k)
+		if (B[k].size() >= 2)
+			m[k] = medianOf(B[k]);
+	int lastIn = int((back - 0.05) / 0.01);
+	if (lastIn < 0 || lastIn >= nb)
+		return last;
+	int out = -1, outRun = 0;
+	for (int k = lastIn; k < nb; ++k)
+	{
+		if (std::isnan(m[k]))
+			continue;
+		if (pol * (m[k] - thr) >= 0)
+		{
+			lastIn = k, outRun = 0, out = -1;
+			continue;
+		}
+		if (out < 0)
+			out = k;
+		if (++outRun >= 3)
+			break;
+	}
+	double sEnd;
+	if (out < 0)
+		return last; // still paint at the end of the look: the end is not here
+	else
+	{
+		const double v1 = m[lastIn], v2 = m[out];
+		const double f = std::fabs(v1 - v2) > 1e-9 ? std::clamp((v1 - thr) / (v1 - v2), 0.0, 1.0) : 0.5;
+		const double s1 = -back + (lastIn + 0.5) * 0.01, s2 = -back + (out + 0.5) * 0.01;
+		sEnd = s1 + f * (s2 - s1);
+	}
+	// middle of the paint across: between its two edges (half way values)
+	double wc = 0;
+	{
+		std::vector<double> in;
+		for (const WV& e : across)
+			if (pol * (e.v - thr) > 0)
+				in.push_back(e.w);
+		if (in.size() >= 10)
+		{
+			std::sort(in.begin(), in.end());
+			wc = 0.5 * (in[in.size() / 20] + in[in.size() - 1 - in.size() / 20]);
+			if (std::fabs(wc) > 0.04)
+				wc = 0;
+		}
+	}
+	if (found)
+		*found = true;
+	return add(add(last, mul(dir, sEnd)), mul(F.h, wc));
 }
 
 Vertex lineDirectionAt(const PointSource& src, const LineTemplate& tpl, const Vertex& point, const Vertex& approx, const LineTraceParams& p, double maxTurnDeg,
