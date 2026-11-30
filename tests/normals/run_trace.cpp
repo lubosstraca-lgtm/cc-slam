@@ -254,6 +254,61 @@ int main()
 		    endErr > 0.03)
 			++fails;
 	}
+	// ------------------------------------------------------------------ saved profile (rail): learnt at one place, found and followed elsewhere
+	{
+		std::vector<float> X;
+		auto railY = [](double x) { return 0.002 * x * x; };
+		// rail: head 7 x 4 cm (top at 0.17), web 1.6 cm, foot 15 x 1.2 cm, on a bed; scanned from above / one side
+		auto addRect = [&](double x, double y0, double z0, double y1, double z1) {
+			for (double y = y0; y <= y1 + 1e-9; y += 0.005)
+				X.insert(X.end(), {float(x), float(railY(x) + y), float(z1 + 0.001 * noise(rng) / 0.003)});
+			for (double z = z0; z <= z1 + 1e-9; z += 0.005)
+				X.insert(X.end(), {float(x), float(railY(x) + y0), float(z)}), X.insert(X.end(), {float(x), float(railY(x) + y1), float(z)});
+		};
+		for (double x = 0; x <= 30; x += 0.01)
+		{
+			addRect(x, -0.035, 0.13, 0.035, 0.17);
+			addRect(x, -0.008, 0.012, 0.008, 0.13);
+			addRect(x, -0.075, 0.0, 0.075, 0.012);
+			for (double y = -0.6; y <= 0.6; y += 0.02)
+				if (std::fabs(y) > 0.08)
+					X.insert(X.end(), {float(x), float(railY(x) + y), float(-0.02 + 0.002 * noise(rng) / 0.003)});
+		}
+		edgecore::TileSource::Access acc;
+		acc.xyz = X.data();
+		acc.n = X.size() / 3;
+		const edgecore::TileSource src(acc, 0.005, 6.0);
+		edgecore::LineTraceParams p;
+		p.halfWidth = 0.2f;
+		const Vertex a = {2.0, railY(2.0) - 0.035, 0.17}, b = {3.0, railY(3.0) - 0.035, 0.17};
+		const edgecore::LineTemplate T = edgecore::makeLineTemplate(src, a, b, p, {{0.0, 0.0}, {0.0, -0.17}});
+		edgecore::LineTemplate P;
+		const bool reload = edgecore::templateFromText(edgecore::templateToText(T), P);
+		double worst[2] = {0, 0};
+		float conf[2] = {0, 0};
+		double len[2] = {0, 0};
+		for (int rev = 0; rev < 2; ++rev)
+		{
+			Vertex a2 = {20.0, railY(20.0) + 0.05, 0.12}, b2 = {21.0, railY(21.0) + 0.05, 0.12};
+			if (rev)
+				std::swap(a2, b2);
+			const edgecore::ProfilePlacement PL = edgecore::placeProfile(src, P, a2, b2, 0.3);
+			const Vertex d = {b2[0] - a2[0], b2[1] - a2[1], 0};
+			const double dl = std::hypot(d[0], d[1]);
+			edgecore::LineTemplate tpl = PL.tpl;
+			const edgecore::LineTraceResult F = edgecore::traceLine(src, tpl, PL.origin, Vertex{d[0] / dl, d[1] / dl, 0}, p);
+			conf[rev] = PL.confidence;
+			len[rev] = F.length;
+			for (const auto& v : F.lines[0])
+				worst[rev] = std::max(worst[rev], std::hypot(v[1] - (railY(v[0]) - 0.035), v[2] - 0.17));
+			if (F.lines[0].empty())
+				worst[rev] = 1;
+		}
+		printf("profile preset: template ok %d, reload %d, placed conf %.2f / reversed %.2f, traced %.1f / %.1f m, worst %.4f / %.4f\n", T.ok, reload, conf[0], conf[1], len[0],
+		       len[1], worst[0], worst[1]);
+		if (!T.ok || !reload || conf[0] < 0.8f || conf[1] < 0.8f || len[0] < 8.5 || len[1] < 19 || worst[0] > 0.01 || worst[1] > 0.01)
+			++fails;
+	}
 	// ------------------------------------------------------------------ road marking by intensity (flat: no geometry)
 	{
 		std::vector<float> X;

@@ -30,6 +30,11 @@
 #include <QSpinBox>
 #include <QAction>
 #include <QScrollArea>
+#include <QMenu>
+#include <QFileInfo>
+#include <QLineEdit>
+#include <QInputDialog>
+#include <QMessageBox>
 #include <QScrollBar>
 #include <QShortcut>
 #include <QToolButton>
@@ -365,6 +370,22 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	m_trPaint->addItem(QString::fromUtf8("os aj obrys"));
 	m_trPaint->setToolTip(QString::fromUtf8("Pre vodorovné značenie: os = stred pruhu, obrys = uzavretý polygón okrajov a koncov pruhu\n"
 	                                        "(šírka sa meria v každom kroku). Iné línie (hrany, rohy) majú vždy len os."));
+	m_trPreset = new QComboBox;
+	m_trPreset->setToolTip(QString::fromUtf8("Uložený profil prvku so stálym prierezom (zvodidlo, koľajnica, obrubník…).\n"
+	                                         "S predlohou stačí kliknúť 2 body pozdĺž prvku (aj hrubo, do ~30 cm) – profil sa v reze nájde sám\n"
+	                                         "a sleduje sa celý so všetkými jeho líniami. Predloha vznikne z hotovej línie tlačidlom Uložiť."));
+	auto* btnPresetSave = new QPushButton(QString::fromUtf8("Uložiť…"));
+	btnPresetSave->setToolTip(QString::fromUtf8("Profil práve sledovanej línie (aj viacerých bodov z rezu) uložiť ako predlohu"));
+	auto* btnPresetMenu = new QPushButton(QString::fromUtf8("…"));
+	btnPresetMenu->setMaximumWidth(28);
+	{
+		auto* menu = new QMenu(btnPresetMenu);
+		menu->addAction(QString::fromUtf8("Zmazať vybranú predlohu"), this, &EdgeTool::presetDelete);
+		menu->addAction(QString::fromUtf8("Exportovať vybranú do súboru…"), this, &EdgeTool::presetExport);
+		menu->addAction(QString::fromUtf8("Importovať zo súboru…"), this, &EdgeTool::presetImport);
+		btnPresetMenu->setMenu(menu);
+	}
+	connect(btnPresetSave, &QPushButton::clicked, this, &EdgeTool::presetSave);
 	m_trIntField = new QComboBox;
 	m_trIntField->setToolTip("Skalárne pole s intenzitou");
 	m_trForce = new QPushButton("Pokračovať napriek tomu");
@@ -390,6 +411,11 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		pr->addStretch();
 		af->addRow("Výber línie:", pr);
 		af->addRow("Smer:", m_trDir);
+		auto* prr = new QHBoxLayout;
+		prr->addWidget(m_trPreset, 1);
+		prr->addWidget(btnPresetSave);
+		prr->addWidget(btnPresetMenu);
+		af->addRow(QString::fromUtf8("Predloha profilu:"), prr);
 		af->addRow("Sledovať podľa:", m_trChannels);
 		af->addRow("Intenzita z poľa:", m_trIntField);
 		auto* fr = new QHBoxLayout;
@@ -1038,6 +1064,7 @@ bool EdgeTool::start()
 	m_pressed = m_pressMoved = m_skipRelease = false;
 	fillGroundFields();
 	fillTraceFields();
+	presetFill();
 	refreshResults();
 	m_clipPick = 0;
 	m_clipPanel->syncFromState();
@@ -3915,7 +3942,7 @@ void EdgeTool::traceClick(const float click[3])
 			setInfo("Druhý bod je príliš blízko prvého – klikni ďalej pozdĺž línie.");
 			return;
 		}
-		if (tracePickSection())
+		if (tracePickSection() && m_trPreset->currentIndex() <= 0)
 		{
 			m_tr.q1 = Q;
 			// the window opens after this click has been handled
@@ -3994,9 +4021,41 @@ void EdgeTool::traceStart(const edgecore::Vertex& a, const edgecore::Vertex& b, 
 		return;
 	edgecore::LineTraceParams p = traceParams();
 	p.halfWidth = float(halfWidth);
+	// a saved profile: found in the section at the second click, then followed as it is
+	edgecore::LineTemplate preset;
+	const bool usePreset = anchors.empty() && m_trPreset->currentIndex() > 0;
+	if (usePreset && !presetLoad(preset))
+	{
+		setInfo(QString::fromUtf8("<font color='#c03030'>Predlohu „%1“ sa nepodarilo načítať.</font>").arg(m_trPreset->currentText()));
+		m_tr.stage = 0;
+		traceShow();
+		return;
+	}
 	QApplication::setOverrideCursor(Qt::WaitCursor);
 	QString chosen;
-	if (m_trChannels->currentData().toInt() == 0)
+	edgecore::ProfilePlacement placed;
+	if (usePreset)
+	{
+		placed = edgecore::placeProfile(*src, preset, a, b, 0.3);
+		if (!placed.ok || placed.confidence < 0.5f)
+		{
+			QApplication::restoreOverrideCursor();
+			setInfo(QString::fromUtf8("<font color='#c03030'>Profil „%1“ sa pri 2. kliku nenašiel</font> (zhoda %2 %). Klikni bližšie k prvku "
+			                          "(do 30 cm), prípadne vyber inú predlohu.")
+			            .arg(m_trPreset->currentText())
+			            .arg(placed.confidence * 100.0, 0, 'f', 0));
+			m_tr.stage = 0;
+			traceShow();
+			return;
+		}
+		p.channels = placed.tpl.channels;
+		p.halfWidth = placed.tpl.half;
+		chosen = QString::fromUtf8("Predloha <b>%1</b> nájdená (zhoda %2 %%3).")
+		             .arg(m_trPreset->currentText())
+		             .arg(placed.confidence * 100.0, 0, 'f', 0)
+		             .arg(placed.mirrored ? QString::fromUtf8(", otočená") : QString());
+	}
+	else if (m_trChannels->currentData().toInt() == 0)
 	{
 		const edgecore::ChannelChoice ch = edgecore::chooseLineChannels(*src, a, b, p, anchors);
 		p.channels = ch.channels;
@@ -4014,7 +4073,7 @@ void EdgeTool::traceStart(const edgecore::Vertex& a, const edgecore::Vertex& b, 
 		chosen = QString("Sleduje sa podľa: <b>%1</b> (automaticky – %3; vhodnosť: %2).").arg(used.join(" + "), all.join(", "), why);
 		m_app->dispToConsole(tag() + QString("Línia – kanály: %1 (%2)").arg(used.join(" + "), all.join(", ")));
 	}
-	edgecore::LineTemplate T = edgecore::makeLineTemplate(*src, a, b, p, anchors);
+	edgecore::LineTemplate T = usePreset ? placed.tpl : edgecore::makeLineTemplate(*src, a, b, p, anchors);
 	if (!T.ok)
 	{
 		QApplication::restoreOverrideCursor();
@@ -4490,8 +4549,8 @@ void EdgeTool::traceFinish()
 						continue;
 					const size_t n = base.size();
 					const size_t in = e ? n - 1 - std::min<size_t>(2, n - 1) : std::min<size_t>(2, n - 1);
-					const size_t far = e ? n - 1 - std::min<size_t>(10, n - 1) : std::min<size_t>(10, n - 1);
-					const edgecore::Vertex d = {base[in][0] - base[far][0], base[in][1] - base[far][1], base[in][2] - base[far][2]};
+					const size_t farIdx = e ? n - 1 - std::min<size_t>(10, n - 1) : std::min<size_t>(10, n - 1);
+					const edgecore::Vertex d = {base[in][0] - base[farIdx][0], base[in][1] - base[farIdx][1], base[in][2] - base[farIdx][2]};
 					bool found = false;
 					const edgecore::Vertex E = edgecore::stripeEnd(*tsrc, T, base[in], d, 0.5, &found);
 					if (!found)
@@ -5328,4 +5387,142 @@ void EdgeTool::signFindAll()
 	m_app->dispToConsole(tag() + msg);
 	m_app->updateUI();
 	refresh();
+}
+
+// =====================================================================================
+// saved profiles (guardrail, rail, kerb...): the template of a traced line, found again elsewhere
+
+namespace
+{
+const char* kPresetGroup = "qSlamNormals/Profiles";
+}
+
+void EdgeTool::presetFill(const QString& select)
+{
+	const QString prev = select.isEmpty() ? m_trPreset->currentText() : select;
+	QSettings st;
+	st.beginGroup(kPresetGroup);
+	const QStringList names = st.childKeys();
+	st.endGroup();
+	m_trPreset->blockSignals(true);
+	m_trPreset->clear();
+	m_trPreset->addItem(QString::fromUtf8("— bez predlohy (profil z kliknutých bodov) —"));
+	int sel = 0;
+	for (const QString& n : names)
+	{
+		m_trPreset->addItem(n);
+		if (n == prev)
+			sel = m_trPreset->count() - 1;
+	}
+	m_trPreset->setCurrentIndex(sel);
+	m_trPreset->blockSignals(false);
+}
+
+bool EdgeTool::presetLoad(edgecore::LineTemplate& t) const
+{
+	if (m_trPreset->currentIndex() <= 0)
+		return false;
+	QSettings st;
+	st.beginGroup(kPresetGroup);
+	const QString txt = st.value(m_trPreset->currentText()).toString();
+	st.endGroup();
+	return edgecore::templateFromText(txt.toStdString(), t);
+}
+
+void EdgeTool::presetSave()
+{
+	if (m_tr.stage < 2 || !m_tr.tplF.ok || m_tr.manual)
+	{
+		setInfo(QString::fromUtf8("Najprv nasleduj líniu automaticky (najlepšie s bodmi vybranými v reze – napr. horná a spodná hrana zvodidla), "
+		                          "potom jej profil ulož ako predlohu."));
+		return;
+	}
+	bool ok = false;
+	const QString name = QInputDialog::getText(this, QString::fromUtf8("Uložiť predlohu profilu"), QString::fromUtf8("Názov (napr. Zvodidlo NH4, Koľajnica 49E1):"),
+	                                           QLineEdit::Normal, QString(), &ok)
+	                         .trimmed();
+	if (!ok || name.isEmpty())
+		return;
+	QSettings st;
+	st.beginGroup(kPresetGroup);
+	if (st.contains(name) &&
+	    QMessageBox::question(this, QString::fromUtf8("Predloha existuje"), QString::fromUtf8("Predloha „%1“ už existuje. Prepísať?").arg(name)) != QMessageBox::Yes)
+		return;
+	st.setValue(name, QString::fromStdString(edgecore::templateToText(m_tr.tplF)));
+	st.endGroup();
+	presetFill(name);
+	setInfo(QString::fromUtf8("Predloha „%1“ uložená (%2 sledovaných bodov). Pri ďalšom prvku ju vyber a klikni 2 body pozdĺž neho.")
+	            .arg(name)
+	            .arg(m_tr.tplF.anchors.size()));
+}
+
+void EdgeTool::presetDelete()
+{
+	if (m_trPreset->currentIndex() <= 0)
+		return;
+	const QString name = m_trPreset->currentText();
+	if (QMessageBox::question(this, QString::fromUtf8("Zmazať predlohu"), QString::fromUtf8("Zmazať predlohu „%1“?").arg(name)) != QMessageBox::Yes)
+		return;
+	QSettings st;
+	st.beginGroup(kPresetGroup);
+	st.remove(name);
+	st.endGroup();
+	presetFill();
+}
+
+void EdgeTool::presetExport()
+{
+	if (m_trPreset->currentIndex() <= 0)
+	{
+		setInfo(QString::fromUtf8("Vyber predlohu, ktorú chceš exportovať."));
+		return;
+	}
+	const QString name = m_trPreset->currentText();
+	const QString file = QFileDialog::getSaveFileName(this, QString::fromUtf8("Exportovať predlohu"), name + ".sntpl", QString::fromUtf8("Predloha profilu (*.sntpl)"));
+	if (file.isEmpty())
+		return;
+	QSettings st;
+	st.beginGroup(kPresetGroup);
+	const QString txt = st.value(name).toString();
+	st.endGroup();
+	QFile f(file);
+	if (!f.open(QIODevice::WriteOnly | QIODevice::Text))
+	{
+		setInfo(QString::fromUtf8("<font color='#c03030'>Súbor sa nedá zapísať.</font>"));
+		return;
+	}
+	f.write(("NAME " + name + "\n").toUtf8());
+	f.write(txt.toUtf8());
+	f.close();
+	setInfo(QString::fromUtf8("Predloha „%1“ exportovaná.").arg(name));
+}
+
+void EdgeTool::presetImport()
+{
+	const QString file = QFileDialog::getOpenFileName(this, QString::fromUtf8("Importovať predlohu"), QString(), QString::fromUtf8("Predloha profilu (*.sntpl)"));
+	if (file.isEmpty())
+		return;
+	QFile f(file);
+	if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+		return;
+	QString all = QString::fromUtf8(f.readAll());
+	QString name = QFileInfo(file).completeBaseName();
+	if (all.startsWith("NAME "))
+	{
+		const int nl = all.indexOf('\n');
+		name = all.mid(5, nl - 5).trimmed();
+		all = all.mid(nl + 1);
+	}
+	edgecore::LineTemplate t;
+	if (!edgecore::templateFromText(all.toStdString(), t))
+	{
+		setInfo(QString::fromUtf8("<font color='#c03030'>Súbor nie je predloha profilu.</font>"));
+		return;
+	}
+	QSettings st;
+	st.beginGroup(kPresetGroup);
+	st.setValue(name, all);
+	st.endGroup();
+	presetFill(name);
+	setInfo(QString::fromUtf8("Predloha „%1“ importovaná.").arg(name));
 }

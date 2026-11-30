@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <sstream>
 #include <thread>
 #include <unordered_set>
 
@@ -503,6 +504,7 @@ void TileSource::buildRuns() const
 	const unsigned nt = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
 	std::vector<std::unordered_map<int64_t, std::vector<std::pair<size_t, size_t>>>> part(nt);
 	std::vector<size_t> count(nt, 0);
+	std::vector<char> gaveUp(nt, 0);
 	const size_t limit = n / 16 + 10000; // more runs than this: the order is too random to help
 	auto work = [&](unsigned t) {
 		const size_t i0 = n * t / nt, i1 = n * (t + 1) / nt;
@@ -519,7 +521,10 @@ void TileSource::buildRuns() const
 			{
 				M[cur].push_back({start, i});
 				if (++count[t] > limit / nt + 1000)
-					return; // useless, give up early
+				{
+					gaveUp[t] = 1; // useless, give up early (its runs are incomplete: never used)
+					return;
+				}
 			}
 			cur = k, start = i, open = true;
 		}
@@ -535,7 +540,7 @@ void TileSource::buildRuns() const
 	size_t total = 0;
 	for (size_t c : count)
 		total += c;
-	if (total > limit)
+	if (total > limit || std::find(gaveUp.begin(), gaveUp.end(), 1) != gaveUp.end())
 	{
 		m_runsUseless = true;
 		return;
@@ -1277,12 +1282,11 @@ LineTemplate makeLineTemplate(const PointSource& src, const Vertex& a, const Ver
 			Vertex q = F0.at(m0, T.anchors[k][0], T.anchors[k][1]);
 			const Vertex q0 = q;
 			FeatureModel f;
-			if (measureFeature(src, q, F0, T.channels, nullptr, f, 0.05) && dist(q, q0) < 0.05)
-			{
-				const Vertex d = sub(q, m0);
-				T.anchors[k] = {dot(d, F0.h), dot(d, F0.v)};
+			// the points were picked in the section (with its own snapping): they stay; the feature
+			// is followed only if it is right there (small profiles - a rail head - have several
+			// corners within a few cm)
+			if (measureFeature(src, q, F0, T.channels, nullptr, f, 0.04) && dist(q, q0) < 0.01)
 				T.features[k] = f;
-			}
 		}
 	}
 	T.seedA = sa, T.seedB = sb;
@@ -1635,7 +1639,7 @@ LineTraceResult traceLine(const PointSource& src, LineTemplate& tpl, const Verte
 				++withFeature;
 				Vertex q = S.anchors[an];
 				FeatureModel f;
-				if (measureFeature(src, q, F, tpl.channels, &tpl.features[an], f, 0.06) && dist(q, S.anchors[an]) <= 0.03)
+				if (measureFeature(src, q, F, tpl.channels, &tpl.features[an], f, 0.06) && dist(q, S.anchors[an]) <= (inDash ? 0.06 : 0.03))
 				{
 					if (tpl.anchors.size() == 1)
 						S.origin = add(S.origin, sub(q, S.anchors[an]));
@@ -1915,6 +1919,147 @@ Vertex stripeEnd(const PointSource& src, const LineTemplate& tpl, const Vertex& 
 	if (found)
 		*found = true;
 	return add(add(last, mul(dir, sEnd)), mul(F.h, wc));
+}
+
+ProfilePlacement placeProfile(const PointSource& src, const LineTemplate& preset, const Vertex& a, const Vertex& b, double search)
+{
+	ProfilePlacement P;
+	if (!preset.ok || preset.n <= 0 || dist(a, b) < 0.02)
+		return P;
+	const Vertex dir = unit(sub(b, a));
+	const Frame F(dir);
+	const double slabHalf = 0.06;
+	const Raster S = crossSection(src, b, F, slabHalf, preset.half + search, preset.cell, preset.channels);
+	if (S.points < 10)
+		return P;
+	const std::vector<double> wch = channelWeights(preset.channels);
+	const LineTemplate mir = mirroredTemplate(preset);
+	for (int m = 0; m < 2; ++m)
+	{
+		const LineTemplate& T = m ? mir : preset;
+		const Match M = bestMatch(T.ch, T.n, S, wch, 0, 0, -1, T.mask.empty() ? nullptr : &T.mask);
+		const float conf = M.score / std::max(1e-3f, T.selfScore);
+		if (M.score > 0 && conf > P.confidence)
+		{
+			P.confidence = conf;
+			P.mirrored = m == 1;
+			P.tpl = T;
+			P.origin = F.at(b, M.da, M.db);
+		}
+	}
+	if (P.confidence <= 0)
+		return P;
+	P.tpl.seedB = P.origin;
+	P.tpl.seedA = sub(P.origin, sub(b, a));
+	P.ok = true;
+	return P;
+}
+
+std::string templateToText(const LineTemplate& t)
+{
+	std::ostringstream o;
+	o.precision(7);
+	o << "SNTPL 1\n" << t.n << ' ' << t.cell << ' ' << t.half << ' ' << t.channels << ' ' << t.selfScore << '\n';
+	auto vec = [&](const std::vector<float>& v) {
+		o << v.size();
+		for (float x : v)
+			o << ' ' << x;
+		o << '\n';
+	};
+	o << t.ch.size() << '\n';
+	for (const auto& c : t.ch)
+		vec(c);
+	o << t.raw.size() << '\n';
+	for (const auto& c : t.raw)
+		vec(c);
+	vec(t.mask);
+	o << t.anchors.size() << '\n';
+	for (const auto& a : t.anchors)
+		o << a[0] << ' ' << a[1] << '\n';
+	o << t.patches.size() << '\n';
+	for (const auto& pa : t.patches)
+	{
+		o << pa.size() << '\n';
+		for (const auto& c : pa)
+			vec(c);
+	}
+	o << t.features.size() << '\n';
+	for (const auto& f : t.features)
+		o << f.kind << ' ' << f.arm1[0] << ' ' << f.arm1[1] << ' ' << f.arm2[0] << ' ' << f.arm2[1] << ' ' << f.channel << ' ' << f.axis[0] << ' ' << f.axis[1] << ' ' << f.axis[2]
+		  << ' ' << f.sign << ' ' << f.strength << ' ' << f.width << ' ' << f.polarity << '\n';
+	return o.str();
+}
+
+bool templateFromText(const std::string& s, LineTemplate& t)
+{
+	std::istringstream in(s);
+	std::string magic;
+	int ver = 0;
+	in >> magic >> ver;
+	if (magic != "SNTPL" || ver != 1)
+		return false;
+	LineTemplate T;
+	in >> T.n >> T.cell >> T.half >> T.channels >> T.selfScore;
+	auto vec = [&](std::vector<float>& v) {
+		size_t n = 0;
+		in >> n;
+		if (!in || n > 4000000)
+			return false;
+		v.resize(n);
+		for (float& x : v)
+			in >> x;
+		return bool(in);
+	};
+	size_t nc = 0;
+	in >> nc;
+	if (!in || nc > 3)
+		return false;
+	T.ch.resize(nc);
+	for (auto& c : T.ch)
+		if (!vec(c))
+			return false;
+	in >> nc;
+	if (!in || nc > 3)
+		return false;
+	T.raw.resize(nc);
+	for (auto& c : T.raw)
+		if (!vec(c))
+			return false;
+	if (!vec(T.mask))
+		return false;
+	size_t na = 0;
+	in >> na;
+	if (!in || na > 64)
+		return false;
+	T.anchors.resize(na);
+	for (auto& a : T.anchors)
+		in >> a[0] >> a[1];
+	in >> na;
+	if (!in || na > 64)
+		return false;
+	T.patches.resize(na);
+	for (auto& pa : T.patches)
+	{
+		size_t k = 0;
+		in >> k;
+		if (!in || k > 3)
+			return false;
+		pa.resize(k);
+		for (auto& c : pa)
+			if (!vec(c))
+				return false;
+	}
+	in >> na;
+	if (!in || na > 64)
+		return false;
+	T.features.resize(na);
+	for (auto& f : T.features)
+		in >> f.kind >> f.arm1[0] >> f.arm1[1] >> f.arm2[0] >> f.arm2[1] >> f.channel >> f.axis[0] >> f.axis[1] >> f.axis[2] >> f.sign >> f.strength >> f.width >> f.polarity;
+	if (!in || T.n <= 0 || T.ch.empty() || T.ch[0].size() != size_t(T.n) * size_t(T.n))
+		return false;
+	T.ok = true;
+	t = std::move(T);
+	return true;
 }
 
 Vertex lineDirectionAt(const PointSource& src, const LineTemplate& tpl, const Vertex& point, const Vertex& approx, const LineTraceParams& p, double maxTurnDeg,

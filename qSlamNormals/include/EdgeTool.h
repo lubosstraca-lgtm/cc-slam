@@ -147,6 +147,13 @@ private:
 	// line tracing
 	edgecore::LineTraceParams traceParams() const;
 	edgecore::PointSource* traceSource();
+	// saved profiles
+	void presetFill(const QString& select = QString());
+	void presetSave();
+	void presetDelete();
+	void presetExport();
+	void presetImport();
+	bool presetLoad(edgecore::LineTemplate& t) const;
 	// wires / signs
 	void wireClick(const float click[3]);
 	void signClick(const float click[3]);
@@ -340,6 +347,7 @@ private:
 	QCheckBox* m_trDash = nullptr;     //!< painted line: go on across gaps (dashed lines)
 	QDoubleSpinBox* m_trDashGap = nullptr;
 	QComboBox* m_trPaint = nullptr;    //!< painted line result: axis / outline / both
+	QComboBox* m_trPreset = nullptr;   //!< saved profile (guardrail, rail...) to look for; 0 = learn from the clicks
 	QDoubleSpinBox* m_trJoinTol = nullptr;
 	QComboBox* m_trIntField = nullptr;
 	QPushButton* m_trForce = nullptr;

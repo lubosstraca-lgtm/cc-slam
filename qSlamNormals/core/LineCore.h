@@ -189,6 +189,21 @@ Vertex stripeEnd(const PointSource& src, const LineTemplate& tpl, const Vertex& 
 //! the stripe followed by anchor `an` of the template, measured at `pos` (section across `dir`):
 //! its middle and width; false when the paint is not there
 bool stripeAt(const PointSource& src, const LineTemplate& tpl, size_t an, const Vertex& pos, const Vertex& dir, Vertex& centre, double& width);
+//! a saved profile (template of a guardrail, rail, kerb... from an earlier line) put onto the object
+//! clicked now: best match in the section at `b` (across a -> b) within +-search in both axes; the
+//! mirrored profile is tried too (the object clicked the other way round)
+struct ProfilePlacement
+{
+	bool ok = false;
+	LineTemplate tpl; //!< ready for traceLine (mirrored if needed, seeds on the object)
+	Vertex origin{0, 0, 0};
+	float confidence = 0; //!< match relative to the profile's own match
+	bool mirrored = false;
+};
+ProfilePlacement placeProfile(const PointSource& src, const LineTemplate& preset, const Vertex& a, const Vertex& b, double search = 0.3);
+//! a template as text (saved profiles) and back
+std::string templateToText(const LineTemplate& t);
+bool templateFromText(const std::string& s, LineTemplate& t);
 //! the feature followed by the template's first anchor (for the UI): FEAT_NONE / CORNER / EDGE / STRIPE
 inline int templateFeature(const LineTemplate& t);
 

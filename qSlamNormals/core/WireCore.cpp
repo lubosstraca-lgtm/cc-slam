@@ -182,23 +182,23 @@ WireResult traceWire(const PointSource& src, const Vertex& seed, const WireParam
 	std::mt19937 rng(7);
 	Vertex bestDir{0, 0, 0};
 	size_t bestN = 0;
-	std::vector<size_t> far;
+	std::vector<size_t> farIdx;
 	for (size_t k = 0; k < nb.size(); ++k)
 	{
 		const double d = vlen(vsub(nb[k], c));
 		if (d > 0.4 && d < 1.5)
-			far.push_back(k);
+			farIdx.push_back(k);
 	}
-	if (far.empty())
+	if (farIdx.empty())
 	{
 		R.error = "pri kliknutom bode nie je línia (vodič)";
 		return R;
 	}
-	const size_t tries = std::min<size_t>(far.size(), 400);
-	std::shuffle(far.begin(), far.end(), rng);
+	const size_t tries = std::min<size_t>(farIdx.size(), 400);
+	std::shuffle(farIdx.begin(), farIdx.end(), rng);
 	for (size_t t = 0; t < tries; ++t)
 	{
-		const Vertex d = vunit(vsub(nb[far[t]], c));
+		const Vertex d = vunit(vsub(nb[farIdx[t]], c));
 		if (std::fabs(d[2]) > 0.6) // not a wire: a pole, a tower member
 			continue;
 		size_t n = 0;
@@ -491,20 +491,20 @@ SignBoard signAt(const PointSource& src, const Vertex& click, const SignParams& 
 	if (thr <= 0)
 	{
 		// the plate's foil is the brightest thing around the click
-		std::vector<float> near;
+		std::vector<float> nearI;
 		for (const TracePt& t : q)
 			if (std::hypot(std::hypot(t.x - click[0], t.y - click[1]), t.z - click[2]) < 1.0)
-				near.push_back(t.i);
-		if (near.size() < 5)
+				nearI.push_back(t.i);
+		if (nearI.size() < 5)
 		{
 			B.error = "pri kliknutom bode je príliš málo bodov";
 			return B;
 		}
 		// (lettering on the plate is dark: the foil is the top of the neighbourhood)
-		std::sort(near.begin(), near.end());
-		thr = 0.6f * near[near.size() * 95 / 100];
-		if (thr <= 0.3f * near.back())
-			thr = 0.3f * near.back();
+		std::sort(nearI.begin(), nearI.end());
+		thr = 0.6f * nearI[nearI.size() * 95 / 100];
+		if (thr <= 0.3f * nearI.back())
+			thr = 0.3f * nearI.back();
 	}
 	std::vector<Vertex> P;
 	for (const TracePt& t : q)
