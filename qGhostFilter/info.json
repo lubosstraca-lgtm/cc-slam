@@ -1,0 +1,16 @@
+{
+	"type" : "Standard",
+	"name" : "Ghost filter (mirrors, water)",
+	"icon" : ":/CC/plugin/qGhostFilter/images/icon.png",
+	"description": "Removes reflection ghosts (mirrors, water surfaces) from SLAM point clouds: click the mirror plane, mark its outline on the ray-crossing map, and every point whose scanner ray (trajectory + GPS time) passed through the outline is flagged in the 'Ghost' scalar field.",
+	"authors" : [
+		{
+			"name" : "lubosstraca-lgtm"
+		}
+	],
+	"maintainers" : [
+		{
+			"name" : "lubosstraca-lgtm"
+		}
+	]
+}
