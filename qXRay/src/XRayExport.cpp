@@ -291,20 +291,30 @@ void xrayExportGeoImage(QWidget* parent)
 		win->setPivotPoint(L, false, false);
 		win->setCameraPos(L);
 	};
-	const int qtW = std::max(1, win->qtWidth());
-	// visible area of one block: set, measured, corrected (the short side of the window at least
-	// one TIFF tile + margins, the long side at most ~8000 px for the graphics card)
+	// size of the view straight from the camera (pixel size x viewport): the GL matrices are only
+	// updated at the next paint, so unprojecting right after a camera change gives nonsense
+	const double gScale = ref && ref->getGlobalScale() > 0 ? ref->getGlobalScale() : 1.0;
+	auto viewSize = [&](double& w, double& h, int& glW) {
+		ccGLCameraParameters cam;
+		win->getGLCameraParameters(cam);
+		if (cam.perspective || cam.viewport[2] < 2 || cam.viewport[3] < 2 || !(cam.pixelSize > 0))
+			return false;
+		glW = cam.viewport[2];
+		w = cam.pixelSize * cam.viewport[2] / gScale;
+		h = cam.pixelSize * cam.viewport[3] / gScale;
+		return true;
+	};
+	// visible area of one block: the short side of the window at least one TIFF tile + margins,
+	// the long side at most ~8000 px (graphics card)
 	double fitW = (kBlock + 2 * kMargin) * r, winW = 0, winH = 0;
+	int glW = 1;
 	bool sized = false;
 	for (int it = 0; it < 8 && !sized; ++it)
 	{
-		win->setCameraFocalToFitWidth(fitW);
+		win->setCameraFocalToFitWidth(fitW * gScale);
 		aimAt(0.5 * (E.x0 + E.x1), 0.5 * (E.y0 + E.y1));
-		win->redraw(true, false);
-		CCVector3d a, b, c;
-		if (!viewCorners(win, ref, a, b, c))
+		if (!viewSize(winW, winH, glW))
 			break;
-		winW = (b - a).norm(), winH = (a - c).norm();
 		const double pxS = std::min(winW, winH) / r, pxL = std::max(winW, winH) / r;
 		if (pxS < kTile + 2 * kMargin + 1)
 			fitW *= (kTile + 2.0 * kMargin + 2) * 1.05 / std::max(1.0, pxS);
@@ -313,14 +323,15 @@ void xrayExportGeoImage(QWidget* parent)
 		else
 			sized = true;
 	}
-	const float zoom = float(winW / (qtW * r)); // image pixel = r
+	const float zoom = float(winW / (glW * r)); // image pixel ~ r (the exact size is taken from the image)
 	const int blockW = int(std::floor((winW / r - 2 * kMargin) / kTile)) * kTile;
 	const int blockH = int(std::floor((winH / r - 2 * kMargin) / kTile)) * kTile;
 	if (!sized || blockW < kTile || blockH < kTile)
 	{
 		win->setViewportParameters(saved);
 		QMessageBox::warning(parent, "X-ray",
-		                     QString::fromUtf8("Blok exportu sa nepodarilo nastaviť (okno %1 × %2 m pri %3 m/px). Skús iné rozlíšenie.")
+		                     QString::fromUtf8("Blok exportu sa nepodarilo nastaviť (okno %1 × %2 m pri %3 m/px). Skús iné rozlíšenie\n"
+		                                       "alebo vypni perspektívu (F3).")
 		                         .arg(winW, 0, 'f', 1)
 		                         .arg(winH, 0, 'f', 1)
 		                         .arg(r));
@@ -328,18 +339,22 @@ void xrayExportGeoImage(QWidget* parent)
 	}
 	const int nbx = int((W + blockW - 1) / blockW), nby = int((H + blockH - 1) / blockH);
 
-	// one block: rendered image + its footprint
+	// one block: rendered image + its footprint (centred on the camera, top view: x right, y up)
 	auto renderBlock = [&](int bx, int by, QImage& img, CCVector3d& gTL, double& sx, double& sy) {
-		aimAt(E.x0 + (bx * double(blockW) + 0.5 * blockW) * r, E.y1 - (by * double(blockH) + 0.5 * blockH) * r);
-		win->redraw(true, false);
-		CCVector3d p, q, s;
-		if (!viewCorners(win, ref, p, q, s))
+		const double cx = E.x0 + (bx * double(blockW) + 0.5 * blockW) * r, cy = E.y1 - (by * double(blockH) + 0.5 * blockH) * r;
+		aimAt(cx, cy);
+		double w = 0, h = 0;
+		int gw = 1;
+		if (!viewSize(w, h, gw))
 			return false;
 		img = win->renderToImage(zoom, false, false, true).convertToFormat(QImage::Format_RGB888);
 		if (img.isNull())
 			return false;
-		gTL = p, sx = (q.x - p.x) / img.width(), sy = (p.y - s.y) / img.height();
-		return sx > 0 && sy > 0;
+		// the image covers the whole view; its aspect may differ by a pixel from the window
+		sx = w / img.width();
+		sy = sx;
+		gTL = CCVector3d(cx - 0.5 * w, cy + 0.5 * img.height() * sy, 0.0);
+		return sx > 0;
 	};
 
 	QProgressDialog prog(QString::fromUtf8("Export X-ray…"), QString::fromUtf8("Zrušiť"), 0, nbx * nby + 1, parent);
