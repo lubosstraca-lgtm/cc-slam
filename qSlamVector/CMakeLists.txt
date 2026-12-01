@@ -17,6 +17,8 @@ if( PLUGIN_STANDARD_QSLAMVECTOR )
 			${CMAKE_CURRENT_SOURCE_DIR}/src/EdgeExport.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/include/ProfileView.h
 			${CMAKE_CURRENT_SOURCE_DIR}/src/ProfileView.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/include/ProfileEditor.h
+			${CMAKE_CURRENT_SOURCE_DIR}/src/ProfileEditor.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/include/ArcMeta.h
 			${CMAKE_CURRENT_SOURCE_DIR}/core/EdgeCore.h
 			${CMAKE_CURRENT_SOURCE_DIR}/core/EdgeCore.cpp
@@ -28,6 +30,8 @@ if( PLUGIN_STANDARD_QSLAMVECTOR )
 			${CMAKE_CURRENT_SOURCE_DIR}/core/TraceCore.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/core/WireCore.h
 			${CMAKE_CURRENT_SOURCE_DIR}/core/WireCore.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/core/ProfileCore.h
+			${CMAKE_CURRENT_SOURCE_DIR}/core/ProfileCore.cpp
 	)
 	target_include_directories( ${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/core )
 

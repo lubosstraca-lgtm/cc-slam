@@ -168,6 +168,10 @@ private:
 	void fillTraceFields();
 	void traceClick(const float click[3]);
 	void traceStart(const edgecore::Vertex& a, const edgecore::Vertex& b, const std::vector<std::array<double, 2>>& anchors, double halfWidth);
+	//! a drawn profile (ProfileEditor library) placed at the clicks and traced
+	void traceVecStart(const edgecore::Vertex& a, const edgecore::Vertex& b);
+	void openProfileEditor();
+	void fillVecProfiles(const QString& select = QString());
 	void openSectionPicker();
 	void traceContinue(int end, const edgecore::Vertex& Q);
 	void traceForce();
@@ -348,6 +352,10 @@ private:
 	QRadioButton* m_trPickCloud = nullptr;
 	QRadioButton* m_trPickSection = nullptr;
 	QComboBox* m_secMode = nullptr;    //!< section: box between the clicks / plane through the whole cloud
+	QComboBox* m_trVec = nullptr;      //!< drawn profile from the library (what == 5)
+	QWidget* m_trVecRow = nullptr;
+	edgecore::Vertex m_lastClickA{{0, 0, 0}}, m_lastClickB{{0, 0, 0}}; //!< last two trace clicks (section for the editor)
+	bool m_hasLastClicks = false;
 	QComboBox* m_trWhat = nullptr;     //!< what is followed: auto / surface edge / marking / intensity step / saved profile
 	QLabel* m_trWhatInfo = nullptr;
 	QWidget* m_trPresetRow = nullptr;

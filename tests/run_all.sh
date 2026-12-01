@@ -31,6 +31,7 @@ build vector_dev -I$V tests/vector/run_dev.cpp $V/EdgeCore.cpp
 build vector_room -I$V tests/vector/run_room.cpp $V/EdgeCore.cpp
 build vector_open -I$V tests/vector/run_open.cpp $V/EdgeCore.cpp
 run vector_trace -I$V tests/vector/run_trace.cpp $V/LineCore.cpp $V/TraceCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
+run vector_profile -I$V tests/vector/run_profile.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run vector_wire -I$V tests/vector/run_wire.cpp $V/WireCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run vector_shape2 -I$V tests/vector/run_shape2.cpp $V/EdgeCore.cpp
 # SLAM ground (terrain levels; the terrain edge tool of the vectorization)

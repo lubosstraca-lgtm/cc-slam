@@ -1,5 +1,6 @@
 #include "EdgeTool.h"
 #include "EdgeExport.h"
+#include "ProfileEditor.h"
 #include "CCCompat.h"
 #include "ProfileView.h"
 #include "SlamClip.h"
@@ -338,6 +339,7 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	m_trWhat->addItem(QString::fromUtf8("Vodorovné značenie – pruh farby na vozovke"));
 	m_trWhat->addItem(QString::fromUtf8("Rozhranie intenzity / farby – asfalt / dlažba, okraj trávnika"));
 	m_trWhat->addItem(QString::fromUtf8("Uložený profil – zvodidlo, koľajnica, obrubník…"));
+	m_trWhat->addItem(QString::fromUtf8("Nakreslený profil – s premenlivými rozmermi (editor)"));
 	m_trWhat->setToolTip(QString::fromUtf8("Čo presne sa sleduje. Automaticky: v kliknutých bodoch sa hľadá roh dvoch plôch, pruh farby\n"
 	                                       "alebo prechod intenzity – čo sa nájde v oboch bodoch, to sa sleduje. Pri konkrétnej voľbe sa hľadá\n"
 	                                       "len tento druh (napr. čiara na ceste vedľa obrubníka sa nezamení s obrubníkom)."));
@@ -443,6 +445,20 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 			prr->addWidget(btnPresetMenu);
 		}
 		af->addRow(m_trPresetRow);
+		m_trVecRow = new QWidget;
+		{
+			auto* vr = new QHBoxLayout(m_trVecRow);
+			vr->setContentsMargins(0, 0, 0, 0);
+			m_trVec = new QComboBox;
+			m_trVec->setToolTip(QString::fromUtf8("Profil z knižnice editora: nakreslený, z tabuľky alebo z DXF, so sledovanými bodmi a premenlivými rozmermi"));
+			auto* bEd = new QPushButton(QString::fromUtf8("Editor…"));
+			bEd->setToolTip(QString::fromUtf8("Nakresliť / upraviť profil, import z DXF, premenlivé rozmery, skúšobné napasovanie na rez"));
+			vr->addWidget(new QLabel(QString::fromUtf8("Profil:")));
+			vr->addWidget(m_trVec, 1);
+			vr->addWidget(bEd);
+			connect(bEd, &QPushButton::clicked, this, &EdgeTool::openProfileEditor);
+		}
+		af->addRow(m_trVecRow);
 		m_trPickRow = new QWidget;
 		{
 			auto* pr = new QHBoxLayout(m_trPickRow);
@@ -1003,15 +1019,17 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		m_trIntField->setEnabled(what != 1 && (ch == 0 || (ch & edgecore::CH_INTENSITY) != 0));
 		m_trChannels->setEnabled(what == 0);
 		m_trPresetRow->setVisible(what == 4);
-		m_trPickRow->setVisible(what != 4);
+		m_trVecRow->setVisible(what == 5);
+		m_trPickRow->setVisible(what != 4 && what != 5);
 		m_trPaintRow->setVisible(what == 0 || what == 2);
 		static const char* info[] = {
 		    "2 kliky na línii: v oboch bodoch sa nájde roh plôch, pruh farby alebo prechod intenzity a ten sa sleduje.",
 		    "Sleduje sa roh dvoch plôch (podľa tvaru): päta / vrch obrubníka, päta steny, hrana schodu. Intenzita sa ignoruje.",
 		    "Sleduje sa stred pruhu farby (intenzity) – plná aj prerušovaná čiara; výsledok os a / alebo obrys.",
 		    "Sleduje sa ostrý prechod intenzity alebo farby na rovnej ploche (asfalt / dlažba, okraj trávnika).",
-		    "Uložený profil sa nájde v reze pri 2. kliku (stačí hrubo, do 30 cm) a sleduje sa so všetkými svojimi líniami."};
-		m_trWhatInfo->setText(QString::fromUtf8(info[std::clamp(what, 0, 4)]));
+		    "Uložený profil sa nájde v reze pri 2. kliku (stačí hrubo, do 30 cm) a sleduje sa so všetkými svojimi líniami.",
+		    "Profil z editora sa napasuje pri 2. kliku (do 30 cm, aj otočený) a sleduje sa; premenlivé rozmery (výška obrubníka pri vjazde) sa menia v povolenom rozsahu."};
+		m_trWhatInfo->setText(QString::fromUtf8(info[std::clamp(what, 0, 5)]));
 		fitPanel();
 	};
 	connect(m_trWhat, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [traceUi](int) { traceUi(); });
@@ -3535,7 +3553,8 @@ void EdgeTool::loadSettings()
 	(st.value("trManual", false).toBool() ? m_trManual : m_trAuto)->setChecked(true);
 	(st.value("trSection", false).toBool() ? m_trPickSection : m_trPickCloud)->setChecked(true);
 	m_trChannels->setCurrentIndex(std::max(0, m_trChannels->findData(st.value("trChannelsAuto", 0).toInt())));
-	m_trWhat->setCurrentIndex(std::clamp(st.value("trWhat", 0).toInt(), 0, 4));
+	fillVecProfiles(st.value("trVec").toString());
+	m_trWhat->setCurrentIndex(std::clamp(st.value("trWhat", 0).toInt(), 0, 5));
 	m_secMode->setCurrentIndex(std::clamp(st.value("secMode", 0).toInt(), 0, 1));
 	m_trVMode->setCurrentIndex(std::clamp(st.value("trVMode", 0).toInt(), 0, 2));
 	m_trUp->setValue(st.value("trUp", 10.0).toDouble());
@@ -3602,6 +3621,7 @@ void EdgeTool::saveSettings() const
 	st.setValue("trSection", m_trPickSection->isChecked());
 	st.setValue("trChannelsAuto", m_trChannels->currentData().toInt());
 	st.setValue("trWhat", m_trWhat->currentIndex());
+	st.setValue("trVec", m_trVec->currentText());
 	st.setValue("secMode", m_secMode->currentIndex());
 	st.setValue("trVMode", m_trVMode->currentIndex());
 	st.setValue("trUp", m_trUp->value());
@@ -4114,6 +4134,11 @@ void EdgeTool::traceClick(const float click[3])
 			setInfo("Druhý bod je príliš blízko prvého – klikni ďalej pozdĺž línie.");
 			return;
 		}
+		if (traceWhat() == 5)
+		{
+			traceVecStart(m_tr.p1, Q);
+			return;
+		}
 		if (tracePickSection() && !tracePresetOn())
 		{
 			m_tr.q1 = Q;
@@ -4193,6 +4218,7 @@ void EdgeTool::traceStart(const edgecore::Vertex& a, const edgecore::Vertex& b, 
 	edgecore::PointSource* src = traceSource();
 	if (!src)
 		return;
+	m_lastClickA = a, m_lastClickB = b, m_hasLastClicks = true;
 	edgecore::LineTraceParams p = traceParams();
 	p.halfWidth = float(halfWidth);
 	// a saved profile: found in the section at the second click, then followed as it is
@@ -5361,6 +5387,157 @@ void EdgeTool::spotGridRun()
 	            .arg(G.size())
 	            .arg(s, 0, 'f', 1)
 	            .arg(m_spotRadius->value(), 0, 'f', 2));
+	m_app->updateUI();
+	refresh();
+}
+
+// =====================================================================================
+// drawn profiles (ProfileEditor)
+
+void EdgeTool::fillVecProfiles(const QString& select)
+{
+	const QString keep = select.isEmpty() ? m_trVec->currentText() : select;
+	m_trVec->clear();
+	m_trVec->addItems(ProfileEditor::libraryNames());
+	const int k = m_trVec->findText(keep);
+	if (k >= 0)
+		m_trVec->setCurrentIndex(k);
+}
+
+void EdgeTool::openProfileEditor()
+{
+	ProfileEditor ed(m_app->getMainWindow());
+	edgecore::VecProfile p;
+	if (m_trVec->currentIndex() >= 0 && ProfileEditor::libraryLoad(m_trVec->currentText(), p))
+	{
+		ed.selectName(m_trVec->currentText());
+		ed.setProfile(p);
+	}
+	ed.captureSection = [this](QString& info) {
+		std::vector<edgecore::SectionPt> pts;
+		edgecore::PointSource* src = traceSource();
+		if (!src || !m_hasLastClicks)
+		{
+			info = QString::fromUtf8("<font color='#c03030'>Najprv v nástroji klikni 2 body na prvku (v režime Sledovať) – rez sa vezme pri 2. kliku.</font>");
+			return pts;
+		}
+		const edgecore::Vertex& a = m_lastClickA;
+		const edgecore::Vertex& b = m_lastClickB;
+		const edgecore::Vertex dir = unit3({b[0] - a[0], b[1] - a[1], b[2] - a[2]});
+		pts = edgecore::sectionPoints(*src, b, dir, 1.0, 0.05);
+		info = QString::fromUtf8("Rez pri 2. kliku: %1 bodov (±1 m, hrúbka 10 cm). Smer pohľadu = od 1. k 2. kliku.").arg(pts.size());
+		return pts;
+	};
+	if (ed.exec() != QDialog::Accepted)
+	{
+		fillVecProfiles();
+		return;
+	}
+	QString name = ed.currentName();
+	if (name.isEmpty())
+	{
+		// used without saving: kept under a working name, so the trace can load it
+		name = QString::fromUtf8("(neuložený)");
+		ProfileEditor::librarySave(name, ed.profile());
+	}
+	else
+		ProfileEditor::librarySave(name, ed.profile());
+	fillVecProfiles(name);
+	m_trWhat->setCurrentIndex(5);
+	setInfo(QString::fromUtf8("Profil <b>%1</b> pripravený – klikni 2 body pozdĺž prvku (hrubo, do 30 cm od neho).").arg(name));
+}
+
+void EdgeTool::traceVecStart(const edgecore::Vertex& a, const edgecore::Vertex& b)
+{
+	m_lastClickA = a, m_lastClickB = b, m_hasLastClicks = true;
+	edgecore::PointSource* src = traceSource();
+	edgecore::VecProfile P;
+	if (!src || m_trVec->currentIndex() < 0 || !ProfileEditor::libraryLoad(m_trVec->currentText(), P))
+	{
+		setInfo(QString::fromUtf8("<font color='#c03030'>Vyber profil</font> alebo ho vytvor tlačidlom <b>Editor…</b>"));
+		m_tr.stage = 0;
+		traceShow();
+		return;
+	}
+	edgecore::VecTraceParams tp;
+	tp.step = m_trStep->value() / 100.0;
+	tp.maxGap = m_trGap->value();
+	const bool both = m_trDir->currentIndex() == 1;
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	const edgecore::VecTraceResult R = edgecore::traceVecProfile(*src, P, a, b, both, tp);
+	QApplication::restoreOverrideCursor();
+	m_tr.stage = 0;
+	traceShow();
+	if (!R.ok)
+	{
+		setInfo(QString::fromUtf8("<font color='#c03030'>Profil „%1“ sa pri 2. kliku nenašiel</font> (pokrytie %2 %). Klikni bližšie k prvku, "
+		                          "skontroluj profil (Editor… → Zachytiť rez → Napasovať) alebo zväčši premenlivé rozmery.")
+		            .arg(m_trVec->currentText())
+		            .arg(R.placeCoverage * 100, 0, 'f', 0));
+		return;
+	}
+	++m_lineCounter;
+	const QString name = m_trVec->currentText();
+	bool newGroup = false;
+	ccHObject* group = resultGroup(newGroup);
+	auto* holder = new ccHObject(QString::fromUtf8("Profil %1  %2  (%3 m)").arg(m_lineCounter).arg(name).arg(R.length, 0, 'f', 2));
+	holder->setMetaData("SN_layer", "PROFILY");
+	const double tol = std::max(0.002, m_trTol->value() / 100.0);
+	static const ccColor::Rgba cols[] = {ccColor::Rgba(255, 120, 0, 255), ccColor::Rgba(0, 200, 255, 255), ccColor::Rgba(255, 0, 200, 255),
+	                                     ccColor::Rgba(120, 255, 0, 255)};
+	std::vector<unsigned> ids;
+	for (size_t f = 0; f < R.lines.size(); ++f)
+	{
+		const std::vector<edgecore::Vertex> L = edgecore::simplifyPolyline(R.lines[f], tol);
+		const auto& v = P.v[R.followed[f]];
+		if (ccPolyline* pl = makePolyline(L, false, QString::fromUtf8("Bod %1 (%2 / %3 cm)").arg(R.followed[f] + 1).arg(v.x * 100, 0, 'f', 1).arg(v.y * 100, 0, 'f', 1),
+		                                  cols[f % 4], "PROFILY", *m_cloud))
+		{
+			pl->setWidth(2);
+			holder->addChild(pl);
+		}
+	}
+	group->addChild(holder);
+	addResult(holder, newGroup, group);
+	ids.push_back(holder->getUniqueID());
+	pushResult(ids, 6);
+	// range of the variable dimensions along the object
+	QString var;
+	for (size_t g = 0; g < P.groups.size(); ++g)
+	{
+		double lo = 1e9, hi = -1e9;
+		const bool yAxis = P.groups[g].dyMax - P.groups[g].dyMin >= P.groups[g].dxMax - P.groups[g].dxMin;
+		for (const auto& s : (yAxis ? R.groupDy : R.groupDx))
+			if (g < s.size())
+				lo = std::min(lo, s[g]), hi = std::max(hi, s[g]);
+		if (hi >= lo)
+			var += QString::fromUtf8(", %1 %2 %3 … %4 cm")
+			           .arg(P.groups[g].name.empty() ? QString::fromUtf8("skupina %1").arg(g + 1) : QString::fromStdString(P.groups[g].name))
+			           .arg(yAxis ? "dy" : "dx")
+			           .arg(lo * 100, 0, 'f', 1)
+			           .arg(hi * 100, 0, 'f', 1);
+	}
+	auto stopTxt = [](const std::string& s) {
+		if (s == "start")
+			return QString::fromUtf8("1. klik");
+		if (s == "lost")
+			return QString::fromUtf8("profil sa stratil");
+		if (s == "no points")
+			return QString::fromUtf8("koniec bodov");
+		if (s == "turn")
+			return QString::fromUtf8("ostrá zmena smeru");
+		return QString::fromStdString(s);
+	};
+	const QString msg = QString::fromUtf8("Profil %1 „%2“%3: %4 m, %5 línií%6; konce: %7 / %8")
+	                        .arg(m_lineCounter)
+	                        .arg(name)
+	                        .arg(R.mirrored ? QString::fromUtf8(" (otočený)") : QString())
+	                        .arg(R.length, 0, 'f', 2)
+	                        .arg(R.lines.size())
+	                        .arg(var)
+	                        .arg(stopTxt(R.stopA), stopTxt(R.stopB));
+	setInfo(msg + QString::fromUtf8("<br>Klikni 2 body na ďalšom prvku (Backspace = odstrániť posledný)."));
+	m_app->dispToConsole(tag() + msg);
 	m_app->updateUI();
 	refresh();
 }
