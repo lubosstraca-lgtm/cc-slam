@@ -32,7 +32,8 @@ Plugin pridá tieto scalar fieldy:
 **Terén zo SLAM terénu:** ak má mračno terén z pluginu [SLAM terén](ground.md) (metadáta `Ground.Source`), dialóg
 predvolí terén „z klasifikovaného mračna“ = to isté mračno, trieda 2, bez dorovnania výšky. Body triedy 2 ostanú
 terénom (aj v LAS klasifikácii) a TreeSeg nové body triedy 2 nevytvára. Body šumu (triedy 7 a 18, napr. odrazy
-z Ghostov) nikdy nepatria stromu.
+z Ghostov) sa vynechajú už pri segmentácii (netvoria terén ani stromy). Editor stromov kliká cez hĺbku obrazu
+(okamžite aj pri veľkom mračne) a má panel spoločného orezu výšky.
 
 **Terén** sa dá vytvoriť dvoma spôsobmi:
 - **zo SLAM mračna** (robustný filter najnižších bodov),

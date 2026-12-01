@@ -12,6 +12,7 @@ zdieľajú kód (knižnica `slamkit`) a jeden spôsob zápisu výsledkov do mra�
 | **Ghosty** (`QGHOSTFILTER_PLUGIN`) | Plugins → Ghosty | odrazy zo zrkadiel, vody a skla | [docs/ghosts.md](docs/ghosts.md) |
 | **X-ray** (`QXRAY_PLUGIN`) | Display → Shaders → X-ray | röntgenový pohľad, export obrazu s world súborom | [docs/xray.md](docs/xray.md) |
 | **TreeSeg** (`QTREESEG_PLUGIN`) | Plugins → TreeSeg | segmentácia stromov, DXF, PDF | [docs/treeseg.md](docs/treeseg.md) |
+| **SLAM kontrola** (`QSLAMCHECK_PLUGIN`) | Plugins → SLAM kontrola | kontrola na GCP: stred šachovnice / značky z intenzity, 1D/2D/3D, protokol | [docs/check.md](docs/check.md) |
 
 ## Inštalácia
 
@@ -42,7 +43,13 @@ Pole a metadáta mračna, ktoré pluginy zapisujú a čítajú:
 | `Classification` = 2 (terén), `HeightAboveGround` + metadáta `Ground.Source` | SLAM terén | TreeSeg (terén z mračna, trieda 2 ostane), SLAM vektorizácia (päta steny, kóty) |
 | `Classification` 3–5 (vegetácia), `TreeID`, `TreeClass` | TreeSeg | – |
 | `Classification` 7 / 18 (šum), `Ghost` | Ghosty | SLAM terén (vynechá šum), TreeSeg (šum nie je strom) |
-| *Orez výšky (stály)* | SLAM vektorizácia | všetky pluginy (klikanie cez hĺbku obrazu), X-ray |
+| *Orez výšky (stály)* | SLAM vektorizácia, Ghosty, editor stromov | všetky pluginy (klikanie cez hĺbku obrazu), X-ray |
+| profil zákazky – metadáta `Slam.Profile` | ktorýkoľvek plugin (výber hore v dialógu) | SLAM terén, vektorizácia, TreeSeg, Ghosty, SLAM kontrola |
+
+**Profil zákazky** (Interiér / Exteriér / Les / Záhrada) je hore v dialógoch pluginov, uloží sa do mračna a
+nastaví predvoľby: SLAM terén (Interiér → Interiér, Exteriér a Záhrada → Zástavba, Les → terén ako TreeSeg),
+vektorizácia (režim Interiér / Exteriér), TreeSeg (Les → Hustý les, Záhrada → Solitéry / park), Ghosty
+(Interiér → zvislá rovina, ostatné → vodorovná), SLAM kontrola (polomer hľadania). Parametre sa dajú ďalej meniť.
 
 Spoločné správanie: klik do 3D okna sa berie z hĺbky obrazu (okamžite aj pri 10 GB), kláves Delete počas
 nástrojov nemaže mračno, trajektória a GPS čas sa hľadajú rovnako (pole `Gps Time`, mračno s „traj“ v názve).
@@ -51,7 +58,7 @@ nástrojov nemaže mračno, trajektória a GPS čas sa hľadajú rovnako (pole `
 
 ```
 slamkit/          spoločný kód (core = čisté C++, cc = CloudCompare / Qt), slamkit.cmake
-qSlamNormals/  qSlamGround/  qSlamVector/  qGhostFilter/  qXRay/  qTreeSeg/    pluginy
+qSlamNormals/  qSlamGround/  qSlamVector/  qGhostFilter/  qXRay/  qTreeSeg/  qSlamCheck/    pluginy
 tests/            testy jadier bez CloudCompare: tests/run_all.sh
 docs/             návody k pluginom
 ```

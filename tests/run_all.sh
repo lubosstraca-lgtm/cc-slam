@@ -4,13 +4,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT=${OUT:-/tmp/slam-tests}
+C=qSlamCheck/core
 mkdir -p "$OUT"
 CXX="${CXX:-g++} -O2 -std=c++17 -pthread -Wall -Wextra -Werror -Islamkit/core"
 SK=slamkit/core
 N=qSlamNormals/core V=qSlamVector/core G=qSlamGround/core H=qGhostFilter/core T=qTreeSeg/core
 
 # the shared engine sources are compiled once (objects), the tests only link them
-obj() { local o="$OUT/$(echo "$1" | tr '/' '_').o"; [ "$o" -nt "$1" ] || $CXX -c "$1" -I$V -I$N -I$G -I$H -I$T -o "$o"; echo "$o"; }
+obj() { local o="$OUT/$(echo "$1" | tr '/' '_').o"; [ "$o" -nt "$1" ] || $CXX -c "$1" -I$V -I$N -I$G -I$H -I$T -I$C -o "$o"; echo "$o"; }
 build() {
 	local name=$1; shift; echo "--- $name"
 	local args=()
@@ -42,5 +43,7 @@ build ghosts_file -I$H tests/ghosts/run_file.cpp $H/GhostCore.cpp $SK/Trajectory
 build treeseg_cli -I$T tests/treeseg/treeseg_cli.cpp $T/TreeSegCore.cpp $T/TreeSegDxf.cpp
 # slamkit
 run xray_tiff -IqXRay/core tests/xray/run_tiff.cpp qXRay/core/TiledTiff.cpp
+run check_gcp -IqSlamCheck/core tests/check/run_gcp.cpp qSlamCheck/core/GcpCore.cpp
+build check_gcp_file -IqSlamCheck/core tests/check/run_gcp_file.cpp qSlamCheck/core/GcpCore.cpp
 run slamkit -I$SK tests/slamkit/run_slamkit.cpp $SK/RunIndex.cpp $SK/Trajectory.cpp $SK/Voxel.cpp
 echo "all engine tests passed"

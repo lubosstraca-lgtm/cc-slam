@@ -30,7 +30,9 @@ Kto terén používa:
 
 V menu *Plugins → SLAM terén → Klasifikácia terénu*. **Predvoľba** nastaví parametre:
 *Zástavba / exteriér* a *Interiér* ako doteraz v SLAM normálach, *Les* ako terén v TreeSeg (bunka 0,5 m,
-okno 3,5 m, schod 0,5 m, +0,15 m, bez malých úrovní). **Vynechať šum** (predvolene zapnuté): body tried 7 a 18
+okno 3,5 m, schod 0,5 m, +0,15 m, bez malých úrovní). **Metóda**: *SLAM* (úrovne, trajektória, normály) alebo *Les – terén ako TreeSeg* – presne ten istý algoritmus
+a výsledok ako terén segmentácie TreeSeg (zdieľaný kód; test v `tests/treeseg/run_ground.cpp`). **Profil zákazky**
+predvoľbu nastaví sám. **Vynechať šum** (predvolene zapnuté): body tried 7 a 18
 netvoria model terénu a nikdy nie sú terén.
 
 *Plugins → SLAM normály → Klasifikácia terénu* pridá polia **SN Ground** (1 = terén) a **SN HAG** (výška nad

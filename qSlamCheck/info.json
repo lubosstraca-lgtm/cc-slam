@@ -1,0 +1,16 @@
+{
+	"type": "Standard",
+	"name": "SLAM check (GCP control)",
+	"icon": ":/CC/plugin/qSlamCheck/images/icon.png",
+	"description": "Control of SLAM clouds on ground control points: finds the centre of checkerboards and bright marks from the intensity (normalised per scanner pass), manual points, 1D/2D/3D checks, tolerances, CSV / DXF / PDF protocol.",
+	"authors": [
+		{
+			"name": "lubosstraca-lgtm"
+		}
+	],
+	"maintainers": [
+		{
+			"name": "lubosstraca-lgtm"
+		}
+	]
+}
