@@ -302,11 +302,14 @@ Track follow(const Index& idx, const CylFit& start, const Vertex& dir, double r0
 	double gap = 0, len = 0;
 	size_t lastGood = 0;
 	std::string why;
+	// reference radius follows the last stations: a slowly tapering column (cone) goes on, a sudden
+	// change (reducer, branch, base of a column) stops the pipe
+	double rref = r0;
 	while (len < double(p.maxLength))
 	{
 		const Vertex pred = add(c, mul(a, step));
-		CylFit F = fitAt(idx, pred, a, halfLen, r0 + 4 * tol, r0, 3 * tol, true);
-		bool good = acceptable(F, p) && std::fabs(F.r - r0) <= double(p.radiusChange) * r0;
+		CylFit F = fitAt(idx, pred, a, halfLen, rref + 4 * tol, rref, 3 * tol, true);
+		bool good = acceptable(F, p) && std::fabs(F.r - rref) <= double(p.radiusChange) * rref;
 		if (good)
 		{
 			Vertex na = dot(F.a, a) < 0 ? mul(F.a, -1.0) : F.a;
@@ -334,6 +337,7 @@ Track follow(const Index& idx, const CylFit& start, const Vertex& dir, double r0
 				a = limitTurn(na, turned, 0.5 * maxTurn);
 				T.c.push_back(q);
 				T.r.push_back(F.r);
+				rref = 0.7 * rref + 0.3 * F.r;
 				lastGood = T.c.size();
 				const float* X = idx.xyz();
 				double reach = -1e9;
@@ -348,7 +352,7 @@ Track follow(const Index& idx, const CylFit& start, const Vertex& dir, double r0
 			}
 		}
 		else
-			why = !F.ok ? "end" : (std::fabs(F.r - r0) > double(p.radiusChange) * r0 ? "radius" : "end");
+			why = !F.ok ? "end" : (std::fabs(F.r - rref) > double(p.radiusChange) * rref ? "radius" : "end");
 		gap += step;
 		if (gap > double(p.maxGap) + 1e-9)
 		{
@@ -363,7 +367,7 @@ Track follow(const Index& idx, const CylFit& start, const Vertex& dir, double r0
 		len += step;
 		c = pred;
 		T.c.push_back(pred);
-		T.r.push_back(r0);
+		T.r.push_back(rref);
 	}
 	T.c.resize(lastGood);
 	T.r.resize(lastGood);
@@ -443,6 +447,184 @@ Pipe tracePipe(const Index& idx, const float click[3], const PipeParams& p)
 			out.members.push_back(uint32_t(i));
 	out.ok = true;
 	return out;
+}
+
+
+// =====================================================================================
+// prisms
+
+namespace
+{
+//! rectangle of 2D points with sides along `ang` (robust extents: 1st / 99th percentile)
+bool rectAt(const std::vector<std::array<double, 2>>& P, double ang, double& cx, double& cy, double& a, double& b)
+{
+	if (P.size() < 10)
+		return false;
+	const double ct = std::cos(ang), st = std::sin(ang);
+	std::vector<double> U(P.size()), V(P.size());
+	for (size_t k = 0; k < P.size(); ++k)
+		U[k] = ct * P[k][0] + st * P[k][1], V[k] = -st * P[k][0] + ct * P[k][1];
+	auto pct = [](std::vector<double>& x, double q) {
+		const size_t i = size_t(q * double(x.size() - 1));
+		std::nth_element(x.begin(), x.begin() + std::ptrdiff_t(i), x.end());
+		return x[i];
+	};
+	const double u0 = pct(U, 0.01), u1 = pct(U, 0.99), v0 = pct(V, 0.01), v1 = pct(V, 0.99);
+	const double uc = 0.5 * (u0 + u1), vc = 0.5 * (v0 + v1);
+	cx = ct * uc - st * vc, cy = st * uc + ct * vc;
+	a = u1 - u0, b = v1 - v0;
+	return true;
+}
+
+//! direction of the faces from the horizontal normals (4-fold circular mean: perpendicular faces agree)
+double faceAngle(const float* N, const std::vector<uint32_t>& ids)
+{
+	double c4 = 0, s4 = 0;
+	for (uint32_t i : ids)
+	{
+		const double nx = N[3 * size_t(i)], ny = N[3 * size_t(i) + 1], w = nx * nx + ny * ny;
+		if (w < 0.25)
+			continue;
+		const double ph = std::atan2(ny, nx);
+		c4 += w * std::cos(4 * ph), s4 += w * std::sin(4 * ph);
+	}
+	return 0.25 * std::atan2(s4, c4);
+}
+
+//! distance of (x, y) from the boundary of the rectangle
+double rectDist(double x, double y, double ang, double cx, double cy, double a, double b)
+{
+	const double ct = std::cos(ang), st = std::sin(ang), dx = x - cx, dy = y - cy;
+	const double u = std::fabs(ct * dx + st * dy) - 0.5 * a, v = std::fabs(-st * dx + ct * dy) - 0.5 * b;
+	if (u <= 0 && v <= 0)
+		return std::min(-u, -v);
+	return std::hypot(std::max(u, 0.0), std::max(v, 0.0));
+}
+} // namespace
+
+Prism tracePrism(const Index& idx, const float click[3], const PrismParams& p)
+{
+	Prism R;
+	const float* X = idx.xyz();
+	const float* N = idx.normals();
+	if (!N)
+	{
+		R.error = "no normals";
+		return R;
+	}
+	const double sp = std::max(0.01, double(idx.spacing()));
+	// ---- 1. vertical faces around the click (one slice), connected to the clicked one
+	std::vector<uint32_t> near;
+	idx.radius(click, p.maxSide, near);
+	std::vector<uint32_t> slice;
+	for (uint32_t i : near)
+		if (std::fabs(X[3 * size_t(i) + 2] - click[2]) < p.slab * 2 && std::fabs(N[3 * size_t(i) + 2]) < 0.35f)
+			slice.push_back(i);
+	if (slice.size() < 15)
+	{
+		R.error = "no faces";
+		return R;
+	}
+	// 2D connectivity (link 3 x spacing) from the point nearest to the click
+	const double link = 3 * sp;
+	size_t seed = 0;
+	double bd = 1e300;
+	for (size_t k = 0; k < slice.size(); ++k)
+	{
+		const double d = std::hypot(X[3 * size_t(slice[k])] - click[0], X[3 * size_t(slice[k]) + 1] - click[1]);
+		if (d < bd)
+			bd = d, seed = k;
+	}
+	std::vector<uint8_t> in(slice.size(), 0);
+	std::vector<size_t> stack{seed};
+	in[seed] = 1;
+	while (!stack.empty())
+	{
+		const size_t k = stack.back();
+		stack.pop_back();
+		const float* A = X + 3 * size_t(slice[k]);
+		for (size_t m = 0; m < slice.size(); ++m)
+			if (!in[m])
+			{
+				const float* B = X + 3 * size_t(slice[m]);
+				if (std::hypot(A[0] - B[0], A[1] - B[1]) <= link)
+					in[m] = 1, stack.push_back(m);
+			}
+	}
+	std::vector<std::array<double, 2>> P2;
+	std::vector<uint32_t> faceIds;
+	for (size_t k = 0; k < slice.size(); ++k)
+		if (in[k])
+			P2.push_back({X[3 * size_t(slice[k])], X[3 * size_t(slice[k]) + 1]}), faceIds.push_back(slice[k]);
+	// the faces' normals give the orientation (a bounding rectangle alone is ambiguous when only two
+	// faces are seen); the extents of the seen faces give the sides
+	double ang = faceAngle(N, faceIds), cx = 0, cy = 0, a = 0, b = 0;
+	if (!rectAt(P2, ang, cx, cy, a, b) || a > p.maxSide || b > p.maxSide || a < 0.05 || b < 0.05)
+	{
+		R.error = "not a prism";
+		return R;
+	}
+	// ---- 2. up and down, slice by slice: points on the rectangle's faces
+	auto sliceAt = [&](double z, std::vector<uint32_t>& members) {
+		const float q[3] = {float(cx), float(cy), float(z)};
+		std::vector<uint32_t> nb;
+		idx.radius(q, float(0.5 * std::hypot(a, b) + 3 * p.tolerance + p.slab), nb);
+		size_t onFace = 0;
+		for (uint32_t i : nb)
+		{
+			const float* Q = X + 3 * size_t(i);
+			if (std::fabs(Q[2] - z) > 0.5 * p.slab || std::fabs(N[3 * size_t(i) + 2]) > 0.35f)
+				continue;
+			if (rectDist(Q[0], Q[1], ang, cx, cy, a, b) < 2 * p.tolerance)
+				members.push_back(i), ++onFace;
+		}
+		return onFace;
+	};
+	std::vector<uint32_t> members;
+	const size_t ref = std::max<size_t>(8, sliceAt(click[2], members) / 3);
+	double zTop = click[2], zBot = click[2];
+	for (int dirz : {+1, -1})
+	{
+		double z = click[2], gap = 0;
+		while (std::fabs(z - click[2]) < p.maxHeight)
+		{
+			z += dirz * p.slab;
+			std::vector<uint32_t> m;
+			if (sliceAt(z, m) >= ref)
+			{
+				members.insert(members.end(), m.begin(), m.end());
+				(dirz > 0 ? zTop : zBot) = z + dirz * 0.5 * p.slab;
+				gap = 0;
+			}
+			else if ((gap += p.slab) > p.maxGap)
+				break;
+		}
+	}
+	if (zTop - zBot < 0.2)
+	{
+		R.error = "too short";
+		return R;
+	}
+	// ---- 3. the rectangle refitted on all the face points
+	P2.clear();
+	for (uint32_t i : members)
+		P2.push_back({X[3 * size_t(i)], X[3 * size_t(i) + 1]});
+	ang = faceAngle(N, members);
+	rectAt(P2, ang, cx, cy, a, b);
+	double s2 = 0;
+	for (const auto& q : P2)
+		s2 += std::pow(rectDist(q[0], q[1], ang, cx, cy, a, b), 2);
+	R.rms = std::sqrt(s2 / double(std::max<size_t>(1, P2.size())));
+	R.ok = true;
+	R.cx = cx, R.cy = cy, R.angle = ang, R.a = a, R.b = b, R.z0 = zBot, R.z1 = zTop;
+	const double ct = std::cos(ang), st = std::sin(ang);
+	for (const auto& c : {std::array<double, 2>{-0.5, -0.5}, {0.5, -0.5}, {0.5, 0.5}, {-0.5, 0.5}})
+	{
+		const double u = c[0] * a, v = c[1] * b;
+		R.base.push_back(Vertex{{cx + ct * u - st * v, cy + st * u + ct * v, zBot}});
+	}
+	R.members = std::move(members);
+	return R;
 }
 
 } // namespace edgecore

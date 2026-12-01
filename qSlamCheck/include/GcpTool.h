@@ -19,6 +19,7 @@ class ccMainAppInterface;
 class ccPointCloud;
 class ccHObject;
 class ccGLWindowInterface;
+class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
@@ -44,6 +45,7 @@ public:
 		int target = gcp::TARGET_CHECKER;
 		int dims = 3;                  //!< 1 = height only, 2 = position only, 3 = both
 		int state = 0;                 //!< 0 not searched, 1 found, 2 manual, 3 not found, 4 doubtful
+		int cover = -1;                //!< cloud points at the field point: -1 unknown, 0 outside the clouds, 1 inside
 		bool manualSet = false;
 		CCVector3d manual;             //!< global, clicked centre
 		gcp::Detection det;
@@ -73,6 +75,11 @@ private:
 	gcp::Params params() const;
 	bool residuals(const Gcp& g, double& d1, double& d2, double& dz) const;
 	bool fails(const Gcp& g) const;
+	//! which field points lie in the clouds (a point with no cloud points around it = outside the scan)
+	void updateCoverage();
+	//! listed in the table / summary / exports (the "only in the clouds" filter)
+	bool shown(const Gcp& g) const;
+	QString stateText(const Gcp& g) const;
 	ccGLWindowInterface* window() const;
 	void loadSettings();
 	void saveSettings() const;
@@ -92,6 +99,7 @@ private:
 	QDoubleSpinBox* m_mark = nullptr;
 	QDoubleSpinBox* m_tolXY = nullptr;
 	QDoubleSpinBox* m_tolZ = nullptr;
+	QCheckBox* m_onlyInCloud = nullptr;
 	QTableWidget* m_table = nullptr;
 	QLabel* m_image = nullptr;
 	QLabel* m_detail = nullptr;

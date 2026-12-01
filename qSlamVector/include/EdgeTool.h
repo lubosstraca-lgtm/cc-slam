@@ -190,6 +190,7 @@ private:
 	bool mergeRequested() const;
 	// pipes
 	void makePipe(const float click[3]);
+	void makePrism(const float click[3]);
 	void updatePanels();
 	bool manualObjects() const;
 	void onToolChanged();
@@ -361,6 +362,7 @@ private:
 	QDoubleSpinBox* m_trGap = nullptr;
 	QDoubleSpinBox* m_trTol = nullptr;
 	QWidget* m_pipePanel = nullptr;
+	QComboBox* m_pipeShape = nullptr; //!< 0 round (cylinder / cone), 1 prism (square column)
 	QDoubleSpinBox* m_pipeMax = nullptr;
 	QDoubleSpinBox* m_pipeGap = nullptr;
 	QWidget* m_wirePanel = nullptr;

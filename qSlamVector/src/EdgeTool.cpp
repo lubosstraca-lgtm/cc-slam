@@ -14,6 +14,8 @@
 #include <ccPointCloud.h>
 #include <ccColorScalesManager.h>
 #include <ccCylinder.h>
+#include <ccCone.h>
+#include <ccBox.h>
 #include <ccGLMatrix.h>
 #include <ccPolyline.h>
 #include <ccScalarField.h>
@@ -464,6 +466,12 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	{
 		auto* pf = new QFormLayout(m_pipePanel);
 		pf->setContentsMargins(0, 0, 0, 0);
+		m_pipeShape = new QComboBox;
+		m_pipeShape->addItem(QString::fromUtf8("Okrúhle – rúra, valec, kužeľový stĺp"));
+		m_pipeShape->addItem(QString::fromUtf8("Hranaté – štvorcový / obdĺžnikový stĺp (zvislý)"));
+		m_pipeShape->setToolTip(QString::fromUtf8("Okrúhle: valec sa sleduje pozdĺž osi, postupne sa zužujúci stĺp vyjde ako kužeľ.\n"
+		                                          "Hranaté: prierez = najmenší obdĺžnik zvislých stien pri kliknutí, stĺp sa sleduje hore aj dole."));
+		pf->addRow("Tvar:", m_pipeShape);
 		pf->addRow("Max. priemer:", m_pipeMax);
 		pf->addRow("Premostiť do:", m_pipeGap);
 		pf->addRow(hint("Klikni na rúru (stĺp, zábradlie…): nájde sa valec a sleduje sa pozdĺž osi aj cez kolená. "
@@ -2226,10 +2234,10 @@ void EdgeTool::addEdge(const edgecore::Edge& e, const edgecore::Plane& A, const 
 		return;
 	}
 	if (newGroup)
-		m_app->addToDB(group, false, true, false, false);
+		m_app->addToDB(group, false, true, false, true);
 	else
 		for (ccPolyline* pl : created)
-			m_app->addToDB(pl, false, true, false, false);
+			m_app->addToDB(pl, false, true, false, true);
 	pushResult(ids, 0);
 
 	QString msg = QString("Hrana %1: %2 m, %3 %4, uhol rovín %5°")
@@ -2272,10 +2280,13 @@ ccHObject* EdgeTool::resultGroup(bool& isNew)
 
 void EdgeTool::addResult(ccHObject* obj, bool groupIsNew, ccHObject* group)
 {
+	// a new result is always visible: its group switched on (the user may have hidden it)
+	for (ccHObject* g = group; g && g != m_app->dbRootObject(); g = g->getParent())
+		g->setEnabled(true);
 	if (groupIsNew)
-		m_app->addToDB(group, false, true, false, false);
+		m_app->addToDB(group, false, true, false, true);
 	else
-		m_app->addToDB(obj, false, true, false, false);
+		m_app->addToDB(obj, false, true, false, true);
 }
 
 void EdgeTool::pushResult(std::vector<unsigned> ids, int kind, std::vector<unsigned> hidden)
@@ -2768,7 +2779,7 @@ void EdgeTool::joinCorners()
 			joined->addChild(pl);
 	}
 	group->addChild(joined);
-	m_app->addToDB(joined, false, true, false, false);
+	m_app->addToDB(joined, false, true, false, true);
 	// the originals are hidden (not deleted): undo shows them again, the DXF export skips them
 	for (unsigned id : source)
 		if (ccHObject* o = root->find(id))
@@ -3411,6 +3422,7 @@ void EdgeTool::loadSettings()
 	m_trTol->setValue(st.value("trTol", m_trTol->value()).toDouble());
 	m_pipeMax->setValue(st.value("pipeMax", m_pipeMax->value()).toDouble());
 	m_pipeGap->setValue(st.value("pipeGap", m_pipeGap->value()).toDouble());
+	m_pipeShape->setCurrentIndex(st.value("pipeShape", 0).toInt());
 	m_trForceLen->setValue(st.value("trForce", m_trForceLen->value()).toDouble());
 	(st.value("trManual", false).toBool() ? m_trManual : m_trAuto)->setChecked(true);
 	(st.value("trSection", false).toBool() ? m_trPickSection : m_trPickCloud)->setChecked(true);
@@ -3471,6 +3483,7 @@ void EdgeTool::saveSettings() const
 	st.setValue("trTol", m_trTol->value());
 	st.setValue("pipeMax", m_pipeMax->value());
 	st.setValue("pipeGap", m_pipeGap->value());
+	st.setValue("pipeShape", m_pipeShape->currentIndex());
 	st.setValue("trForce", m_trForceLen->value());
 	st.setValue("trManual", m_trManual->isChecked());
 	st.setValue("trSection", m_trPickSection->isChecked());
@@ -5086,7 +5099,7 @@ void EdgeTool::spotClick(const float click[3])
 		addResult(holder, newGroup, group);
 	}
 	else
-		m_app->addToDB(pc, false, true, false, false);
+		m_app->addToDB(pc, false, true, false, true);
 	++m_spotCounter;
 	pushResult({pc->getUniqueID()}, 10);
 	setInfo(QString("Kóta %1: <b>%2</b> m (%3).<br>Klikni ďalší bod (Backspace = odstrániť poslednú).").arg(m_spotCounter).arg(G.z, 0, 'f', dec).arg(how));
@@ -5152,8 +5165,73 @@ void EdgeTool::spotGridRun()
 // =====================================================================================
 // pipes
 
+void EdgeTool::makePrism(const float click[3])
+{
+	edgecore::PrismParams pp;
+	pp.maxSide = float(m_pipeMax->value());
+	pp.maxGap = float(std::max(0.1, m_pipeGap->value()));
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	const edgecore::Prism P = edgecore::tracePrism(*m_index, click, pp);
+	QApplication::restoreOverrideCursor();
+	if (!P.ok)
+	{
+		setInfo(P.error == "no normals" ? QString::fromUtf8("<font color='red'>Mračno nemá normály.</font>")
+		                                : QString::fromUtf8("<font color='red'>Na kliknutom mieste sa nenašiel hranatý stĺp (klikni na jeho zvislú stenu).</font>"));
+		return;
+	}
+	++m_pipeCounter;
+	const QString dTxt = QString::fromUtf8("%1 × %2 mm").arg(1000 * P.a, 0, 'f', 0).arg(1000 * P.b, 0, 'f', 0);
+	bool newGroup = false;
+	ccHObject* group = resultGroup(newGroup);
+	auto* holder = new ccHObject(QString::fromUtf8("Stĺp %1  %2  (výška %3 m)").arg(m_pipeCounter).arg(dTxt).arg(P.z1 - P.z0, 0, 'f', 2));
+	holder->setMetaData("SN_sideA", P.a);
+	holder->setMetaData("SN_sideB", P.b);
+	const ccColor::Rgba col(0, 170, 255, 255);
+	std::vector<edgecore::Vertex> top = P.base;
+	for (auto& v : top)
+		v[2] = P.z1;
+	for (const auto& ring : {std::make_pair(P.base, QString::fromUtf8("Päta %1").arg(dTxt)), std::make_pair(top, QString::fromUtf8("Hlava %1").arg(dTxt))})
+		if (ccPolyline* pl = makePolyline(ring.first, true, ring.second, col, "STLPY", *m_cloud))
+		{
+			pl->setWidth(2);
+			holder->addChild(pl);
+		}
+	ccGLMatrix M;
+	M.initFromParameters(PointCoordinateType(P.angle), CCVector3(0, 0, 1),
+	                     CCVector3(PointCoordinateType(P.cx), PointCoordinateType(P.cy), PointCoordinateType(0.5 * (P.z0 + P.z1))));
+	auto* box = new ccBox(CCVector3(PointCoordinateType(P.a), PointCoordinateType(P.b), PointCoordinateType(P.z1 - P.z0)), &M, QString::fromUtf8("Hranol"));
+	if (auto* v = dynamic_cast<ccPointCloud*>(box->getAssociatedCloud()))
+		v->copyGlobalShiftAndScale(*m_cloud);
+	box->setColor(ccColor::Rgba(120, 200, 255, 255));
+	box->showColors(true);
+	holder->addChild(box);
+	group->addChild(holder);
+	addResult(holder, newGroup, group);
+	pushResult({holder->getUniqueID()}, 7);
+	edgecore::Plane shown;
+	shown.members = P.members;
+	showPreview(0, &shown);
+	const QString msg = QString::fromUtf8("Stĺp %1: %2, výška %3 m (%4 – %5), natočenie %6°, RMS %7 mm")
+	                        .arg(m_pipeCounter)
+	                        .arg(dTxt)
+	                        .arg(P.z1 - P.z0, 0, 'f', 2)
+	                        .arg(P.z0, 0, 'f', 2)
+	                        .arg(P.z1, 0, 'f', 2)
+	                        .arg(P.angle * 180.0 / M_PI, 0, 'f', 1)
+	                        .arg(P.rms * 1000.0, 0, 'f', 1);
+	setInfo(msg + QString::fromUtf8("<br>Klikni na ďalší stĺp (Backspace = odstrániť posledný)."));
+	m_app->dispToConsole(tag() + msg);
+	m_app->updateUI();
+	refresh();
+}
+
 void EdgeTool::makePipe(const float click[3])
 {
+	if (m_pipeShape && m_pipeShape->currentIndex() == 1)
+	{
+		makePrism(click);
+		return;
+	}
 	edgecore::PipeParams pp;
 	pp.maxRadius = float(m_pipeMax->value() / 2.0);
 	pp.maxGap = float(m_pipeGap->value());
@@ -5192,7 +5270,33 @@ void EdgeTool::makePipe(const float click[3])
 		pl->setMetaData("SN_diameter", d);
 		holder->addChild(pl);
 	}
-	// cylinders along the axis (visual check)
+	// radius along the axis (median of the nearby stations): a tapering column is drawn as cones
+	auto radiusAt = [&P](const edgecore::Vertex& v) {
+		if (P.radii.size() != P.axis.size() || P.axis.empty())
+			return P.radius;
+		size_t best = 0;
+		double bd = 1e300;
+		for (size_t k = 0; k < P.axis.size(); ++k)
+		{
+			const double d = dist3(P.axis[k], v);
+			if (d < bd)
+				bd = d, best = k;
+		}
+		std::vector<double> w;
+		for (size_t k = best >= 3 ? best - 3 : 0; k <= std::min(P.axis.size() - 1, best + 3); ++k)
+			w.push_back(P.radii[k]);
+		std::nth_element(w.begin(), w.begin() + std::ptrdiff_t(w.size() / 2), w.end());
+		return w[w.size() / 2];
+	};
+	const double rA = radiusAt(axis.front()), rB = radiusAt(axis.back());
+	const bool cone = std::fabs(rA - rB) > std::max(0.005, 0.05 * P.radius);
+	if (cone)
+	{
+		holder->setName(holder->getName() + QString::fromUtf8("  kužeľ ⌀ %1 → %2 mm").arg(2000 * rA, 0, 'f', 0).arg(2000 * rB, 0, 'f', 0));
+		holder->setMetaData("SN_diameterStart", 2 * rA);
+		holder->setMetaData("SN_diameterEnd", 2 * rB);
+	}
+	// cylinders / cones along the axis (visual check)
 	for (size_t k = 0; k + 1 < axis.size(); ++k)
 	{
 		const edgecore::Vertex& a = axis[k];
@@ -5203,12 +5307,17 @@ void EdgeTool::makePipe(const float click[3])
 		const CCVector3 dir(PointCoordinateType((b[0] - a[0]) / L), PointCoordinateType((b[1] - a[1]) / L), PointCoordinateType((b[2] - a[2]) / L));
 		ccGLMatrix M = ccGLMatrix::FromToRotation(CCVector3(0, 0, 1), dir);
 		M.setTranslation(CCVector3(PointCoordinateType(0.5 * (a[0] + b[0])), PointCoordinateType(0.5 * (a[1] + b[1])), PointCoordinateType(0.5 * (a[2] + b[2]))));
-		auto* cyl = new ccCylinder(PointCoordinateType(P.radius), PointCoordinateType(L), &M, QString("Valec %1").arg(k + 1), 24);
-		if (auto* v = dynamic_cast<ccPointCloud*>(cyl->getAssociatedCloud()))
+		const double ra = cone ? radiusAt(a) : P.radius, rb = cone ? radiusAt(b) : P.radius;
+		ccGenericPrimitive* prim = nullptr;
+		if (cone)
+			prim = new ccCone(PointCoordinateType(ra), PointCoordinateType(rb), PointCoordinateType(L), 0, 0, &M, QString("Kužeľ %1").arg(k + 1), 24);
+		else
+			prim = new ccCylinder(PointCoordinateType(P.radius), PointCoordinateType(L), &M, QString("Valec %1").arg(k + 1), 24);
+		if (auto* v = dynamic_cast<ccPointCloud*>(prim->getAssociatedCloud()))
 			v->copyGlobalShiftAndScale(*m_cloud);
-		cyl->setColor(ccColor::Rgba(120, 200, 255, 255));
-		cyl->showColors(true);
-		holder->addChild(cyl);
+		prim->setColor(ccColor::Rgba(120, 200, 255, 255));
+		prim->showColors(true);
+		holder->addChild(prim);
 	}
 	group->addChild(holder);
 	addResult(holder, newGroup, group);

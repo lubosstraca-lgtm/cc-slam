@@ -991,7 +991,7 @@ void qTreeSeg::doSegmentation()
 		if (ccHObject* borders = tileBorders(J.ref(), result))
 		{
 			borders->setName(J.name() + " - hranice dlaždíc");
-			m_app->addToDB(borders, false, true, false, false);
+			m_app->addToDB(borders, false, true, false, true);
 			m_app->dispToConsole("[TreeSeg] Hranice dlaždíc (vedú cez najnižšie miesta medzi korunami) sú pridané ako polylínie");
 		}
 		m_app->dispToConsole("[TreeSeg] Scalar fieldy: TreeID (0 = bez stromu), TreeClass (1 terén, 2 podrast, 3 kmeň, 4 koruna/konáre, 0 nezaradené)");

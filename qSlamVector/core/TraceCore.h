@@ -50,4 +50,29 @@ struct Pipe
 //! fits a cylinder at the clicked surface point and follows it both ways along the axis
 Pipe tracePipe(const Index& idx, const float click[3], const PipeParams& p);
 
+//! ---------------------------------------------------------------- prisms (square / rectangular columns)
+struct PrismParams
+{
+	float maxSide = 2.0f;    //!< (m) largest side of the cross-section
+	float maxHeight = 40.0f; //!< (m) up / down from the click
+	float slab = 0.10f;      //!< (m) height of the measured slices
+	float tolerance = 0.02f; //!< (m) points within this of the faces belong to them
+	float maxGap = 0.40f;    //!< (m) occluded heights bridged
+};
+struct Prism
+{
+	bool ok = false;
+	std::string error;
+	double cx = 0, cy = 0;  //!< centre of the cross-section
+	double angle = 0;       //!< direction of side a (rad, from +x)
+	double a = 0, b = 0;    //!< sides (m)
+	double z0 = 0, z1 = 0;  //!< bottom, top
+	double rms = 0;         //!< distance of the face points from the rectangle (m)
+	std::vector<Vertex> base; //!< 4 corners at z0 (counter-clockwise)
+	std::vector<uint32_t> members;
+};
+//! vertical prism (square / rectangular column, pillar) at the clicked face: cross-section = the
+//! minimum-area rectangle of the vertical faces around the click, followed up and down slice by slice
+Prism tracePrism(const Index& idx, const float click[3], const PrismParams& p);
+
 } // namespace edgecore

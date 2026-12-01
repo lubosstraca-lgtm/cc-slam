@@ -291,31 +291,47 @@ void xrayExportGeoImage(QWidget* parent)
 		win->setPivotPoint(L, false, false);
 		win->setCameraPos(L);
 	};
-	const int qtW = std::max(1, win->qtWidth()), qtH = std::max(1, win->qtHeight());
-	win->setCameraFocalToFitWidth((kBlock + 2 * kMargin) * r);
-	aimAt(0.5 * (E.x0 + E.x1), 0.5 * (E.y0 + E.y1));
-	CCVector3d a, b, c;
-	if (!viewCorners(win, ref, a, b, c))
+	const int qtW = std::max(1, win->qtWidth());
+	// visible area of one block: set, measured, corrected (the short side of the window at least
+	// one TIFF tile + margins, the long side at most ~8000 px for the graphics card)
+	double fitW = (kBlock + 2 * kMargin) * r, winW = 0, winH = 0;
+	bool sized = false;
+	for (int it = 0; it < 8 && !sized; ++it)
 	{
-		win->setViewportParameters(saved);
-		return;
+		win->setCameraFocalToFitWidth(fitW);
+		aimAt(0.5 * (E.x0 + E.x1), 0.5 * (E.y0 + E.y1));
+		win->redraw(true, false);
+		CCVector3d a, b, c;
+		if (!viewCorners(win, ref, a, b, c))
+			break;
+		winW = (b - a).norm(), winH = (a - c).norm();
+		const double pxS = std::min(winW, winH) / r, pxL = std::max(winW, winH) / r;
+		if (pxS < kTile + 2 * kMargin + 1)
+			fitW *= (kTile + 2.0 * kMargin + 2) * 1.05 / std::max(1.0, pxS);
+		else if (pxL > 8000)
+			fitW *= 7900.0 / pxL;
+		else
+			sized = true;
 	}
-	const double winW = (b - a).norm(), winH = (a - c).norm();
 	const float zoom = float(winW / (qtW * r)); // image pixel = r
 	const int blockW = int(std::floor((winW / r - 2 * kMargin) / kTile)) * kTile;
 	const int blockH = int(std::floor((winH / r - 2 * kMargin) / kTile)) * kTile;
-	if (blockW < kTile || blockH < kTile)
+	if (!sized || blockW < kTile || blockH < kTile)
 	{
 		win->setViewportParameters(saved);
-		QMessageBox::warning(parent, "X-ray", QString::fromUtf8("3D okno je príliš ploché – zväčši jeho výšku."));
+		QMessageBox::warning(parent, "X-ray",
+		                     QString::fromUtf8("Blok exportu sa nepodarilo nastaviť (okno %1 × %2 m pri %3 m/px). Skús iné rozlíšenie.")
+		                         .arg(winW, 0, 'f', 1)
+		                         .arg(winH, 0, 'f', 1)
+		                         .arg(r));
 		return;
 	}
 	const int nbx = int((W + blockW - 1) / blockW), nby = int((H + blockH - 1) / blockH);
-	Q_UNUSED(qtH);
 
 	// one block: rendered image + its footprint
 	auto renderBlock = [&](int bx, int by, QImage& img, CCVector3d& gTL, double& sx, double& sy) {
 		aimAt(E.x0 + (bx * double(blockW) + 0.5 * blockW) * r, E.y1 - (by * double(blockH) + 0.5 * blockH) * r);
+		win->redraw(true, false);
 		CCVector3d p, q, s;
 		if (!viewCorners(win, ref, p, q, s))
 			return false;

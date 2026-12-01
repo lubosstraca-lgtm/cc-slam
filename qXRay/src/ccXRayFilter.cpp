@@ -9,6 +9,7 @@
 #include <ccLog.h>
 #include <ccPointCloud.h>
 #include <ccPolyline.h>
+#include <ccGenericMesh.h>
 #include <ccScalarField.h>
 
 // Qt
@@ -331,6 +332,7 @@ public:
 		budget->setToolTip("Koľko bodov sa pošle do grafickej karty (rovnomerne zriedené), ~20 B na bod");
 		auto* poly = new QCheckBox("Kresliť polylínie navrch (hrany, línie, obrysy)");
 		poly->setChecked(s.polylines);
+		poly->setText(QString::fromUtf8("Polylínie a objekty (valce, telesá) navrch"));
 		form->addRow("Váha bodu:", weight);
 		form->addRow("Ostrosť výberu:", sharp);
 		form->addRow("Farba:", color);
@@ -755,6 +757,7 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 	// ---- clouds and polylines displayed in this window
 	std::vector<ccPointCloud*> clouds;
 	std::vector<ccPolyline*> polylines;
+	std::vector<ccGenericMesh*> meshes; //!< cylinders, boxes, shapes... (CloudCompare does not draw them under X-ray)
 	for (ccHObject* root : {win->getSceneDB(), win->getOwnDB()})
 	{
 		if (!root)
@@ -771,6 +774,11 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 			for (ccHObject* o : pl)
 				if (o->isDisplayedIn(win))
 					polylines.push_back(static_cast<ccPolyline*>(o));
+			ccHObject::Container ms;
+			root->filterChildren(ms, true, CC_TYPES::MESH, false);
+			for (ccHObject* o : ms)
+				if (o->isDisplayedIn(win))
+					meshes.push_back(static_cast<ccGenericMesh*>(o));
 		}
 	}
 
@@ -1073,8 +1081,8 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 		m_gl.glBindTexture(GL_TEXTURE_2D, 0);
 	}
 
-	// ---- 6. polylines on top
-	if (!polylines.empty())
+	// ---- 6. polylines and objects (meshes: cylinders, boxes...) on top
+	if (!polylines.empty() || !meshes.empty())
 	{
 		m_gl.glMatrixMode(GL_PROJECTION);
 		m_gl.glLoadMatrixd(proj);
@@ -1095,6 +1103,36 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 			}
 			m_gl.glEnd();
 		}
+		// meshes: translucent faces + outline in the object's colour
+		m_gl.glEnable(GL_BLEND);
+		m_gl.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		for (ccGenericMesh* m : meshes)
+		{
+			const unsigned nt = m->size();
+			if (nt == 0 || nt > 200000)
+				continue;
+			ccColor::Rgb c(0, 200, 255);
+			if (m->isColorOverridden())
+				c = ccColor::Rgb(m->getTempColor().r, m->getTempColor().g, m->getTempColor().b);
+			else if (m->hasColors() && m->getAssociatedCloud() && m->getAssociatedCloud()->size())
+				c = m->getAssociatedCloud()->getPointColor(0);
+			for (int pass = 0; pass < 2; ++pass)
+			{
+				m_gl.glColor4ub(c.r, c.g, c.b, pass == 0 ? 70 : 230);
+				m_gl.glLineWidth(1.0f);
+				for (unsigned t = 0; t < nt; ++t)
+				{
+					CCVector3 A, B, C;
+					m->getTriangleVertices(t, A, B, C);
+					m_gl.glBegin(pass == 0 ? GL_TRIANGLES : GL_LINE_LOOP);
+					m_gl.glVertex3f(A.x, A.y, A.z);
+					m_gl.glVertex3f(B.x, B.y, B.z);
+					m_gl.glVertex3f(C.x, C.y, C.z);
+					m_gl.glEnd();
+				}
+			}
+		}
+		m_gl.glDisable(GL_BLEND);
 	}
 	m_out->stop();
 	restore();

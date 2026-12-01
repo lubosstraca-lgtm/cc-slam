@@ -16,6 +16,7 @@
 // Qt
 #include <QApplication>
 #include <QCloseEvent>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
 #include <QDoubleSpinBox>
@@ -137,7 +138,16 @@ GcpTool::GcpTool(ccMainAppInterface* app, QWidget* parent)
 	f->addRow(QString::fromUtf8("Terč:"), row2);
 	auto* row3 = new QHBoxLayout;
 	row3->addWidget(new QLabel(QString::fromUtf8("poloha"))), row3->addWidget(m_tolXY);
-	row3->addWidget(new QLabel(QString::fromUtf8("výška"))), row3->addWidget(m_tolZ), row3->addStretch();
+	row3->addWidget(new QLabel(QString::fromUtf8("výška"))), row3->addWidget(m_tolZ), row3->addSpacing(16);
+	m_onlyInCloud = new QCheckBox(QString::fromUtf8("Len body v rozsahu mračna"));
+	m_onlyInCloud->setChecked(true);
+	m_onlyInCloud->setToolTip(QString::fromUtf8("Body zo súboru, pri ktorých nie sú žiadne body mračna (napr. GCP celého 10 km úseku pri skene 500 m),\n"
+	                                            "sa nezobrazia v tabuľke, nehľadajú sa a nie sú v súhrne ani v exportoch (CSV, DXF, PDF)."));
+	connect(m_onlyInCloud, &QCheckBox::toggled, this, [this](bool) {
+		refreshTable();
+		updateMarkers();
+	});
+	row3->addWidget(m_onlyInCloud), row3->addStretch();
 	f->addRow(QString::fromUtf8("Tolerancia:"), row3);
 	v->addWidget(gp);
 	for (QDoubleSpinBox* s : {m_tolXY, m_tolZ})
@@ -232,6 +242,7 @@ void GcpTool::loadSettings()
 	m_mark->setValue(s.value("mark", 0.06).toDouble());
 	m_tolXY->setValue(s.value("tolXY", 0.03).toDouble());
 	m_tolZ->setValue(s.value("tolZ", 0.03).toDouble());
+	m_onlyInCloud->setChecked(s.value("onlyInCloud", true).toBool());
 }
 
 void GcpTool::saveSettings() const
@@ -245,6 +256,7 @@ void GcpTool::saveSettings() const
 	s.setValue("mark", m_mark->value());
 	s.setValue("tolXY", m_tolXY->value());
 	s.setValue("tolZ", m_tolZ->value());
+	s.setValue("onlyInCloud", m_onlyInCloud->isChecked());
 }
 
 gcp::Params GcpTool::params() const
@@ -274,6 +286,7 @@ bool GcpTool::setClouds(const std::vector<ccPointCloud*>& clouds)
 	QString names;
 	for (ccPointCloud* pc : m_clouds)
 		names += (names.isEmpty() ? "" : ", ") + pc->getName();
+	updateCoverage();
 	const bool hasI = cccompat::sfByName(m_clouds.front(), "Intensity") != nullptr;
 	m_status->setText(QString::fromUtf8("Mračná: %1%2").arg(names, hasI ? QString() : QString::fromUtf8(" – <b>bez intenzity</b>: len ručné body a výšky")));
 	if (ccGLWindowInterface* w = window())
@@ -283,6 +296,50 @@ bool GcpTool::setClouds(const std::vector<ccPointCloud*>& clouds)
 		w->setPickingMode(ccGLWindowInterface::NO_PICKING);
 	}
 	return true;
+}
+
+// ------------------------------------------------------------------------------------------- coverage
+
+void GcpTool::updateCoverage()
+{
+	const double r = std::max(0.5, m_search->value());
+	for (Gcp& g : m_gcps)
+	{
+		if (!g.hasRef)
+		{
+			g.cover = 1;
+			continue;
+		}
+		g.cover = 0;
+		for (ccPointCloud* pc : m_clouds)
+		{
+			const CCVector3d L = pc->toLocal3d(g.ref);
+			CCVector3 mn, mx;
+			pc->getBoundingBox(mn, mx);
+			if (L.x < mn.x - r || L.x > mx.x + r || L.y < mn.y - r || L.y > mx.y + r)
+				continue;
+			auto& ix = m_index[pc];
+			if (!ix)
+				ix = std::make_unique<slamkit::RunIndex>(reinterpret_cast<const float*>(pc->getPoint(0)), pc->size(), 6.0);
+			size_t n = 0;
+			ix->forEachIn(L.x - r, L.y - r, L.x + r, L.y + r, [&n](size_t) { ++n; });
+			if (n >= 20)
+			{
+				g.cover = 1;
+				break;
+			}
+		}
+	}
+}
+
+bool GcpTool::shown(const Gcp& g) const
+{
+	return !m_onlyInCloud || !m_onlyInCloud->isChecked() || g.cover != 0;
+}
+
+QString GcpTool::stateText(const Gcp& g) const
+{
+	return g.state == 0 && g.cover == 0 ? QString::fromUtf8("mimo mračna") : stateName(g.state);
 }
 
 // ------------------------------------------------------------------------------------------- input
@@ -322,7 +379,11 @@ void GcpTool::loadFile()
 	}
 	m_table->setHorizontalHeaderItem(4, new QTableWidgetItem("d" + map.name1));
 	m_table->setHorizontalHeaderItem(5, new QTableWidgetItem("d" + map.name2));
-	m_app->dispToConsole(QString(kTag) + QString::fromUtf8("Načítaných %1 bodov z %2").arg(rows.size()).arg(QFileInfo(path).fileName()));
+	updateCoverage();
+	int inside = 0;
+	for (const Gcp& g : m_gcps)
+		inside += g.hasRef && g.cover != 0;
+	m_app->dispToConsole(QString(kTag) + QString::fromUtf8("Načítaných %1 bodov z %2, v rozsahu mračna %3").arg(rows.size()).arg(QFileInfo(path).fileName()).arg(inside));
 	refreshTable();
 	updateMarkers();
 }
@@ -396,8 +457,11 @@ void GcpTool::runSelected(bool all)
 {
 	std::vector<int> rows;
 	if (all)
+	{
 		for (int r = 0; r < int(m_gcps.size()); ++r)
-			rows.push_back(r);
+			if (shown(m_gcps[size_t(r)]) && m_gcps[size_t(r)].cover != 0)
+				rows.push_back(r);
+	}
 	else
 		for (const QModelIndex& i : m_table->selectionModel()->selectedRows())
 			rows.push_back(i.row());
@@ -514,7 +578,10 @@ void GcpTool::refreshTable()
 {
 	m_table->setRowCount(int(m_gcps.size()));
 	for (int r = 0; r < int(m_gcps.size()); ++r)
+	{
 		refreshRow(r);
+		m_table->setRowHidden(r, !shown(m_gcps[size_t(r)]));
+	}
 	refreshSummary();
 }
 
@@ -548,8 +615,8 @@ void GcpTool::refreshRow(int r)
 	});
 	m_table->setCellWidget(r, 2, dc);
 	const bool bad = fails(g);
-	const QColor col = g.state == 3 ? QColor(255, 220, 160) : (g.state == 4 ? QColor(255, 240, 150) : (g.state ? (bad ? QColor(255, 170, 170) : QColor(190, 240, 190)) : QColor()));
-	set(3, stateName(g.state) + (bad ? QString::fromUtf8(" ✗") : QString()), col);
+	const QColor col = g.state == 0 && g.cover == 0 ? QColor(215, 215, 215) : g.state == 3 ? QColor(255, 220, 160) : (g.state == 4 ? QColor(255, 240, 150) : (g.state ? (bad ? QColor(255, 170, 170) : QColor(190, 240, 190)) : QColor()));
+	set(3, stateText(g) + (bad ? QString::fromUtf8(" ✗") : QString()), col);
 	double d1, d2, dz;
 	if (residuals(g, d1, d2, dz))
 	{
@@ -576,10 +643,13 @@ void GcpTool::refreshSummary()
 QString GcpTool::summaryHtml() const
 {
 	std::vector<double> h1, h2, hz;
-	int found = 0, notFound = 0, bad = 0, total = 0;
+	int found = 0, notFound = 0, bad = 0, total = 0, allRef = 0, inside = 0;
+	for (const Gcp& g : m_gcps)
+		if (g.hasRef)
+			++allRef, inside += g.cover != 0;
 	for (const Gcp& g : m_gcps)
 	{
-		if (!g.hasRef)
+		if (!g.hasRef || !shown(g))
 			continue;
 		++total;
 		double d1, d2, dz;
@@ -613,7 +683,13 @@ QString GcpTool::summaryHtml() const
 	stat(hp, mp, rp, xp);
 	const QString n1 = m_hasMap ? m_map.name1 : "x", n2 = m_hasMap ? m_map.name2 : "y";
 	auto mm = [](double v) { return QString::number(v * 1000, 'f', 1); };
-	QString s = QString::fromUtf8("<b>%1</b> bodov, nájdených %2, nenájdených %3, <b>nad toleranciou %4</b><br>").arg(total).arg(found).arg(notFound).arg(bad);
+	QString s;
+	if (inside < allRef)
+		s += QString::fromUtf8("Z <b>%1</b> bodov zo súboru je <b>%2</b> v rozsahu mračna%3.<br>")
+		         .arg(allRef)
+		         .arg(inside)
+		         .arg(m_onlyInCloud->isChecked() ? QString::fromUtf8(" (ostatné sa nekontrolujú)") : QString::fromUtf8(" (zobrazené sú všetky)"));
+	s += QString::fromUtf8("<b>%1</b> bodov, nájdených %2, nenájdených %3, <b>nad toleranciou %4</b><br>").arg(total).arg(found).arg(notFound).arg(bad);
 	if (!h1.empty())
 		s += QString::fromUtf8("Poloha (%1 b.): posun d%2 %3 / d%4 %5 mm, RMS d%2 %6 / d%4 %7 mm, RMS polohy %8 mm, max %9 mm<br>")
 		         .arg(h1.size())
@@ -632,7 +708,7 @@ void GcpTool::showImage(int r)
 	}
 	const Gcp& g = m_gcps[size_t(r)];
 	const gcp::Detection& d = g.det;
-	QString t = QString("<b>%1</b> – %2").arg(g.name, stateName(g.state));
+	QString t = QString("<b>%1</b> – %2").arg(g.name, stateText(g));
 	if (!d.message.empty())
 		t += "<br>" + QString::fromStdString(d.message);
 	if (g.state)
@@ -718,6 +794,8 @@ void GcpTool::updateMarkers()
 	meas->reserveTheRGBTable(), fnd->reserveTheRGBTable();
 	for (const Gcp& g : m_gcps)
 	{
+		if (!shown(g))
+			continue;
 		if (g.hasRef)
 		{
 			meas->addPoint(ref->toLocal3pc<double>(g.ref));
@@ -754,7 +832,7 @@ void GcpTool::updateMarkers()
 		else
 			delete c;
 	}
-	m_app->addToDB(m_group, false, true, false, false);
+	m_app->addToDB(m_group, false, true, false, true);
 	m_groupID = m_group->getUniqueID();
 	m_group = nullptr;
 	m_app->refreshAll();
@@ -777,6 +855,8 @@ void GcpTool::exportCsv()
 	auto num = [](double v, int dec) { return QString::number(v, 'f', dec); };
 	for (const Gcp& g : m_gcps)
 	{
+		if (!shown(g))
+			continue;
 		double c1 = 0, c2 = 0, f1 = 0, f2 = 0;
 		if (m_hasMap)
 			m_map.fromCloud(g.ref.x, g.ref.y, c1, c2), m_map.fromCloud(g.found.x, g.found.y, f1, f2);
@@ -785,7 +865,7 @@ void GcpTool::exportCsv()
 		const bool has = g.state == 1 || g.state == 2 || g.state == 4;
 		double d1 = 0, d2 = 0, dz = 0;
 		const bool res = residuals(g, d1, d2, dz);
-		QStringList c{g.name, targetNames()[g.target], dimNames()[std::max(0, std::min(2, g.dims - 1))], stateName(g.state)};
+		QStringList c{g.name, targetNames()[g.target], dimNames()[std::max(0, std::min(2, g.dims - 1))], stateText(g)};
 		c << (g.hasRef ? num(c1, 3) : QString()) << (g.hasRef ? num(c2, 3) : QString()) << (g.hasRef && g.hasZ ? num(g.ref.z, 3) : QString());
 		c << (has ? num(f1, 3) : QString()) << (has ? num(f2, 3) : QString()) << (has ? num(g.found.z, 3) : QString());
 		c << (res ? num(d1 * 1000, 1) : QString()) << (res ? num(d2 * 1000, 1) : QString()) << (res && g.hasZ ? num(dz * 1000, 1) : QString());
@@ -818,6 +898,8 @@ void GcpTool::exportDxf()
 	};
 	for (const Gcp& g : m_gcps)
 	{
+		if (!shown(g))
+			continue;
 		const bool has = g.state == 1 || g.state == 2 || g.state == 4;
 		if (g.hasRef)
 			point("GCP_TEREN", g.ref), text("GCP_CISLO", g.ref, g.name);
@@ -859,13 +941,15 @@ void GcpTool::exportPdf()
 	h += QString("<th>d%1 mm</th><th>d%2 mm</th><th>dZ mm</th><th>dPoloha mm</th><th>d3D mm</th><th>σ mm</th></tr>").arg(n1, n2);
 	for (const Gcp& g : m_gcps)
 	{
+		if (!shown(g))
+			continue;
 		double d1, d2, dz;
 		const bool res = residuals(g, d1, d2, dz);
 		const bool xy = res && (g.dims & 2), z = res && (g.dims & 1) && g.hasZ;
 		auto mm = [](double v) { return QString::number(v * 1000, 'f', 1); };
 		const QString bg = fails(g) ? " style='background:#fbb'" : "";
 		h += QString("<tr%1><td>%2</td><td>%3</td><td>%4</td><td>%5</td>").arg(bg, g.name.toHtmlEscaped(), targetNames()[g.target],
-		                                                                   dimNames()[std::max(0, std::min(2, g.dims - 1))], stateName(g.state));
+		                                                                   dimNames()[std::max(0, std::min(2, g.dims - 1))], stateText(g));
 		h += QString("<td align=right>%1</td><td align=right>%2</td><td align=right>%3</td><td align=right>%4</td><td align=right>%5</td><td align=right>%6</td></tr>")
 		         .arg(xy ? mm(d1) : QString(), xy ? mm(d2) : QString(), z ? mm(dz) : QString(), xy ? mm(std::hypot(d1, d2)) : QString(),
 		              xy && z ? mm(std::sqrt(d1 * d1 + d2 * d2 + dz * dz)) : QString(), g.state ? mm(g.det.sigma) : QString());

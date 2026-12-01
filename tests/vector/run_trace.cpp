@@ -482,6 +482,83 @@ int main()
 		if (std::fabs(P.radius - r) > 0.006 || P.length < truthLen - 0.4 || worst > 0.015)
 			++fails;
 	}
+	// ------------------------------------------------------------------ conical column (tapering)
+	{
+		Cloud C;
+		const double rb = 0.20, rt = 0.12, H = 6.0, cx = 2.0, cy = 1.0;
+		const double sx = -2.0, sy = -3.0;
+		for (double z = 0.02; z <= H; z += 0.012)
+		{
+			const double r = rb + (rt - rb) * z / H;
+			const double k = (rb - rt) / H; // normal tilt of a cone
+			for (double ph = 0; ph < 2 * 3.14159265; ph += 0.012 / r)
+			{
+				const double nx = std::cos(ph), ny = std::sin(ph), l = std::sqrt(1 + k * k);
+				const double x = cx + r * nx, y = cy + r * ny;
+				if (nx * (sx - x) + ny * (sy - y) <= 0)
+					continue;
+				C.add(x, y, z, nx / l, ny / l, k / l);
+			}
+		}
+		for (double x = -1; x <= 5; x += 0.02)
+			for (double y = -2; y <= 4; y += 0.02)
+				C.add(x, y, 0, 0, 0, 1);
+		edgecore::Index idx;
+		idx.build(C.xyz.data(), C.nrm.data(), C.size(), 0.02f);
+		edgecore::PipeParams pp;
+		const double zc = 1.5, rc = rb + (rt - rb) * zc / H;
+		const float click[3] = {float(cx - rc * 0.7071), float(cy - rc * 0.7071), float(zc)};
+		const edgecore::Pipe P = edgecore::tracePipe(idx, click, pp);
+		double zmin = 1e9, zmax = -1e9;
+		for (const Vertex& v : P.axis)
+			zmin = std::min(zmin, v[2]), zmax = std::max(zmax, v[2]);
+		const double r0 = P.radii.empty() ? 0 : P.radii.front(), r1 = P.radii.empty() ? 0 : P.radii.back();
+		printf("cone column: ok %d, z %.2f – %.2f (true 0 – %.1f), radius ends %.3f / %.3f (true %.2f / %.2f), ends: %s / %s\n", int(P.ok), zmin, zmax, H, r0, r1, rb,
+		       rt, P.stopA.c_str(), P.stopB.c_str());
+		if (!P.ok || zmax - zmin < H - 0.6 || std::fabs(std::max(r0, r1) - rb) > 0.02 || std::fabs(std::min(r0, r1) - rt) > 0.02)
+			++fails;
+	}
+	// ------------------------------------------------------------------ square column (prism), rotated
+	{
+		Cloud C;
+		const double A = 0.40, B = 0.30, H = 4.0, cx = 1.0, cy = 2.0, ang = 20 * 3.14159265 / 180;
+		const double ct = std::cos(ang), st = std::sin(ang);
+		const double sx = -3.0, sy = -2.0;
+		for (double z = 0.01; z <= H; z += 0.01)
+			for (int f = 0; f < 4; ++f)
+			{
+				const double side = (f % 2 == 0) ? A : B, other = (f % 2 == 0) ? B : A;
+				for (double t = -0.5 * side; t <= 0.5 * side; t += 0.01)
+				{
+					double u, v, nu, nv;
+					if (f == 0) u = t, v = -0.5 * B, nu = 0, nv = -1;
+					else if (f == 1) u = 0.5 * A, v = t, nu = 1, nv = 0;
+					else if (f == 2) u = t, v = 0.5 * B, nu = 0, nv = 1;
+					else u = -0.5 * A, v = t, nu = -1, nv = 0;
+					(void)other;
+					const double x = cx + ct * u - st * v, y = cy + st * u + ct * v, nx = ct * nu - st * nv, ny = st * nu + ct * nv;
+					if (nx * (sx - x) + ny * (sy - y) <= 0)
+						continue;
+					C.add(x, y, z, nx, ny, 0);
+				}
+			}
+		for (double x = -1; x <= 3; x += 0.02)
+			for (double y = 0; y <= 4; y += 0.02)
+				C.add(x, y, 0, 0, 0, 1);
+		edgecore::Index idx;
+		idx.build(C.xyz.data(), C.nrm.data(), C.size(), 0.01f);
+		// click on face 0 (seen from the scanner)
+		const float click[3] = {float(cx + st * 0.5 * B), float(cy - ct * 0.5 * B), 1.2f};
+		edgecore::PrismParams pp;
+		const edgecore::Prism P = edgecore::tracePrism(idx, click, pp);
+		const double sa = std::max(P.a, P.b), sb = std::min(P.a, P.b);
+		double da = std::fmod(P.angle * 180 / 3.14159265 - 20 + 360, 90.0);
+		da = std::min(da, 90 - da);
+		printf("prism: ok %d (%s), sides %.3f × %.3f (true %.2f × %.2f), angle off %.2f°, centre off %.4f m, z %.2f – %.2f, rms %.4f\n", int(P.ok), P.error.c_str(), sa, sb, A,
+		       B, da, std::hypot(P.cx - cx, P.cy - cy), P.z0, P.z1, P.rms);
+		if (!P.ok || std::fabs(sa - A) > 0.02 || std::fabs(sb - B) > 0.02 || da > 1.5 || std::hypot(P.cx - cx, P.cy - cy) > 0.02 || P.z1 - P.z0 < H - 0.3)
+			++fails;
+	}
 	printf(fails ? "FAILED\n" : "OK\n");
 	return fails ? 1 : 0;
 }
