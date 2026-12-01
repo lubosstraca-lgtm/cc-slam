@@ -330,6 +330,7 @@ private:
 	QLabel* m_cursorLine2 = nullptr;
 	QComboBox* m_tool = nullptr;
 	QRadioButton* m_modeInt = nullptr;
+	QComboBox* m_profile = nullptr; //!< job profile (slamkit/cc/JobProfile.h)
 	QRadioButton* m_modeExt = nullptr;
 	int m_toolInt = 0, m_toolExt = 0;   //!< last tool per mode
 	QWidget* m_groundPanel = nullptr;

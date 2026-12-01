@@ -117,6 +117,8 @@ private:
 
 	// screen click (press + release without dragging)
 	slamkit::ClickDetector* m_clicker = nullptr;
+	QComboBox* m_profile = nullptr; //!< job profile (slamkit/cc/JobProfile.h)
+	void applyProfile(int profile);
 	slamclip::Panel* m_clipPanel = nullptr; //!< permanent height clip (slamkit/cc/SlamClip.h)
 	int m_clipPick = 0;                     //!< the next click sets the clip (mode of the panel)
 	//! runs of the cloud per 6 m tile: the clicked ghost point is found without CloudCompare's slow

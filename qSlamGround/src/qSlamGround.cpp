@@ -4,6 +4,7 @@
 #include "CCCompat.h"
 #include "CloudUtil.h"
 #include "GroundCore.h"
+#include "JobProfile.h"
 #include "TreeSegCore.h"
 #include "RunProgress.h"
 
@@ -167,6 +168,13 @@ bool groundDialog(QWidget* parent, ccMainAppInterface* app, ccPointCloud* pc, Gr
 	auto* legacy = new QCheckBox(QString::fromUtf8("Zapísať aj „SN Ground“ / „SN HAG“ (pre staré buildy SLAM normál)"));
 	legacy->setChecked(st.value("legacyFields", false).toBool());
 	auto* form = new QFormLayout;
+	// job profile: Interior -> Interior, Exterior / Garden -> built-up, Forest -> the terrain of TreeSeg
+	auto applyProfile = [preset](int prof) {
+		const int k = prof == slamkit::PROFILE_INTERIOR ? 2 : (prof == slamkit::PROFILE_FOREST ? 3 : 1);
+		preset->setCurrentIndex(k);
+		emit preset->activated(k);
+	};
+	form->addRow(QString::fromUtf8("Profil zákazky:"), slamkit::profileCombo(pc, applyProfile));
 	form->addRow(QString::fromUtf8("Predvoľba:"), preset);
 	form->addRow(QString::fromUtf8("Metóda:"), method);
 	form->addRow("Bunka modelu:", cell);
@@ -232,6 +240,8 @@ bool groundDialog(QWidget* parent, ccMainAppInterface* app, ccPointCloud* pc, Gr
 	QObject::connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
 	QObject::connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
 	v->addWidget(bb);
+	if (slamkit::profileChangedFor("qSlamNormals/Ground", pc))
+		applyProfile(slamkit::jobProfile(pc));
 	if (dlg.exec() != QDialog::Accepted)
 		return false;
 

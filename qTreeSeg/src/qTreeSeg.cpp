@@ -940,6 +940,7 @@ void qTreeSeg::doSegmentation()
 	std::vector<ccPointCloud*> groundCandidates = groundCandidatesFor(m_app, {});
 	TreeSegDialog dlg(m_app->getMainWindow(), groundCandidates);
 	dlg.setCloudCount(int(clouds.size()));
+	dlg.setupProfile(clouds.front());
 	if (clouds.size() == 1 && hasSlamGround(clouds.front()))
 		dlg.preferClassifiedGround(clouds.front());
 	if (!dlg.exec())

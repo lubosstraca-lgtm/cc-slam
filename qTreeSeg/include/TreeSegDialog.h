@@ -78,6 +78,7 @@ private:
 };
 
 //! Segmentation dialog: tab 'Segmentácia' + tab 'DXF export'
+class QHBoxLayout;
 class TreeSegDialog : public QDialog
 {
 	Q_OBJECT
@@ -96,6 +97,8 @@ public:
 	//! the cloud already has terrain from the SLAM ground plugin (Classification = 2): it is
 	//! preselected as the terrain source (same cloud, no height alignment)
 	void preferClassifiedGround(ccPointCloud* pc);
+	//! job profile of the SLAM plugins (top row): Forest / Garden select the matching preset
+	void setupProfile(ccPointCloud* pc);
 	//! external ground (nullptr = terrain from the SLAM cloud)
 	ccPointCloud* groundCloud() const;
 	QString groundField() const;
@@ -124,6 +127,7 @@ public:
 private:
 	void resetDefaults();
 	void refreshPresets(const QString& select = QString());
+	QHBoxLayout* m_profileRow = nullptr;
 	void applyPreset(const QString& name);
 	void savePreset();
 	void deletePreset();

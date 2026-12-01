@@ -2,6 +2,7 @@
 #include "CCCompat.h"
 #include "ScreenPick.h"
 #include "SlamClip.h"
+#include "JobProfile.h"
 #include "CrossMapDialog.h"
 #include "GhostUtil.h"
 
@@ -82,6 +83,23 @@ GhostTool::GhostTool(ccMainAppInterface* app, QWidget* parent)
 	setWindowTitle("Ghosty");
 	auto* main = new QVBoxLayout(this);
 	main->setContentsMargins(8, 8, 8, 8);
+
+	// job profile shared by the SLAM plugins: Interior -> mirrors on walls (vertical, 2 points),
+	// the others -> water surfaces (horizontal)
+	m_profile = new QComboBox;
+	m_profile->addItems(slamkit::profileNames());
+	m_profile->setToolTip(QString::fromUtf8("Profil zákazky – spoločný pre všetky SLAM pluginy, uloží sa do mračna.\n"
+	                                        "Interiér: zrkadlá na stenách (zvislá rovina), ostatné: vodná hladina (vodorovná)."));
+	connect(m_profile, QOverload<int>::of(&QComboBox::activated), this, [this](int k) {
+		slamkit::setJobProfile(m_cloud, k);
+		applyProfile(k);
+	});
+	{
+		auto* row = new QHBoxLayout;
+		row->addWidget(new QLabel(QString::fromUtf8("Profil zákazky:")));
+		row->addWidget(m_profile, 1);
+		main->addLayout(row);
+	}
 
 	m_title = new QLabel;
 	m_title->setWordWrap(true);
@@ -269,6 +287,11 @@ GhostTool::~GhostTool()
 	delete m_rayScanners;
 }
 
+void GhostTool::applyProfile(int profile)
+{
+	m_planeType->setCurrentIndex(profile == slamkit::PROFILE_INTERIOR ? P_VERTICAL : P_HORIZONTAL);
+}
+
 void GhostTool::setCloud(ccPointCloud* pc)
 {
 	if (pc != m_cloud)
@@ -280,6 +303,9 @@ void GhostTool::setCloud(ccPointCloud* pc)
 	if (pc != m_cloud || (m_cloud && m_runIdx && m_cloud->size() == 0))
 		m_runIdx.reset();
 	m_cloud = pc;
+	m_profile->setCurrentIndex(slamkit::jobProfile(pc));
+	if (slamkit::profileChangedFor("qGhostFilter", pc))
+		applyProfile(slamkit::jobProfile(pc));
 	m_clicks.clear();
 }
 

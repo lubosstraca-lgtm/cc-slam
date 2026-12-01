@@ -4,6 +4,7 @@
 #include "ProfileView.h"
 #include "SlamClip.h"
 #include "ScreenPick.h"
+#include "JobProfile.h"
 #include "ArcMeta.h"
 
 // CloudCompare
@@ -791,6 +792,17 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		modeRow->addWidget(m_modeInt);
 		modeRow->addWidget(m_modeExt);
 		modeRow->addStretch();
+		// job profile shared by the SLAM plugins: Interior -> interior mode, the others -> exterior
+		m_profile = new QComboBox;
+		m_profile->addItems(slamkit::profileNames());
+		m_profile->setToolTip(QString::fromUtf8("Profil zákazky – spoločný pre všetky SLAM pluginy, uloží sa do mračna.\n"
+		                                        "Interiér prepne režim na Interiér, ostatné na Exteriér."));
+		connect(m_profile, QOverload<int>::of(&QComboBox::activated), this, [this](int k) {
+			slamkit::setJobProfile(m_cloud, k);
+			(k == slamkit::PROFILE_INTERIOR ? m_modeInt : m_modeExt)->setChecked(true);
+		});
+		modeRow->addWidget(new QLabel(QString::fromUtf8("Profil:")));
+		modeRow->addWidget(m_profile);
 	}
 	v->addWidget(m_modeRow);
 	auto* toolRow = new QHBoxLayout;
@@ -1026,6 +1038,12 @@ void EdgeTool::setCloud(ccPointCloud* pc, std::shared_ptr<edgecore::Index> index
 		m_regionNormal[1].clear();
 	}
 	m_cloud = pc;
+	if (m_profile)
+	{
+		m_profile->setCurrentIndex(slamkit::jobProfile(pc));
+		if (slamkit::profileChangedFor("qSlamNormals/EdgeTool", pc))
+			(slamkit::jobProfile(pc) == slamkit::PROFILE_INTERIOR ? m_modeInt : m_modeExt)->setChecked(true);
+	}
 	m_index = std::move(index);
 	m_groupID = 0;
 	m_edges.clear();

@@ -22,6 +22,7 @@ function( slamkit_setup target )
 			${SLAMKIT_DIR}/cc/CloudUtil.h
 			${SLAMKIT_DIR}/cc/RunProgress.h
 			${SLAMKIT_DIR}/cc/BuildInfo.h
+			${SLAMKIT_DIR}/cc/JobProfile.h
 			${SLAMKIT_DIR}/cc/ScreenPick.h
 			${SLAMKIT_DIR}/cc/ScreenPick.cpp
 			${SLAMKIT_DIR}/cc/KeyGuard.h

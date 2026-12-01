@@ -1,4 +1,5 @@
 #include "TreeSegDialog.h"
+#include "JobProfile.h"
 
 #include <algorithm>
 
@@ -675,7 +676,9 @@ TreeSegDialog::TreeSegDialog(QWidget* parent, const std::vector<ccPointCloud*>& 
 	presetRow->addWidget(bSave);
 	presetRow->addWidget(bDel);
 
+	m_profileRow = new QHBoxLayout;
 	auto* main = new QVBoxLayout(this);
+	main->addLayout(m_profileRow);
 	main->addLayout(presetRow);
 	main->addWidget(tabs);
 	main->addWidget(buttons);
@@ -879,6 +882,21 @@ treeseg::Params TreeSegDialog::params() const
 bool TreeSegDialog::useIntensity() const { return m_useIntensity->isChecked(); }
 
 bool TreeSegDialog::addHeightField() const { return m_addHag->isChecked(); }
+
+void TreeSegDialog::setupProfile(ccPointCloud* pc)
+{
+	// job profile shared by the SLAM plugins: Forest -> dense forest, Garden -> solitary trees
+	auto apply = [this](int prof) {
+		if (prof == slamkit::PROFILE_FOREST)
+			applyPreset(kBuiltinDense);
+		else if (prof == slamkit::PROFILE_GARDEN)
+			applyPreset(kBuiltinSolitary);
+	};
+	m_profileRow->addWidget(new QLabel(QString::fromUtf8("Profil zákazky:")));
+	m_profileRow->addWidget(slamkit::profileCombo(pc, apply), 1);
+	if (slamkit::profileChangedFor("qTreeSeg", pc))
+		apply(slamkit::jobProfile(pc));
+}
 
 void TreeSegDialog::preferClassifiedGround(ccPointCloud* pc)
 {
