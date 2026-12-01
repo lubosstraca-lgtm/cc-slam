@@ -48,6 +48,8 @@ public:
 		int pointSize = 1;
 		int budgetM = 20;           //!< millions of points sent to the GPU (uniformly thinned)
 		bool polylines = true;      //!< draw the polylines of the window on top
+		float lockRef = 0.0f;       //!< > 0: fixed exposure reference (tiled export: one brightness for all tiles)
+		float lastRef = 0.0f;       //!< exposure reference of the last frame
 	};
 	//! shared by every window using the filter (changed from the settings panel)
 	static Settings& settings();

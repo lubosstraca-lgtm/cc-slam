@@ -32,14 +32,19 @@ zmene mračna, budgetu alebo farieb. Orezové roviny mračien (clipping) platia 
 
 ## Export obrazu s world súborom
 
-Tlačidlo **Export obrazu s world súborom…** v okne nastavení X-ray uloží práve zobrazený výrez ako
-PNG / JPEG / TIFF v zvolenom rozlíšení (napr. 0,01 m/px) a k nemu world súbor (.pgw / .jgw / .tfw)
-v globálnych súradniciach mračna (napr. S-JTSK). Raster sa v MicroStation, OpenSite alebo v GIS vloží
-na správne miesto – podklad na kreslenie polohopisu.
+Tlačidlo **Export obrazu s world súborom…** v okne nastavení X-ray uloží pohľad zhora v zvolenom rozlíšení
+(napr. 0,01 m/px) s world súborom v globálnych súradniciach mračna (napr. S-JTSK) – podklad na kreslenie
+polohopisu v MicroStation, OpenSite alebo v GIS.
 
-- Pohľad musí byť **zhora a ortografický** (vypnutá perspektíva). Pootočenie okolo zvislej osi
-  world súbor zapíše (členy rotácie).
-- Obraz je najviac 16 000 px na stranu; dialóg ukáže výslednú veľkosť a pri väčšom výreze
-  rozlíšenie zníži.
-- Exportuje sa to, čo je v okne: s X-ray hustota s tieňovaním, polylínie navrch podľa nastavenia,
-  orez výšky platí.
+- **Oblasť:** aktuálny pohľad, obálka vybraných objektov (napr. obdĺžnik / polylínia nakreslená v CloudCompare),
+  alebo všetky zobrazené mračná.
+- **Formát:**
+  - **GeoTIFF** (.tif + .tfw) – ľubovoľná veľkosť: dlaždicový TIFF (512 px), nad ~4 GB automaticky BigTIFF,
+    voliteľne bezstratová kompresia Deflate. Georeferencia je aj priamo v súbore (GeoTIFF pixel scale / tiepoint).
+  - **PNG / JPEG** – jeden obraz do 100 Mpx.
+  - **PNG dlaždice** – bloky ~4096 px, každý s vlastným .pgw.
+- Kreslí sa po blokoch (~4096 px s presahom 64 px kvôli tieňovaniu na okrajoch). **Jas je zamknutý** pre
+  všetky bloky (medián automatickej expozície z niekoľkých skúšobných blokov), takže dlaždice na seba nadväzujú.
+- Pohľad sa počas exportu prepne zhora a potom sa vráti. Perspektíva musí byť vypnutá.
+- Pri jemnom rozlíšení vo veľkej oblasti zvýš „Bodov na GPU“ (inak budú pixely riedke).
+- Dialóg ukáže veľkosť výsledku vopred; export sa dá prerušiť.

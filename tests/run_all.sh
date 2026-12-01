@@ -41,5 +41,6 @@ build ghosts_file -I$H tests/ghosts/run_file.cpp $H/GhostCore.cpp $SK/Trajectory
 # TreeSeg (console app, needs data: built only)
 build treeseg_cli -I$T tests/treeseg/treeseg_cli.cpp $T/TreeSegCore.cpp $T/TreeSegDxf.cpp
 # slamkit
+run xray_tiff -IqXRay/core tests/xray/run_tiff.cpp qXRay/core/TiledTiff.cpp
 run slamkit -I$SK tests/slamkit/run_slamkit.cpp $SK/RunIndex.cpp $SK/Trajectory.cpp $SK/Voxel.cpp
 echo "all engine tests passed"
