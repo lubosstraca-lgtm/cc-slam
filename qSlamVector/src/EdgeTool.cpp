@@ -1763,9 +1763,9 @@ void EdgeTool::onClickTimer()
 void EdgeTool::handleClick(const float clickIn[3])
 {
 	float click[3] = {clickIn[0], clickIn[1], clickIn[2]};
-	if (m_clipPick)
+	if (m_clipPick || slamclip::pendingPick())
 	{
-		const int mode = m_clipPick;
+		const int mode = m_clipPick ? m_clipPick : slamclip::pendingPick();
 		m_clipPick = 0;
 		const double gz = m_cloud->toGlobal3d(CCVector3d(click[0], click[1], click[2])).z;
 		m_clipPanel->takeClick(mode, gz);

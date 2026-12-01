@@ -955,9 +955,9 @@ void TreeEditTool::onFastClick(int x, int y)
 		updateInfo("Pod kliknutím nie je žiadny bod.");
 		return;
 	}
-	if (m_clipPick) // this click sets the height clip
+	if (m_clipPick || slamclip::pendingPick()) // this click sets the height clip
 	{
-		const int mode = m_clipPick;
+		const int mode = m_clipPick ? m_clipPick : slamclip::pendingPick();
 		m_clipPick = 0;
 		m_clipPanel->takeClick(mode, m_cloud->toGlobal3d(P).z);
 		return;

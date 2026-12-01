@@ -4,6 +4,7 @@
 #include "ccXRayFilter.h"
 
 #include <QAction>
+#include <QIcon>
 #include <QMainWindow>
 #include <QTimer>
 
@@ -17,7 +18,7 @@ qXRay::qXRay(QObject* parent)
 		QMainWindow* mw = slamkit::ui::mainWindow();
 		if (!mw)
 			return;
-		auto* exportAct = new QAction(getIcon(), QString::fromUtf8("Export obrazu X-ray…"), this);
+		auto* exportAct = new QAction(QIcon(QStringLiteral(":/CC/plugin/qXRay/images/export.png")), QString::fromUtf8("Export obrazu X-ray…"), this);
 		exportAct->setToolTip(QString::fromUtf8("Pohľad zhora do GeoTIFF / PNG / JPEG s world súborom (ľubovoľná veľkosť, po blokoch)"));
 		connect(exportAct, &QAction::triggered, this, []() { xrayExportGeoImage(slamkit::ui::mainWindow()); });
 		slamkit::ui::addActions(nullptr, mw, QString::fromUtf8("Zobrazenie"), 70, {exportAct});

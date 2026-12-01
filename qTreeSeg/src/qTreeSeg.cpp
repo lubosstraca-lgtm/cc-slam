@@ -1,3 +1,4 @@
+#include "SlamClip.h"
 #include "qTreeSeg.h"
 #include "SlamUi.h"
 #include "BuildInfo.h"
@@ -23,6 +24,7 @@
 
 // Qt
 #include <QAction>
+#include <QIcon>
 #include <QApplication>
 #include <QDateTime>
 #include <QDir>
@@ -77,21 +79,22 @@ QList<QAction*> qTreeSeg::getActions()
 
 		m_actExport = new QAction("Export DXF / CSV z TreeID", this);
 		m_actExport->setToolTip("Výkres a tabuľka stromov z už segmentovaného mračna (aj po ručných úpravách)");
-		m_actExport->setIcon(getIcon());
+		m_actExport->setIcon(QIcon(QStringLiteral(":/CC/plugin/qTreeSeg/images/export.png")));
 		connect(m_actExport, &QAction::triggered, this, &qTreeSeg::doExport);
 
 		m_actEdit = new QAction("Editor stromov", this);
 		m_actEdit->setToolTip("Interaktívne úpravy v 3D okne: výber stromu, polygón, pripojenie, rozdelenie, prečíslovanie");
-		m_actEdit->setIcon(getIcon());
+		m_actEdit->setIcon(QIcon(QStringLiteral(":/CC/plugin/qTreeSeg/images/edit.png")));
 		connect(m_actEdit, &QAction::triggered, this, &qTreeSeg::doEdit);
 
 		m_actBatch = new QAction("Dávkové spracovanie…", this);
 		m_actBatch->setToolTip("Segmentácia a export viacerých súborov naraz");
-		m_actBatch->setIcon(getIcon());
+		m_actBatch->setIcon(QIcon(QStringLiteral(":/CC/plugin/qTreeSeg/images/batch.png")));
 		connect(m_actBatch, &QAction::triggered, this, &qTreeSeg::doBatch);
 	}
 	// all SLAM plugins together: menu "SLAM", toolbar "SLAM", panel "SLAM" (slamkit/cc/SlamUi.h)
 	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Stromy (TreeSeg)"), 50, {m_actSegment, m_actExport, m_actEdit, m_actBatch});
+	slamclip::installToolBar(m_app, QIcon(QStringLiteral(":/CC/plugin/qSlamVector/images/clip.png")));
 	return {m_actSegment, m_actExport, m_actEdit, m_actBatch};
 }
 

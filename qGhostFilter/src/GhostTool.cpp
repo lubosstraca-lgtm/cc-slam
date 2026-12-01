@@ -610,12 +610,12 @@ void GhostTool::onClick(int x, int y)
 {
 	if (!m_cloud || m_mapOpen)
 		return;
-	if (m_clipPick) // this click sets the height clip
+	if (m_clipPick || slamclip::pendingPick()) // this click sets the height clip
 	{
 		CCVector3d C;
 		if (slamkit::depthPick(m_associatedWin, x, y, C))
 		{
-			const int mode = m_clipPick;
+			const int mode = m_clipPick ? m_clipPick : slamclip::pendingPick();
 			m_clipPick = 0;
 			m_clipPanel->takeClick(mode, m_cloud->toGlobal3d(C).z);
 		}

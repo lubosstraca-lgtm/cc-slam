@@ -1,3 +1,4 @@
+#include "SlamClip.h"
 #include "qGhostFilter.h"
 #include "SlamUi.h"
 #include "BuildInfo.h"
@@ -10,6 +11,7 @@
 
 // Qt
 #include <QAction>
+#include <QIcon>
 #include <QMainWindow>
 
 #include <type_traits>
@@ -51,6 +53,7 @@ QList<QAction*> qGhostFilter::getActions()
 	}
 	// all SLAM plugins together: menu "SLAM", toolbar "SLAM", panel "SLAM" (slamkit/cc/SlamUi.h)
 	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Ghosty (odrazy)"), 30, {m_action});
+	slamclip::installToolBar(m_app, QIcon(QStringLiteral(":/CC/plugin/qSlamVector/images/clip.png")));
 	return {m_action};
 }
 

@@ -17,6 +17,8 @@
 
 // Qt
 #include <QAction>
+#include <QIcon>
+#include <QToolBar>
 #include <QDialog>
 #include <QMainWindow>
 #include <QMessageBox>
@@ -69,44 +71,37 @@ QList<QAction*> qSlamVector::getActions()
 		m_edgeAction = new QAction("Roviny a útvary", this);
 		m_edgeAction->setToolTip("Hrana z 2 rovín, útvar z viacerých rovín, miestnosť jedným klikom, otvory v stene, pôdorys podlažia.\n"
 		                         "Mračno musí mať normály (napr. zo SLAM normál).");
-		m_edgeAction->setIcon(getIcon());
+		m_edgeAction->setIcon(QIcon(QStringLiteral(":/CC/plugin/qSlamVector/images/edge.png")));
 		connect(m_edgeAction, &QAction::triggered, this, [this]() { doEdgeTool(EdgeTool::F_PLANES); });
 		m_lineAction = new QAction("Sledovanie línie, rezy, kóty", this);
 		m_lineAction->setToolTip("Automatické / ručné sledovanie línií (obrubníky, päty stien, značenie), rez s profilom, výškové kóty");
-		m_lineAction->setIcon(getIcon());
+		m_lineAction->setIcon(QIcon(QStringLiteral(":/CC/plugin/qSlamVector/images/line.png")));
 		connect(m_lineAction, &QAction::triggered, this, [this]() { doEdgeTool(EdgeTool::F_LINES); });
 		m_pipeAction = new QAction("Potrubia a valce", this);
 		m_pipeAction->setToolTip("Klik na rúru, stĺp, zábradlie → os valca s priemerom");
-		m_pipeAction->setIcon(getIcon());
+		m_pipeAction->setIcon(QIcon(QStringLiteral(":/CC/plugin/qSlamVector/images/pipe.png")));
 		connect(m_pipeAction, &QAction::triggered, this, [this]() { doEdgeTool(EdgeTool::F_PIPES); });
 		m_devAction = new QAction("Odchýlky od roviny", this);
 		m_devAction->setToolTip("Klik na stenu / podlahu → farebná mapa odchýlok od roviny + protokol");
-		m_devAction->setIcon(getIcon());
+		m_devAction->setIcon(QIcon(QStringLiteral(":/CC/plugin/qSlamVector/images/dev.png")));
 		connect(m_devAction, &QAction::triggered, this, [this]() { doEdgeTool(EdgeTool::F_DEV); });
-		m_clipAction = new QAction("Orez výšky (stály)…", this);
-		m_clipAction->setToolTip("Skryje body nad / pod zadanou výškou vo všetkých mračnách (strecha, strop) a nechá ich skryté,\n"
-		                         "kým orez nevypneš – aj počas nástrojov hrán a línií (tam je aj v paneli)");
-		m_clipAction->setIcon(getIcon());
-		connect(m_clipAction, &QAction::triggered, this, [this]() {
-			static QPointer<QDialog> dlg;
-			if (!dlg)
+		m_clipAction = new QAction(QString::fromUtf8("Lišta Orez výšky"), this);
+		m_clipAction->setToolTip(QString::fromUtf8("Zobrazí / skryje lištu „Orez výšky“: skryje body pod spodkom / nad vrchom vo všetkých mračnách\n"
+		                                           "(strecha, strop) a nechá ich skryté, kým orez nevypneš – aj počas nástrojov SLAM"));
+		m_clipAction->setIcon(QIcon(QStringLiteral(":/CC/plugin/qSlamVector/images/clip.png")));
+		m_clipAction->setCheckable(true);
+		connect(m_clipAction, &QAction::triggered, this, [this](bool show) {
+			if (auto* tb = m_app->getMainWindow()->findChild<QToolBar*>(QStringLiteral("slamkit_cliptoolbar")))
 			{
-				dlg = new QDialog(m_app->getMainWindow(), Qt::Tool);
-				dlg->setWindowTitle("Orez výšky");
-				auto* v = new QVBoxLayout(dlg);
-				auto* panel = new slamclip::Panel(m_app, {}, dlg);
-				v->addWidget(panel);
-				dlg->setProperty("panel", QVariant::fromValue(static_cast<QObject*>(panel)));
+				tb->setVisible(show);
+				if (show)
+					tb->raise();
 			}
-			if (auto* panel = static_cast<slamclip::Panel*>(qvariant_cast<QObject*>(dlg->property("panel"))))
-				panel->syncFromState();
-			dlg->show();
-			dlg->raise();
 		});
 
 		m_dxfAction = new QAction("Export do DXF…", this);
 		m_dxfAction->setToolTip("Hrany a útvary (vybrané objekty, inak všetky skupiny „Hrany – …“) do DXF s vrstvami");
-		m_dxfAction->setIcon(getIcon());
+		m_dxfAction->setIcon(QIcon(QStringLiteral(":/CC/plugin/qSlamVector/images/dxf.png")));
 		connect(m_dxfAction, &QAction::triggered, this, [this]() {
 			std::vector<ccHObject*> roots;
 			for (ccHObject* e : m_app->getSelectedEntities())
@@ -118,8 +113,16 @@ QList<QAction*> qSlamVector::getActions()
 		});
 		m_edgeAction->setToolTip(m_edgeAction->toolTip() + "\n" + slamkit::buildInfo());
 	}
+	// the shared height-clip toolbar (slamkit/cc/SlamClip.h); the action follows its visibility
+	slamclip::installToolBar(m_app, QIcon(QStringLiteral(":/CC/plugin/qSlamVector/images/clip.png")));
+	if (auto* tb = m_app->getMainWindow()->findChild<QToolBar*>(QStringLiteral("slamkit_cliptoolbar")))
+	{
+		m_clipAction->setChecked(tb->isVisible());
+		connect(tb, &QToolBar::visibilityChanged, m_clipAction, &QAction::setChecked);
+	}
 	// all SLAM plugins together: menu "SLAM", toolbar "SLAM", panel "SLAM" (slamkit/cc/SlamUi.h)
-	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Vektorizácia"), 40, {m_edgeAction, m_lineAction, m_pipeAction, m_devAction, m_clipAction, m_dxfAction});
+	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Vektorizácia"), 40, {m_edgeAction, m_lineAction, m_pipeAction, m_devAction, m_dxfAction});
+	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Zobrazenie"), 70, {m_clipAction});
 	return {m_edgeAction, m_lineAction, m_pipeAction, m_devAction, m_clipAction, m_dxfAction};
 }
 
