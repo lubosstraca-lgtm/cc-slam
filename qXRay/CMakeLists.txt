@@ -10,7 +10,7 @@ if( PLUGIN_GL_QXRAY )
 
 	target_sources( ${PROJECT_NAME}
 		PRIVATE
-			${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/core/qXRay.h
+			${CMAKE_CURRENT_SOURCE_DIR}/include/qXRay.h
 			${CMAKE_CURRENT_SOURCE_DIR}/src/qXRay.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/include/ccXRayFilter.h
 			${CMAKE_CURRENT_SOURCE_DIR}/src/ccXRayFilter.cpp

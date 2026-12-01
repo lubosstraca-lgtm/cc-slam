@@ -250,7 +250,7 @@ struct LocalPoints
 		}
 		const double* xyz = in.dbl;
 		const size_t n = in.n;
-		if (n == 0)
+		if (n == 0 || !xyz)
 			return;
 		for (int d = 0; d < 3; ++d)
 			gmin[d] = xyz[d];
