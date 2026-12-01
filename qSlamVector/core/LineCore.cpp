@@ -107,22 +107,33 @@ void blur(std::vector<float>& g, int n)
 		}
 }
 
-//! cross-section image(s) of the cloud across the line at `c` (slab of +-slabHalf along it)
-Raster crossSection(const PointSource& src, const Vertex& c, const Frame& F, double slabHalf, double half, float cell, int flags)
+//! cross-section image(s) of the cloud across the line at `c` (slab of +-slabHalf along it); the
+//! window is +-half across and +up / -down vertically (0 = +-half), in a square raster
+Raster crossSection(const PointSource& src, const Vertex& c, const Frame& F, double slabHalf, double half, float cell, int flags, double up = 0,
+                    double down = 0)
 {
 	Raster R;
 	R.cell = cell;
-	R.n = 2 * int(std::ceil(half / cell)) + 1;
+	const double vUp = up > 0 ? up : half, vDown = down > 0 ? down : half;
+	const double ext = std::max(half, std::max(vUp, vDown));
+	const bool limited = up > 0 || down > 0;
+	R.n = 2 * int(std::ceil(ext / cell)) + 1;
 	const size_t nn = size_t(R.n) * size_t(R.n);
 	std::vector<float> occ(nn, 0.f), si(nn, 0.f), sr(nn, 0.f), sg(nn, 0.f), sb(nn, 0.f);
 	std::vector<TracePt> pts;
-	src.query(c, std::sqrt(slabHalf * slabHalf + 2 * half * half) + cell, pts);
+	src.query(c, std::sqrt(slabHalf * slabHalf + half * half + ext * ext) + cell, pts);
 	const double c0 = double(R.n / 2);
 	for (const TracePt& p : pts)
 	{
 		const Vertex q = {p.x - c[0], p.y - c[1], p.z - c[2]};
 		if (std::fabs(dot(q, F.t)) > slabHalf)
 			continue;
+		if (limited)
+		{
+			const double qa = dot(q, F.h), qb = dot(q, F.v);
+			if (std::fabs(qa) > half || qb > vUp || qb < -vDown)
+				continue;
+		}
 		const double a = dot(q, F.h) / cell + c0, b = dot(q, F.v) / cell + c0;
 		const int ia = int(std::floor(a)), ib = int(std::floor(b));
 		if (ia < 0 || ib < 0 || ia + 1 >= R.n || ib + 1 >= R.n)
@@ -421,7 +432,8 @@ StationFit fitStation(const PointSource& src, const LineTemplate& tpl, const Ver
 {
 	StationFit R;
 	const double slabHalf = 0.5 * std::max(double(p.step), 0.12);
-	R.S = crossSection(src, pred, F, slabHalf, tpl.half + search, tpl.cell, tpl.channels);
+	R.S = crossSection(src, pred, F, slabHalf, tpl.half + search, tpl.cell, tpl.channels, tpl.up > 0 ? tpl.up + search : 0,
+	                   tpl.down > 0 ? tpl.down + search : 0);
 	if (R.S.points < 10)
 		return R;
 	const std::vector<double> wch = channelWeights(tpl.channels);
@@ -1102,20 +1114,25 @@ std::vector<std::array<double, 2>> ab(const std::vector<LP>& P)
 
 //! the feature at `pos` (cross-section across F): corner (geometry) or edge (intensity / colour);
 //! `ref` = the seed's model (tracking) or null (detection at a click). Moves `pos` onto it.
-bool measureFeature(const PointSource& src, Vertex& pos, const Frame& F, int channels, const FeatureModel* ref, FeatureModel& found, double radius = 0.06)
+bool measureFeature(const PointSource& src, Vertex& pos, const Frame& F, int channels, const FeatureModel* ref, FeatureModel& found, double radius = 0.06,
+                    int only = -1)
 {
+	if (only == FEAT_NONE)
+		return false;
 	const double slabHalf = 0.035; // stations are 10 cm apart: a 7 cm slab averages the surface
 	const std::vector<LP> P = localPoints(src, pos, F, slabHalf, std::max(radius, 0.1));
 	if (P.size() < 20)
 		return false;
 	double a = 0, b = 0;
-	const bool tryCorner = ref ? ref->kind == FEAT_CORNER : (channels & CH_GEOMETRY) != 0;
+	const bool tryCorner = ref ? ref->kind == FEAT_CORNER : (channels & CH_GEOMETRY) != 0 && (only < 0 || only == FEAT_CORNER);
 	if (tryCorner && fitCorner(ab(P), 0, 0, radius, ref, a, b, found))
 	{
 		pos = F.at(pos, a, b);
 		return true;
 	}
 	if (ref && ref->kind != FEAT_EDGE && ref->kind != FEAT_STRIPE)
+		return false;
+	if (!ref && only == FEAT_CORNER)
 		return false;
 	std::vector<LP> W;
 	for (int ch : {CH_INTENSITY, CH_COLOR})
@@ -1125,12 +1142,12 @@ bool measureFeature(const PointSource& src, Vertex& pos, const Frame& F, int cha
 		if (W.empty())
 			W = localPoints(src, pos, F, 0.05, 0.36);
 		// a stripe around the point (painted line: its centre), else a step (lawn / asphalt)
-		if ((!ref || ref->kind == FEAT_STRIPE) && fitStripe(W, 0, 0, ch, ref, a, b, found))
+		if ((ref ? ref->kind == FEAT_STRIPE : (only < 0 || only == FEAT_STRIPE)) && fitStripe(W, 0, 0, ch, ref, a, b, found))
 		{
 			pos = F.at(pos, a, b);
 			return true;
 		}
-		if ((!ref || ref->kind == FEAT_EDGE) && fitEdge(W, 0, 0, ch, ref, a, b, found))
+		if ((ref ? ref->kind == FEAT_EDGE : (only < 0 || only == FEAT_EDGE)) && fitEdge(W, 0, 0, ch, ref, a, b, found))
 		{
 			pos = F.at(pos, a, b);
 			return true;
@@ -1161,6 +1178,7 @@ LineTemplate makeLineTemplate(const PointSource& src, const Vertex& a, const Ver
 	LineTemplate T;
 	T.cell = p.cell;
 	T.half = p.halfWidth;
+	T.up = p.up, T.down = p.down;
 	T.channels = p.channels;
 	if (!(T.channels & CH_INTENSITY) || !src.hasIntensity())
 		T.channels &= ~CH_INTENSITY;
@@ -1182,7 +1200,7 @@ LineTemplate makeLineTemplate(const PointSource& src, const Vertex& a, const Ver
 		const Frame F0(sub(b, a));
 		Vertex pa = a, pb = b;
 		FeatureModel fa, fb;
-		if (measureFeature(src, pa, F0, T.channels, nullptr, fa) && measureFeature(src, pb, F0, T.channels, &fa, fb) && fa.kind == fb.kind &&
+		if (measureFeature(src, pa, F0, T.channels, nullptr, fa, 0.06, p.forceFeature) && measureFeature(src, pb, F0, T.channels, &fa, fb) && fa.kind == fb.kind &&
 		    dist(pa, a) < 0.06 && dist(pb, b) < 0.06)
 		{
 			sa = pa, sb = pb;
@@ -1201,7 +1219,7 @@ LineTemplate makeLineTemplate(const PointSource& src, const Vertex& a, const Ver
 			// the points were picked in the section (with its own snapping): they stay; the feature
 			// is followed only if it is right there (small profiles - a rail head - have several
 			// corners within a few cm)
-			if (measureFeature(src, q, F0, T.channels, nullptr, f, 0.04) && dist(q, q0) < 0.01)
+			if (measureFeature(src, q, F0, T.channels, nullptr, f, 0.04, p.forceFeature) && dist(q, q0) < 0.01)
 				T.features[k] = f;
 		}
 	}
@@ -1210,7 +1228,7 @@ LineTemplate makeLineTemplate(const PointSource& src, const Vertex& a, const Ver
 	const Frame F(sub(sb, sa));
 	const double slab = std::max(0.06, 0.5 * L);
 	const Vertex mid = mul(add(sa, sb), 0.5);
-	Raster R = crossSection(src, mid, F, slab, p.halfWidth, p.cell, T.channels);
+	Raster R = crossSection(src, mid, F, slab, p.halfWidth, p.cell, T.channels, p.up, p.down);
 	if (R.points < 20)
 	{
 		T.error = "too few points";
@@ -1257,7 +1275,8 @@ LineTemplate makeLineTemplate(const PointSource& src, const Vertex& a, const Ver
 	// reference: how well the template matches the section at its own end
 	const std::vector<double> wch = channelWeights(T.channels);
 	const double slabHalf = 0.5 * std::max(double(p.step), 0.12);
-	Raster S = crossSection(src, sb, F, slabHalf, p.halfWidth + p.search, p.cell, T.channels);
+	Raster S = crossSection(src, sb, F, slabHalf, p.halfWidth + p.search, p.cell, T.channels, p.up > 0 ? p.up + p.search : 0,
+	                        p.down > 0 ? p.down + p.search : 0);
 	const Match M = bestMatch(T.ch, T.n, S, wch, 0, 0, -1, &T.mask);
 	T.selfScore = std::max(0.2f, M.score);
 	T.ok = true;
@@ -1285,7 +1304,7 @@ ChannelChoice chooseLineChannels(const PointSource& src, const Vertex& a, const 
 		score = 0, unique = 0;
 		if (!T.ok || T.channels != f)
 			return;
-		const Raster S = crossSection(src, to, F, slabHalf, T.half + p.search, T.cell, f);
+		const Raster S = crossSection(src, to, F, slabHalf, T.half + p.search, T.cell, f, T.up > 0 ? T.up + p.search : 0, T.down > 0 ? T.down + p.search : 0);
 		if (S.points < 10)
 			return;
 		std::vector<float> map;
@@ -1845,7 +1864,8 @@ ProfilePlacement placeProfile(const PointSource& src, const LineTemplate& preset
 	const Vertex dir = unit(sub(b, a));
 	const Frame F(dir);
 	const double slabHalf = 0.06;
-	const Raster S = crossSection(src, b, F, slabHalf, preset.half + search, preset.cell, preset.channels);
+	const Raster S = crossSection(src, b, F, slabHalf, preset.half + search, preset.cell, preset.channels, preset.up > 0 ? preset.up + search : 0,
+	                              preset.down > 0 ? preset.down + search : 0);
 	if (S.points < 10)
 		return P;
 	const std::vector<double> wch = channelWeights(preset.channels);
@@ -1903,6 +1923,8 @@ std::string templateToText(const LineTemplate& t)
 	for (const auto& f : t.features)
 		o << f.kind << ' ' << f.arm1[0] << ' ' << f.arm1[1] << ' ' << f.arm2[0] << ' ' << f.arm2[1] << ' ' << f.channel << ' ' << f.axis[0] << ' ' << f.axis[1] << ' ' << f.axis[2]
 		  << ' ' << f.sign << ' ' << f.strength << ' ' << f.width << ' ' << f.polarity << '\n';
+	if (t.up > 0 || t.down > 0)
+		o << "VW " << t.up << ' ' << t.down << '\n';
 	return o.str();
 }
 
@@ -1973,6 +1995,9 @@ bool templateFromText(const std::string& s, LineTemplate& t)
 		in >> f.kind >> f.arm1[0] >> f.arm1[1] >> f.arm2[0] >> f.arm2[1] >> f.channel >> f.axis[0] >> f.axis[1] >> f.axis[2] >> f.sign >> f.strength >> f.width >> f.polarity;
 	if (!in || T.n <= 0 || T.ch.empty() || T.ch[0].size() != size_t(T.n) * size_t(T.n))
 		return false;
+	std::string tag;
+	if (in >> tag && tag == "VW")
+		in >> T.up >> T.down;
 	T.ok = true;
 	t = std::move(T);
 	return true;

@@ -147,6 +147,9 @@ private:
 	void applyGroundSource();
 	// line tracing
 	edgecore::LineTraceParams traceParams() const;
+	//! what the line follows (m_trWhat): 0 auto, 1 surface edge, 2 marking, 3 intensity / colour step, 4 saved profile
+	int traceWhat() const;
+	bool tracePresetOn() const;
 	edgecore::PointSource* traceSource();
 	// saved profiles
 	void presetFill(const QString& select = QString());
@@ -343,6 +346,15 @@ private:
 	QRadioButton* m_trManual = nullptr;
 	QRadioButton* m_trPickCloud = nullptr;
 	QRadioButton* m_trPickSection = nullptr;
+	QComboBox* m_secMode = nullptr;    //!< section: box between the clicks / plane through the whole cloud
+	QComboBox* m_trWhat = nullptr;     //!< what is followed: auto / surface edge / marking / intensity step / saved profile
+	QLabel* m_trWhatInfo = nullptr;
+	QWidget* m_trPresetRow = nullptr;
+	QWidget* m_trPickRow = nullptr;
+	QWidget* m_trPaintRow = nullptr;
+	QComboBox* m_trVMode = nullptr;    //!< section height: as wide / custom / tall
+	QDoubleSpinBox* m_trUp = nullptr;
+	QDoubleSpinBox* m_trDown = nullptr;
 	QComboBox* m_trChannels = nullptr;
 	QComboBox* m_trDir = nullptr;
 	QComboBox* m_trShape = nullptr;    //!< output: polyline / straight segments + arcs

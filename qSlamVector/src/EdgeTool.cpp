@@ -332,6 +332,28 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	trPickGroup->addButton(m_trPickCloud);
 	trPickGroup->addButton(m_trPickSection);
 	m_trPickCloud->setChecked(true);
+	m_trWhat = new QComboBox;
+	m_trWhat->addItem(QString::fromUtf8("Automaticky – rozpozná sa z klikov"));
+	m_trWhat->addItem(QString::fromUtf8("Hranu povrchov – obrubník, päta / hrana steny, schod"));
+	m_trWhat->addItem(QString::fromUtf8("Vodorovné značenie – pruh farby na vozovke"));
+	m_trWhat->addItem(QString::fromUtf8("Rozhranie intenzity / farby – asfalt / dlažba, okraj trávnika"));
+	m_trWhat->addItem(QString::fromUtf8("Uložený profil – zvodidlo, koľajnica, obrubník…"));
+	m_trWhat->setToolTip(QString::fromUtf8("Čo presne sa sleduje. Automaticky: v kliknutých bodoch sa hľadá roh dvoch plôch, pruh farby\n"
+	                                       "alebo prechod intenzity – čo sa nájde v oboch bodoch, to sa sleduje. Pri konkrétnej voľbe sa hľadá\n"
+	                                       "len tento druh (napr. čiara na ceste vedľa obrubníka sa nezamení s obrubníkom)."));
+	m_trWhatInfo = new QLabel;
+	m_trWhatInfo->setWordWrap(true);
+	m_trWhatInfo->setStyleSheet("color: gray;");
+	m_trVMode = new QComboBox;
+	m_trVMode->addItem(QString::fromUtf8("ako šírka (±)"));
+	m_trVMode->addItem(QString::fromUtf8("vlastná: hore / dole"));
+	m_trVMode->addItem(QString::fromUtf8("celá výška (±1,5 m)"));
+	m_trVMode->setToolTip(QString::fromUtf8("Výška priečneho rezu okolo línie:\n"
+	                                        "• ako šírka – štvorec ± šírka,\n"
+	                                        "• vlastná – len body do zadanej výšky nad a hĺbky pod líniou (napr. obrubník bez áut a stromov nad ním),\n"
+	                                        "• celá výška – vysoký rez (stena s pätou, zvodidlo so stĺpikmi); hrubší raster, pomalšie."));
+	m_trUp = spin(1, 150, 10, 0, 5, " cm", QString::fromUtf8("Výška rezu nad líniou"));
+	m_trDown = spin(1, 150, 10, 0, 5, " cm", QString::fromUtf8("Hĺbka rezu pod líniou"));
 	m_trChannels = new QComboBox;
 	m_trChannels->addItem("automaticky", 0);
 	m_trChannels->setItemData(0, "Po 2 klikoch sa každý kanál (tvar, intenzita, farba) vyskúša: vyberie sa ten, ktorého priečny profil\n"
@@ -409,19 +431,50 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		m_trAutoBox = new QWidget;
 		auto* af = new QFormLayout(m_trAutoBox);
 		af->setContentsMargins(0, 0, 0, 0);
-		auto* pr = new QHBoxLayout;
-		pr->addWidget(m_trPickCloud);
-		pr->addWidget(m_trPickSection);
-		pr->addStretch();
-		af->addRow("Výber línie:", pr);
+		af->addRow(QString::fromUtf8("Sledovať:"), m_trWhat);
+		af->addRow(m_trWhatInfo);
+		m_trPresetRow = new QWidget;
+		{
+			auto* prr = new QHBoxLayout(m_trPresetRow);
+			prr->setContentsMargins(0, 0, 0, 0);
+			prr->addWidget(new QLabel(QString::fromUtf8("Profil:")));
+			prr->addWidget(m_trPreset, 1);
+			prr->addWidget(btnPresetSave);
+			prr->addWidget(btnPresetMenu);
+		}
+		af->addRow(m_trPresetRow);
+		m_trPickRow = new QWidget;
+		{
+			auto* pr = new QHBoxLayout(m_trPickRow);
+			pr->setContentsMargins(0, 0, 0, 0);
+			pr->addWidget(new QLabel(QString::fromUtf8("Body línie klikať:")));
+			pr->addWidget(m_trPickCloud);
+			pr->addWidget(m_trPickSection);
+			pr->addStretch();
+		}
+		af->addRow(m_trPickRow);
 		af->addRow("Smer:", m_trDir);
-		auto* prr = new QHBoxLayout;
-		prr->addWidget(m_trPreset, 1);
-		prr->addWidget(btnPresetSave);
-		prr->addWidget(btnPresetMenu);
-		af->addRow(QString::fromUtf8("Predloha profilu:"), prr);
-		af->addRow("Sledovať podľa:", m_trChannels);
-		af->addRow("Intenzita z poľa:", m_trIntField);
+		auto* secRow = new QHBoxLayout;
+		secRow->addWidget(new QLabel(QString::fromUtf8("šírka ±")));
+		secRow->addWidget(m_trHalf);
+		secRow->addWidget(new QLabel(QString::fromUtf8("výška")));
+		secRow->addWidget(m_trVMode, 1);
+		af->addRow(QString::fromUtf8("Rez:"), secRow);
+		auto* vRow = new QHBoxLayout;
+		vRow->addWidget(new QLabel(QString::fromUtf8("hore")));
+		vRow->addWidget(m_trUp);
+		vRow->addWidget(new QLabel(QString::fromUtf8("dole")));
+		vRow->addWidget(m_trDown);
+		vRow->addStretch();
+		auto* vBox = new QWidget;
+		vBox->setLayout(vRow);
+		vRow->setContentsMargins(0, 0, 0, 0);
+		af->addRow(QString(), vBox);
+		connect(m_trVMode, QOverload<int>::of(&QComboBox::currentIndexChanged), vBox, [vBox, this](int k) {
+			vBox->setVisible(k == 1);
+			fitPanel();
+		});
+		vBox->setVisible(false);
 		auto* fr = new QHBoxLayout;
 		fr->addWidget(m_trForce);
 		fr->addStretch();
@@ -430,12 +483,22 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		auto* outForm = new QFormLayout;
 		outForm->setContentsMargins(0, 0, 0, 0);
 		outForm->addRow("Výstup:", m_trShape);
-		outForm->addRow(QString::fromUtf8("Značenie:"), m_trPaint);
-		auto* dr = new QHBoxLayout;
-		dr->addWidget(m_trDash);
-		dr->addWidget(m_trDashGap);
-		dr->addStretch();
-		outForm->addRow(dr);
+		m_trPaintRow = new QWidget;
+		{
+			auto* pv = new QVBoxLayout(m_trPaintRow);
+			pv->setContentsMargins(0, 0, 0, 0);
+			pv->setSpacing(2);
+			auto* r = new QHBoxLayout;
+			r->addWidget(new QLabel(QString::fromUtf8("Značenie – výsledok:")));
+			r->addWidget(m_trPaint, 1);
+			pv->addLayout(r);
+			auto* dr = new QHBoxLayout;
+			dr->addWidget(m_trDash);
+			dr->addWidget(m_trDashGap);
+			dr->addStretch();
+			pv->addLayout(dr);
+		}
+		outForm->addRow(m_trPaintRow);
 		connect(m_trDash, &QCheckBox::toggled, m_trDashGap, &QWidget::setEnabled);
 		auto* jr = new QHBoxLayout;
 		jr->addWidget(m_trJoinOn);
@@ -448,11 +511,12 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		auto* pf = new QFormLayout(params);
 		pf->setContentsMargins(12, 0, 0, 0);
 		pf->addRow("Krok:", m_trStep);
-		pf->addRow("Šírka profilu ±:", m_trHalf);
 		pf->addRow("Min. zhoda:", m_trConf);
 		pf->addRow("Premostiť do:", m_trGap);
 		pf->addRow("Zjednodušenie:", m_trTol);
 		pf->addRow("Potlačiť o:", m_trForceLen);
+		pf->addRow(QString::fromUtf8("Porovnávať podľa:"), m_trChannels);
+		pf->addRow("Intenzita z poľa:", m_trIntField);
 		tv->addWidget(section("Parametre sledovania", params, "traceParams"));
 		tv->addWidget(hint("Auto / Ručne sa dá prepínať kedykoľvek – línia pokračuje: ručne kliknuté vrcholy (modré) sa pridajú k bližšiemu koncu, "
 		                   "v Auto klik za koniec = dosledovať tým smerom, klik na čiaru = odseknúť. Enter = hotovo, Backspace = späť, Esc = zahodiť. "
@@ -629,6 +693,12 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	{
 		auto* sf = new QFormLayout(m_sectionPanel);
 		sf->setContentsMargins(0, 0, 0, 0);
+		m_secMode = new QComboBox;
+		m_secMode->addItem(QString::fromUtf8("Box – len medzi kliknutými bodmi"));
+		m_secMode->addItem(QString::fromUtf8("Rovina – cez celé mračno (nekonečná)"));
+		m_secMode->setToolTip(QString::fromUtf8("Box: rez siaha len od 1. po 2. kliknutý bod (+ 30 cm).\n"
+		                                        "Rovina: zvislá rovina cez oba body pokračuje na obe strany cez celé mračno."));
+		sf->addRow("Rozsah:", m_secMode);
 		sf->addRow("Hrúbka rezu ±:", m_secSlab);
 		sf->addRow(hint("Klikni 2 body = os rezu. Otvorí sa okno profilu: meranie (2 kliky), kreslenie polylínie po profile, "
 		                "uloženie do 3D (vrstva REZY)."));
@@ -928,10 +998,23 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	});
 	auto traceUi = [this]() {
 		m_trAutoBox->setVisible(m_trAuto->isChecked());
+		const int what = traceWhat();
 		const int ch = m_trChannels->currentData().toInt();
-		m_trIntField->setEnabled(ch == 0 || (ch & edgecore::CH_INTENSITY) != 0);
+		m_trIntField->setEnabled(what != 1 && (ch == 0 || (ch & edgecore::CH_INTENSITY) != 0));
+		m_trChannels->setEnabled(what == 0);
+		m_trPresetRow->setVisible(what == 4);
+		m_trPickRow->setVisible(what != 4);
+		m_trPaintRow->setVisible(what == 0 || what == 2);
+		static const char* info[] = {
+		    "2 kliky na línii: v oboch bodoch sa nájde roh plôch, pruh farby alebo prechod intenzity a ten sa sleduje.",
+		    "Sleduje sa roh dvoch plôch (podľa tvaru): päta / vrch obrubníka, päta steny, hrana schodu. Intenzita sa ignoruje.",
+		    "Sleduje sa stred pruhu farby (intenzity) – plná aj prerušovaná čiara; výsledok os a / alebo obrys.",
+		    "Sleduje sa ostrý prechod intenzity alebo farby na rovnej ploche (asfalt / dlažba, okraj trávnika).",
+		    "Uložený profil sa nájde v reze pri 2. kliku (stačí hrubo, do 30 cm) a sleduje sa so všetkými svojimi líniami."};
+		m_trWhatInfo->setText(QString::fromUtf8(info[std::clamp(what, 0, 4)]));
 		fitPanel();
 	};
+	connect(m_trWhat, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [traceUi](int) { traceUi(); });
 	// switching Auto / Ručne keeps the line: it goes on in the other mode
 	connect(m_trAuto, &QRadioButton::toggled, this, [this, traceUi](bool) {
 		traceUi();
@@ -3427,6 +3510,11 @@ void EdgeTool::loadSettings()
 	(st.value("trManual", false).toBool() ? m_trManual : m_trAuto)->setChecked(true);
 	(st.value("trSection", false).toBool() ? m_trPickSection : m_trPickCloud)->setChecked(true);
 	m_trChannels->setCurrentIndex(std::max(0, m_trChannels->findData(st.value("trChannelsAuto", 0).toInt())));
+	m_trWhat->setCurrentIndex(std::clamp(st.value("trWhat", 0).toInt(), 0, 4));
+	m_secMode->setCurrentIndex(std::clamp(st.value("secMode", 0).toInt(), 0, 1));
+	m_trVMode->setCurrentIndex(std::clamp(st.value("trVMode", 0).toInt(), 0, 2));
+	m_trUp->setValue(st.value("trUp", 10.0).toDouble());
+	m_trDown->setValue(st.value("trDown", 10.0).toDouble());
 	m_trDir->setCurrentIndex(st.value("trBoth", false).toBool() ? 1 : 0);
 	m_trShape->setCurrentIndex(st.value("trArcs", false).toBool() ? 1 : 0);
 	m_trJoinOn->setChecked(st.value("trJoin", true).toBool());
@@ -3488,6 +3576,11 @@ void EdgeTool::saveSettings() const
 	st.setValue("trManual", m_trManual->isChecked());
 	st.setValue("trSection", m_trPickSection->isChecked());
 	st.setValue("trChannelsAuto", m_trChannels->currentData().toInt());
+	st.setValue("trWhat", m_trWhat->currentIndex());
+	st.setValue("secMode", m_secMode->currentIndex());
+	st.setValue("trVMode", m_trVMode->currentIndex());
+	st.setValue("trUp", m_trUp->value());
+	st.setValue("trDown", m_trDown->value());
 	st.setValue("trBoth", m_trDir->currentIndex() == 1);
 	st.setValue("trArcs", m_trShape->currentIndex() == 1);
 	st.setValue("trJoin", m_trJoinOn->isChecked());
@@ -3670,15 +3763,48 @@ void EdgeTool::fillTraceFields()
 	m_trIntField->blockSignals(false);
 }
 
+int EdgeTool::traceWhat() const
+{
+	return m_trWhat ? m_trWhat->currentIndex() : 0;
+}
+
+bool EdgeTool::tracePresetOn() const
+{
+	return traceWhat() == 4 && m_trPreset->currentIndex() > 0;
+}
+
 edgecore::LineTraceParams EdgeTool::traceParams() const
 {
 	edgecore::LineTraceParams p;
 	p.step = float(m_trStep->value() / 100.0);
 	p.halfWidth = float(m_trHalf->value() / 100.0);
+	// vertical window of the section; a tall one gets a coarser raster (the match stays fast)
+	if (m_trVMode->currentIndex() == 1)
+		p.up = float(m_trUp->value() / 100.0), p.down = float(m_trDown->value() / 100.0);
+	else if (m_trVMode->currentIndex() == 2)
+		p.up = p.down = 1.5f;
+	const float ext = std::max(p.halfWidth, std::max(p.up, p.down));
+	p.cell = std::max(0.01f, ext / 50.0f);
+	switch (traceWhat())
+	{
+	case 1:
+		p.forceFeature = edgecore::FEAT_CORNER;
+		break;
+	case 2:
+		p.forceFeature = edgecore::FEAT_STRIPE;
+		break;
+	case 3:
+		p.forceFeature = edgecore::FEAT_EDGE;
+		break;
+	default:
+		break;
+	}
 	p.minScore = float(m_trConf->value() / 100.0);
 	p.maxGap = float(m_trGap->value());
 	p.dashGap = m_trDash->isChecked() ? float(m_trDashGap->value()) : 0.f;
-	p.channels = m_trChannels->currentData().toInt();
+	p.channels = traceWhat() == 0 ? m_trChannels->currentData().toInt() : 0;
+	if (traceWhat() == 1)
+		p.channels = edgecore::CH_GEOMETRY;
 	if (p.channels == 0) // automatic: resolved when the template is made
 		p.channels = edgecore::CH_GEOMETRY;
 	return p;
@@ -3963,7 +4089,7 @@ void EdgeTool::traceClick(const float click[3])
 			setInfo("Druhý bod je príliš blízko prvého – klikni ďalej pozdĺž línie.");
 			return;
 		}
-		if (tracePickSection() && m_trPreset->currentIndex() <= 0)
+		if (tracePickSection() && !tracePresetOn())
 		{
 			m_tr.q1 = Q;
 			// the window opens after this click has been handled
@@ -4020,7 +4146,9 @@ void EdgeTool::openSectionPicker()
 		return;
 	}
 	std::vector<std::array<double, 2>> anchors;
-	const int shownCh = m_trChannels->currentData().toInt() ? m_trChannels->currentData().toInt() : int(edgecore::CH_INTENSITY | edgecore::CH_COLOR);
+	const int shownCh = traceWhat() == 1 ? int(edgecore::CH_GEOMETRY)
+	                    : (traceWhat() == 0 && m_trChannels->currentData().toInt()) ? m_trChannels->currentData().toInt()
+	                                                                                 : int(edgecore::CH_INTENSITY | edgecore::CH_COLOR);
 	if (!pickSectionAnchors(m_app->getMainWindow(), pts, boxHalf, shownCh, src->hasIntensity(), src->hasColor(), anchors))
 	{
 		setInfo("Rez zrušený. Klikni <b>prvý bod</b> na línii.");
@@ -4044,7 +4172,14 @@ void EdgeTool::traceStart(const edgecore::Vertex& a, const edgecore::Vertex& b, 
 	p.halfWidth = float(halfWidth);
 	// a saved profile: found in the section at the second click, then followed as it is
 	edgecore::LineTemplate preset;
-	const bool usePreset = anchors.empty() && m_trPreset->currentIndex() > 0;
+	const bool usePreset = anchors.empty() && tracePresetOn();
+	if (traceWhat() == 4 && m_trPreset->currentIndex() <= 0)
+	{
+		setInfo(QString::fromUtf8("<font color='#c03030'>Vyber uložený profil</font> (alebo ho vytvor tlačidlom Uložiť z hotovej línie / editorom profilu)."));
+		m_tr.stage = 0;
+		traceShow();
+		return;
+	}
 	if (usePreset && !presetLoad(preset))
 	{
 		setInfo(QString::fromUtf8("<font color='#c03030'>Predlohu „%1“ sa nepodarilo načítať.</font>").arg(m_trPreset->currentText()));
@@ -4076,6 +4211,30 @@ void EdgeTool::traceStart(const edgecore::Vertex& a, const edgecore::Vertex& b, 
 		             .arg(placed.confidence * 100.0, 0, 'f', 0)
 		             .arg(placed.mirrored ? QString::fromUtf8(", otočená") : QString());
 	}
+	else if (traceWhat() == 2 || traceWhat() == 3)
+	{
+		// marking / intensity step: intensity or colour, whichever is consistent between the clicks
+		edgecore::ChannelChoice ch = edgecore::chooseLineChannels(*src, a, b, p, anchors);
+		int c = ch.channels & (edgecore::CH_INTENSITY | edgecore::CH_COLOR);
+		if (!c)
+			c = ch.available[1] && (!ch.available[2] || ch.quality[1] >= ch.quality[2]) ? int(edgecore::CH_INTENSITY)
+			    : ch.available[2]                                                    ? int(edgecore::CH_COLOR)
+			                                                                         : 0;
+		if (!c)
+		{
+			QApplication::restoreOverrideCursor();
+			setInfo(QString::fromUtf8("<font color='#c03030'>Mračno nemá intenzitu ani farbu</font> – značenie sa nedá sledovať. Zvoľ „Hranu povrchov“."));
+			m_tr.stage = 0;
+			traceShow();
+			return;
+		}
+		p.channels = c;
+		chosen = QString::fromUtf8("Sleduje sa: <b>%1</b> podľa <b>%2</b>.")
+		             .arg(traceWhat() == 2 ? QString::fromUtf8("vodorovné značenie") : QString::fromUtf8("rozhranie"),
+		                  c == edgecore::CH_INTENSITY ? QString::fromUtf8("intenzity") : c == edgecore::CH_COLOR ? QString::fromUtf8("farby") : QString::fromUtf8("intenzity a farby"));
+	}
+	else if (traceWhat() == 1)
+		chosen = QString::fromUtf8("Sleduje sa: <b>hrana povrchov</b> (tvar).");
 	else if (m_trChannels->currentData().toInt() == 0)
 	{
 		const edgecore::ChannelChoice ch = edgecore::chooseLineChannels(*src, a, b, p, anchors);
@@ -4215,8 +4374,13 @@ bool EdgeTool::traceTemplateFromEnd(int end)
 	const edgecore::Vertex a = {b[0] + (prev[0] - b[0]) * use / L, b[1] + (prev[1] - b[1]) * use / L, b[2] + (prev[2] - b[2]) * use / L};
 	edgecore::LineTraceParams p = traceParams();
 	QApplication::setOverrideCursor(Qt::WaitCursor);
-	if (m_trChannels->currentData().toInt() == 0)
+	if (traceWhat() != 1 && (traceWhat() != 0 || m_trChannels->currentData().toInt() == 0))
+	{
 		p.channels = edgecore::chooseLineChannels(*src, a, b, p).channels;
+		if (traceWhat() == 2 || traceWhat() == 3)
+			p.channels = (p.channels & (edgecore::CH_INTENSITY | edgecore::CH_COLOR)) ? (p.channels & (edgecore::CH_INTENSITY | edgecore::CH_COLOR))
+			                                                                              : int(src->hasIntensity() ? edgecore::CH_INTENSITY : edgecore::CH_COLOR);
+	}
 	const edgecore::LineTemplate T = edgecore::makeLineTemplate(*src, a, b, p);
 	QApplication::restoreOverrideCursor();
 	if (!T.ok)
@@ -4807,13 +4971,26 @@ void EdgeTool::openProfile(const edgecore::Vertex& a, const edgecore::Vertex& b)
 	const bool clipOn = slamclip::active();
 	const double clipLo = (clipOn && slamclip::state().useBottom) ? m_cloud->toLocal3d(CCVector3d(0, 0, slamclip::state().bottom)).z : -1e300;
 	const double clipHi = (clipOn && slamclip::state().useTop) ? m_cloud->toLocal3d(CCVector3d(0, 0, slamclip::state().top)).z : 1e300;
+	// extent along the section: between the clicks (box) or through the whole cloud (plane)
+	double u0 = -0.3, u1 = L + 0.3;
+	if (m_secMode && m_secMode->currentIndex() == 1)
+	{
+		CCVector3 mn, mx;
+		m_cloud->getBoundingBox(mn, mx);
+		u0 = 1e300, u1 = -1e300;
+		for (double cx : {double(mn.x), double(mx.x)})
+			for (double cy : {double(mn.y), double(mx.y)})
+			{
+				const double u = (cx - a[0]) * tx + (cy - a[1]) * ty;
+				u0 = std::min(u0, u), u1 = std::max(u1, u);
+			}
+	}
 	auto collect = [&](double slab) {
 		std::vector<ProfileView::Pt> out;
-		const double margin = 0.3;
 		auto take = [&](size_t i) {
 			const double dx = X[3 * i] - a[0], dy = X[3 * i + 1] - a[1];
 			const double u = dx * tx + dy * ty;
-			if (u < -margin || u > L + margin)
+			if (u < u0 || u > u1)
 				return;
 			if (std::fabs(-dx * ty + dy * tx) > slab || X[3 * i + 2] < clipLo || X[3 * i + 2] > clipHi)
 				return;
@@ -4829,9 +5006,10 @@ void EdgeTool::openProfile(const edgecore::Vertex& a, const edgecore::Vertex& b)
 		auto* tiles = dynamic_cast<edgecore::TileSource*>(traceSource());
 		if (tiles)
 		{
-			const double ex = margin + slab;
-			const double bx0 = std::min(a[0], b[0]) - ex, bx1 = std::max(a[0], b[0]) + ex;
-			const double by0 = std::min(a[1], b[1]) - ex, by1 = std::max(a[1], b[1]) + ex;
+			const double ex = slab;
+			const double ax = a[0] + u0 * tx, ay = a[1] + u0 * ty, bx = a[0] + u1 * tx, by = a[1] + u1 * ty;
+			const double bx0 = std::min(ax, bx) - ex, bx1 = std::max(ax, bx) + ex;
+			const double by0 = std::min(ay, by) - ex, by1 = std::max(ay, by) + ex;
 			tiles->forEachIn(bx0, by0, bx1, by1, take);
 		}
 		else

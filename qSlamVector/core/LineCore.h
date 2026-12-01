@@ -113,7 +113,9 @@ enum LineChannel
 struct LineTraceParams
 {
 	float step = 0.10f;         //!< (m) distance between stations
-	float halfWidth = 0.25f;    //!< (m) half size of the cross-section around the line
+	float halfWidth = 0.25f;    //!< (m) half size of the cross-section around the line (across)
+	float up = 0.0f;            //!< (m) section height above the line; 0 = same as halfWidth
+	float down = 0.0f;          //!< (m) section depth below the line; 0 = same as halfWidth
 	float cell = 0.01f;         //!< (m) cross-section raster
 	float search = 0.08f;       //!< (m) max. shift of the line per station across it
 	float minScore = 0.55f;     //!< confidence (match relative to the template's own match) below this = lost
@@ -124,6 +126,8 @@ struct LineTraceParams
 	float adapt = 0.05f;        //!< template update rate on confident stations
 	int channels = CH_GEOMETRY; //!< what the cross-sections are compared by (LineChannel flags)
 	float anchorSigma = 0.10f;  //!< (m) the cross-section counts most near the picked points; 0 = uniform
+	int forceFeature = -1;      //!< what the clicks snap to: -1 any feature found, FEAT_NONE = none (the
+	                            //!< section's shape as a whole), FEAT_CORNER / FEAT_EDGE / FEAT_STRIPE only that
 	float dashGap = 0.0f;       //!< (m) a painted stripe (FEAT_STRIPE) may be interrupted for up to this:
 	                            //!< dashed lines go on to the next dash (0 = stop at the end of the paint)
 };
@@ -157,6 +161,7 @@ struct LineTemplate
 	int n = 0;           //!< raster is n x n
 	float cell = 0.01f;
 	float half = 0.25f;
+	float up = 0.0f, down = 0.0f; //!< vertical window of the section (0 = +-half)
 	int channels = CH_GEOMETRY;
 	std::vector<std::vector<float>> ch;     //!< per used channel, zero-mean unit-norm (weighted)
 	std::vector<std::vector<float>> raw;    //!< per used channel, as measured (for the local refinement of anchors)
