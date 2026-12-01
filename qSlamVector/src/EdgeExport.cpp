@@ -124,6 +124,57 @@ void collect(ccHObject* obj, std::vector<edgedxf::Polyline>& out, const std::set
 
 } // namespace
 
+QString layerLabel(const QString& layer)
+{
+	for (const auto& L : kLayers)
+		if (layer == L.name)
+			return QString::fromUtf8(L.label);
+	return QString();
+}
+
+QString layerOfTree(const ccHObject* obj)
+{
+	if (!obj)
+		return QString("INE");
+	const QString l = obj->getMetaData("SN_layer").toString();
+	if (!l.isEmpty())
+		return l;
+	for (unsigned i = 0; i < obj->getChildrenNumber(); ++i)
+	{
+		const QString c = layerOfTree(obj->getChild(i));
+		if (c != "INE")
+			return c;
+	}
+	return QString("INE");
+}
+
+ccHObject* sublayer(ccHObject* group, const QString& layer, bool& created)
+{
+	created = false;
+	if (!group)
+		return nullptr;
+	int order = 0, k = 0;
+	for (const auto& L : kLayers)
+	{
+		if (layer == L.name)
+			order = k;
+		++k;
+	}
+	for (unsigned i = 0; i < group->getChildrenNumber(); ++i)
+	{
+		ccHObject* c = group->getChild(i);
+		if (c->getMetaData("SN_sublayer").toString() == layer)
+			return c;
+	}
+	const QString label = layerLabel(layer);
+	auto* sub = new ccHObject(label.isEmpty() ? layer : QString("%1 – %2").arg(layer, label));
+	sub->setMetaData("SN_sublayer", layer);
+	sub->setMetaData("SN_sublayerOrder", order);
+	group->addChild(sub);
+	created = true;
+	return sub;
+}
+
 std::vector<ccHObject*> resultGroups(ccMainAppInterface* app)
 {
 	std::vector<ccHObject*> out;
@@ -220,7 +271,8 @@ bool exportDxfDialog(QWidget* parent, ccMainAppInterface* app, const std::vector
 		layerBox[L.name] = cb;
 	}
 	v->addWidget(gLay);
-	v->addWidget(new QLabel("Súradnice sú globálne (pôvodný systém mračna). Skryté objekty sa neexportujú."));
+	v->addWidget(new QLabel(QString::fromUtf8("Súradnice sú globálne (pôvodný systém mračna). Exportujú sa len viditeľné vrstvy a objekty –\n"
+	                                          "vrstva vypnutá v strome DB alebo v paneli SLAM (Vrstvy) sa vynechá.")));
 	auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
 	QObject::connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
 	QObject::connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);

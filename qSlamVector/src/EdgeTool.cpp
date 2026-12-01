@@ -2316,11 +2316,7 @@ void EdgeTool::addEdge(const edgecore::Edge& e, const edgecore::Plane& A, const 
 		setInfo("Nedostatok pamäte.");
 		return;
 	}
-	if (newGroup)
-		m_app->addToDB(group, false, true, false, true);
-	else
-		for (ccPolyline* pl : created)
-			m_app->addToDB(pl, false, true, false, true);
+	addResults(std::vector<ccHObject*>(created.begin(), created.end()), newGroup, group);
 	pushResult(ids, 0);
 
 	QString msg = QString("Hrana %1: %2 m, %3 %4, uhol rovín %5°")
@@ -2354,7 +2350,7 @@ ccHObject* EdgeTool::resultGroup(bool& isNew)
 	isNew = !group;
 	if (isNew)
 	{
-		group = new ccHObject(QString("Hrany – %1").arg(m_cloud->getName()));
+		group = new ccHObject(QString::fromUtf8("SLAM – %1").arg(m_cloud->getName()));
 		group->setMetaData("SN_results", true);
 		m_groupID = group->getUniqueID();
 	}
@@ -2363,13 +2359,42 @@ ccHObject* EdgeTool::resultGroup(bool& isNew)
 
 void EdgeTool::addResult(ccHObject* obj, bool groupIsNew, ccHObject* group)
 {
-	// a new result is always visible: its group switched on (the user may have hidden it)
-	for (ccHObject* g = group; g && g != m_app->dbRootObject(); g = g->getParent())
-		g->setEnabled(true);
+	addResults({obj}, groupIsNew, group);
+}
+
+void EdgeTool::addResults(const std::vector<ccHObject*>& objs, bool groupIsNew, ccHObject* group)
+{
+	// into the sublayer of its DXF layer ("SLAM – cloud / LINIE – …"), so whole layers can be
+	// switched on / off in the DB tree or in the SLAM panel (and the DXF export follows it)
+	std::vector<ccHObject*> toAdd;
+	auto addOnce = [&toAdd](ccHObject* o) {
+		if (std::find(toAdd.begin(), toAdd.end(), o) == toAdd.end())
+			toAdd.push_back(o);
+	};
+	for (ccHObject* obj : objs)
+	{
+		ccHObject* target = group;
+		bool subNew = false;
+		if (obj && group && obj->getParent() == group && !obj->getMetaData("SN_sublayer").isValid())
+			if (ccHObject* sub = edgeexport::sublayer(group, edgeexport::layerOfTree(obj), subNew))
+			{
+				group->detachChild(obj);
+				sub->addChild(obj);
+				target = sub;
+			}
+		// a new result is always visible: its layer and group switched on (the user may have hidden them)
+		for (ccHObject* g = target; g && g != m_app->dbRootObject(); g = g->getParent())
+			g->setEnabled(true);
+		if (subNew)
+			addOnce(target);
+		else if (target == group || std::find(toAdd.begin(), toAdd.end(), target) == toAdd.end())
+			addOnce(obj);
+	}
 	if (groupIsNew)
 		m_app->addToDB(group, false, true, false, true);
 	else
-		m_app->addToDB(obj, false, true, false, true);
+		for (ccHObject* o : toAdd)
+			m_app->addToDB(o, false, true, false, true);
 }
 
 void EdgeTool::pushResult(std::vector<unsigned> ids, int kind, std::vector<unsigned> hidden)
@@ -2862,7 +2887,7 @@ void EdgeTool::joinCorners()
 			joined->addChild(pl);
 	}
 	group->addChild(joined);
-	m_app->addToDB(joined, false, true, false, true);
+	addResult(joined, false, group);
 	// the originals are hidden (not deleted): undo shows them again, the DXF export skips them
 	for (unsigned id : source)
 		if (ccHObject* o = root->find(id))

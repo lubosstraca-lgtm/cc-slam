@@ -4,6 +4,7 @@
 #include "CloudUtil.h"
 #include "JobProfile.h"
 
+#include <ccHObject.h>
 #include <ccMainAppInterface.h>
 #include <ccPointCloud.h>
 
@@ -174,6 +175,93 @@ QWidget* buildPanel(QMainWindow* mw, const std::vector<Entry>& reg)
 					bl->addWidget(button(a));
 		v->addWidget(box);
 	}
+	// layers of the results (sublayers "SLAM – cloud / LINIE – …" tagged SN_sublayer by the tools)
+	auto* layBox = new QGroupBox(QString::fromUtf8("Vrstvy výsledkov"));
+	layBox->setToolTip(QString::fromUtf8("Všetky výsledky SLAM nástrojov po vrstvách DXF (zo všetkých skupín „SLAM – …“).\n"
+	                                     "Vypnutá vrstva sa nezobrazí a neexportuje sa do DXF."));
+	auto* layGrid = new QVBoxLayout(layBox);
+	layGrid->setSpacing(1);
+	auto* layInner = new QWidget;
+	layGrid->addWidget(layInner);
+	auto* layEmpty = new QLabel(QString::fromUtf8("<i>Zatiaľ žiadne výsledky.</i>"));
+	layGrid->addWidget(layEmpty);
+	v->addWidget(layBox);
+	auto* layKey = new QString;
+	QObject::connect(layBox, &QObject::destroyed, [layKey]() { delete layKey; });
+	auto layRefresh = [mw, layInner, layEmpty, layKey]() {
+		ccMainAppInterface* app = appOf(mw);
+		ccHObject* root = app ? app->dbRootObject() : nullptr;
+		struct L
+		{
+			QString name;
+			int order = 99;
+			int count = 0;
+			bool visible = false;
+			std::vector<ccHObject*> subs;
+		};
+		std::map<QString, L> layers;
+		if (root)
+		{
+			ccHObject::Container all;
+			root->filterChildren(all, true, CC_TYPES::HIERARCHY_OBJECT, false);
+			for (ccHObject* o : all)
+			{
+				const QString k = o->getMetaData("SN_sublayer").toString();
+				if (k.isEmpty())
+					continue;
+				L& l = layers[k];
+				l.name = o->getName().section(QString::fromUtf8(" – "), 1);
+				l.order = o->getMetaData("SN_sublayerOrder").isValid() ? o->getMetaData("SN_sublayerOrder").toInt() : 99;
+				l.count += int(o->getChildrenNumber());
+				l.visible |= o->isEnabled();
+				l.subs.push_back(o);
+			}
+		}
+		QString key;
+		for (auto& kv : layers)
+			key += QString("%1:%2:%3:%4;").arg(kv.first).arg(kv.second.count).arg(kv.second.visible).arg(kv.second.subs.size());
+		if (key == *layKey)
+			return;
+		*layKey = key;
+		delete layInner->layout();
+		for (QWidget* c : layInner->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly))
+			delete c;
+		auto* g = new QVBoxLayout(layInner);
+		g->setContentsMargins(0, 0, 0, 0);
+		g->setSpacing(0);
+		std::vector<std::pair<QString, L>> sorted(layers.begin(), layers.end());
+		std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.second.order < b.second.order; });
+		for (auto& kv : sorted)
+		{
+			auto* cb = new QCheckBox(QString("%1 (%2)").arg(kv.first).arg(kv.second.count));
+			cb->setToolTip(kv.second.name);
+			cb->setChecked(kv.second.visible);
+			const QString layer = kv.first;
+			QObject::connect(cb, &QCheckBox::toggled, cb, [mw, layer](bool on) {
+				ccMainAppInterface* app = appOf(mw);
+				ccHObject* root = app ? app->dbRootObject() : nullptr;
+				if (!root)
+					return;
+				ccHObject::Container all;
+				root->filterChildren(all, true, CC_TYPES::HIERARCHY_OBJECT, false);
+				for (ccHObject* o : all)
+					if (o->getMetaData("SN_sublayer").toString() == layer)
+						o->setEnabled(on);
+				app->updateUI();
+				app->refreshAll();
+			});
+			g->addWidget(cb);
+		}
+		layEmpty->setVisible(sorted.empty());
+	};
+	auto* layTimer = new QTimer(layBox);
+	QObject::connect(layTimer, &QTimer::timeout, layBox, [layBox, layRefresh]() {
+		if (layBox->isVisible())
+			layRefresh();
+	});
+	layTimer->start(1500);
+	layRefresh();
+
 	auto* keep = new QCheckBox(QString::fromUtf8("Ikony aj v pôvodných lištách pluginov"));
 	keep->setToolTip(QString::fromUtf8("Prejaví sa po reštarte CloudCompare"));
 	keep->setChecked(QSettings().value(kKeepSetting, false).toBool());

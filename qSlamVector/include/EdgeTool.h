@@ -232,6 +232,7 @@ private:
 	// results
 	ccHObject* resultGroup(bool& isNew);
 	void addResult(ccHObject* obj, bool groupIsNew, ccHObject* group);
+	void addResults(const std::vector<ccHObject*>& objs, bool groupIsNew, ccHObject* group);
 	void undoLast();
 	void removeResult(size_t index, bool decrement);
 	void refreshResults();
