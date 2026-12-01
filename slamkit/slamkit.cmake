@@ -29,6 +29,8 @@ function( slamkit_setup target )
 			${SLAMKIT_DIR}/cc/KeyGuard.cpp
 			${SLAMKIT_DIR}/cc/SlamClip.h
 			${SLAMKIT_DIR}/cc/SlamClip.cpp
+			${SLAMKIT_DIR}/cc/SlamUi.h
+			${SLAMKIT_DIR}/cc/SlamUi.cpp
 		)
 	endif()
 

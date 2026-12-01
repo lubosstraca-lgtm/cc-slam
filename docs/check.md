@@ -3,7 +3,7 @@
 Kontrola SLAM mračna na vlícovacích bodoch (GCP) zameraných v teréne. Nájde stred terča v mračne, porovná ho so
 súradnicou z terénu a vypíše rozdiely, štatistiku a protokol.
 
-Menu *Plugins → SLAM kontrola → Kontrola na GCP*. Vyber jedno alebo viac mračien (napr. `LMRK1_points_1..3`),
+Menu *SLAM → Kontrola → Kontrola na GCP*, panel *SLAM* (záložka vedľa DB Tree) alebo *Plugins → SLAM check (GCP control)*. Vyber jedno alebo viac mračien (napr. `LMRK1_points_1..3`),
 ktoré majú intenzitu (pole `Intensity`) a GPS čas (`Gps Time`).
 
 ## Postup

@@ -27,5 +27,5 @@ if( PLUGIN_GL_QXRAY )
 	endif()
 
 	include( ${CMAKE_CURRENT_SOURCE_DIR}/../slamkit/slamkit.cmake )
-	slamkit_setup( ${PROJECT_NAME} )
+	slamkit_setup( ${PROJECT_NAME} CC )
 endif()

@@ -1,4 +1,5 @@
 #include "qSlamGround.h"
+#include "SlamUi.h"
 
 #include "BuildInfo.h"
 #include "CCCompat.h"
@@ -60,6 +61,7 @@ qSlamGround::qSlamGround(QObject* parent)
 
 void qSlamGround::onNewSelection(const ccHObject::Container& selectedEntities)
 {
+	slamkit::ui::selectionChanged(m_app);
 	bool hasCloud = false;
 	for (ccHObject* e : selectedEntities)
 		hasCloud |= (e && e->isA(CC_TYPES::POINT_CLOUD));
@@ -78,6 +80,8 @@ QList<QAction*> qSlamGround::getActions()
 		m_action->setIcon(getIcon());
 		connect(m_action, &QAction::triggered, this, &qSlamGround::doGround);
 	}
+	// all SLAM plugins together: menu "SLAM", toolbar "SLAM", panel "SLAM" (slamkit/cc/SlamUi.h)
+	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Terén"), 20, {m_action});
 	return {m_action};
 }
 

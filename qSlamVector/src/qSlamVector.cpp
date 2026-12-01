@@ -1,4 +1,5 @@
 #include "qSlamVector.h"
+#include "SlamUi.h"
 
 #include "BuildInfo.h"
 #include "CloudUtil.h"
@@ -48,6 +49,7 @@ qSlamVector::qSlamVector(QObject* parent)
 
 void qSlamVector::onNewSelection(const ccHObject::Container& selectedEntities)
 {
+	slamkit::ui::selectionChanged(m_app);
 	bool hasCloud = false;
 	for (ccHObject* e : selectedEntities)
 		if (e && e->isA(CC_TYPES::POINT_CLOUD))
@@ -116,6 +118,8 @@ QList<QAction*> qSlamVector::getActions()
 		});
 		m_edgeAction->setToolTip(m_edgeAction->toolTip() + "\n" + slamkit::buildInfo());
 	}
+	// all SLAM plugins together: menu "SLAM", toolbar "SLAM", panel "SLAM" (slamkit/cc/SlamUi.h)
+	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Vektorizácia"), 40, {m_edgeAction, m_lineAction, m_pipeAction, m_devAction, m_clipAction, m_dxfAction});
 	return {m_edgeAction, m_lineAction, m_pipeAction, m_devAction, m_clipAction, m_dxfAction};
 }
 

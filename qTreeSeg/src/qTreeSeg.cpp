@@ -1,4 +1,5 @@
 #include "qTreeSeg.h"
+#include "SlamUi.h"
 #include "BuildInfo.h"
 #include "CloudUtil.h"
 #include "TreeSegCore.h"
@@ -50,6 +51,7 @@ qTreeSeg::qTreeSeg(QObject* parent)
 
 void qTreeSeg::onNewSelection(const ccHObject::Container& selectedEntities)
 {
+	slamkit::ui::selectionChanged(m_app);
 	bool hasCloud = false;
 	for (ccHObject* e : selectedEntities)
 		if (e && e->isA(CC_TYPES::POINT_CLOUD))
@@ -88,6 +90,8 @@ QList<QAction*> qTreeSeg::getActions()
 		m_actBatch->setIcon(getIcon());
 		connect(m_actBatch, &QAction::triggered, this, &qTreeSeg::doBatch);
 	}
+	// all SLAM plugins together: menu "SLAM", toolbar "SLAM", panel "SLAM" (slamkit/cc/SlamUi.h)
+	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Stromy (TreeSeg)"), 50, {m_actSegment, m_actExport, m_actEdit, m_actBatch});
 	return {m_actSegment, m_actExport, m_actEdit, m_actBatch};
 }
 

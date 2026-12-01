@@ -1,4 +1,5 @@
 #include "qSlamCheck.h"
+#include "SlamUi.h"
 
 #include "BuildInfo.h"
 #include "CloudUtil.h"
@@ -16,6 +17,7 @@ qSlamCheck::qSlamCheck(QObject* parent)
 
 void qSlamCheck::onNewSelection(const ccHObject::Container& selectedEntities)
 {
+	slamkit::ui::selectionChanged(m_app);
 	bool hasCloud = false;
 	for (ccHObject* e : selectedEntities)
 		hasCloud |= (e && e->isA(CC_TYPES::POINT_CLOUD));
@@ -34,6 +36,8 @@ QList<QAction*> qSlamCheck::getActions()
 		m_gcpAction->setIcon(getIcon());
 		connect(m_gcpAction, &QAction::triggered, this, &qSlamCheck::doGcp);
 	}
+	// all SLAM plugins together: menu "SLAM", toolbar "SLAM", panel "SLAM" (slamkit/cc/SlamUi.h)
+	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Kontrola"), 60, {m_gcpAction});
 	return {m_gcpAction};
 }
 

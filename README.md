@@ -14,6 +14,19 @@ zdieľajú kód (knižnica `slamkit`) a jeden spôsob zápisu výsledkov do mra�
 | **TreeSeg** (`QTREESEG_PLUGIN`) | Plugins → TreeSeg | segmentácia stromov, DXF, PDF | [docs/treeseg.md](docs/treeseg.md) |
 | **SLAM kontrola** (`QSLAMCHECK_PLUGIN`) | Plugins → SLAM kontrola | kontrola na GCP: stred šachovnice / značky z intenzity, 1D/2D/3D, protokol | [docs/check.md](docs/check.md) |
 
+## Kde sú nástroje v CloudCompare
+
+Všetky SLAM pluginy sú pohromade na troch miestach (vytvorí ich ktorýkoľvek nainštalovaný plugin):
+
+- **Menu „SLAM“** v hornej lište (pred *Help*): podmenu Normály, Terén, Ghosty, Vektorizácia, Stromy, Kontrola,
+  Zobrazenie (X-ray zap./vyp., export obrazu) a prepínače *Panel SLAM* / *Lišta SLAM*.
+- **Lišta „SLAM“** – všetky ikony v jednom rade. Samostatné lišty pluginov sa skryjú a ich ikony sa odstránia zo
+  spoločnej lišty *Plugins* (vrátiť: v paneli zaškrtnúť „Ikony aj v pôvodných lištách pluginov“ a reštartovať).
+- **Panel „SLAM“** – záložka vedľa *DB Tree*: profil zákazky vybraného mračna, stav mračna (GPS čas, trajektória,
+  intenzita, normály, terén, profil), tlačidlá nástrojov po skupinách, X-ray zap./vyp. a export obrazu.
+
+Panel a lištu možno presunúť ako ktorýkoľvek panel CloudCompare, pozícia sa zapamätá. Pôvodné menu *Plugins* ostáva.
+
 ## Inštalácia
 
 1. Stiahni zip pre svoju verziu CloudCompare (*Help → About*):

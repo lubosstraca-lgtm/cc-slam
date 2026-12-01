@@ -1,4 +1,5 @@
 #include "qSlamNormals.h"
+#include "SlamUi.h"
 #include "BuildInfo.h"
 #include "CCCompat.h"
 #include "CloudUtil.h"
@@ -59,6 +60,7 @@ qSlamNormals::qSlamNormals(QObject* parent)
 
 void qSlamNormals::onNewSelection(const ccHObject::Container& selectedEntities)
 {
+	slamkit::ui::selectionChanged(m_app);
 	bool hasCloud = false;
 	for (ccHObject* e : selectedEntities)
 		if (e && e->isA(CC_TYPES::POINT_CLOUD))
@@ -79,6 +81,8 @@ QList<QAction*> qSlamNormals::getActions()
 		m_action->setIcon(getIcon());
 		connect(m_action, &QAction::triggered, this, &qSlamNormals::doCompute);
 	}
+	// all SLAM plugins together: menu "SLAM", toolbar "SLAM", panel "SLAM" (slamkit/cc/SlamUi.h)
+	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Normály"), 10, {m_action});
 	return {m_action};
 }
 
