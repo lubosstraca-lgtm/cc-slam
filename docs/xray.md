@@ -28,7 +28,8 @@ zmene mračna, budgetu alebo farieb. Orezové roviny mračien (clipping) platia 
 - **Váha bodu:** hustota, alebo *plochy videné zboku* podľa normál (v pôdoryse ostanú steny), s ostrosťou výberu.
 - **Pozadie:** čierne, biele (ako výkres), scéna CloudCompare.
 - **Jas** a automatický jas, **kompresia jasu**, **sila a polomer tieňovania**, váhy mierok A0 / A1 / A2,
-  veľkosť bodu, max. počet bodov v grafike, polylínie navrch.
+  veľkosť bodu, max. počet bodov v grafike, **polylínie a objekty navrch** (aj valce, kužele a kvádre z vektorizácie –
+  priesvitné plochy s obrysom; siete nad 200 tis. trojuholníkov sa vynechajú).
 
 ## Export obrazu s world súborom
 

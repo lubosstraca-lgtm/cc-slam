@@ -19,7 +19,7 @@ V menu *Plugins → SLAM vektorizácia* sú:
 | **Sledovanie línie, rezy, kóty** | automatické / ručné línie, rez s profilom, výškové kóty |
 | **Potrubia a valce** | os valca s priemerom |
 | **Odchýlky od roviny** | farebná mapa odchýlok + protokol |
-| **Orez výšky (stály)…** | skryje strechu / strop vo všetkých mračnách, kým ho nevypneš |
+| **Lišta Orez výšky** | zobrazí / skryje lištu orezu (skryje strechu / strop vo všetkých mračnách, kým ho nevypneš) |
 | **Export do DXF…** | všetky výsledky do DXF s vrstvami |
 
 ## Spoločné ovládanie nástrojov
@@ -54,10 +54,12 @@ okamžitý. Prvé spustenie na mračne pripraví pracovné mračno (voxel 2 cm).
 rovine – prepočíta sa z bodov všetkých častí, v zozname má „(N častí)“. V *Nastaveniach rovín* sa dá zapnúť aj automatické
 pripájanie všetkých koplanárnych častí (uhol do 2°, posun do 2 cm, do 2 m od roviny).
 
-**Orez výšky (stály):** v každom paneli (aj v menu) – body nad *vrchom* a pod *spodkom* sa skryjú vo všetkých
+**Orez výšky (stály):** lišta **Orez výšky** (dá sa ukotviť hore, ako každá lišta CloudCompare) a rovnaké
+ovládanie v paneli každého nástroja – body pod *spodkom* a nad *vrchom* sa skryjú vo všetkých
 mračnách a sieťach (napr. strecha, strop) a **ostanú skryté**, kým orez nevypneš – aj pri prepínaní nástrojov
-a po ich zatvorení. *Vrch klikom* / *Spodok klikom* nastaví výšku ďalším klikom, *Podlažie klikom* (klik na
-podlahu) nastaví spodok 0,2 m pod podlahu a vrch o výšku podlažia vyššie. S orezom sa klikanie v nástrojoch
+a po ich zatvorení. Poradie je **Spodok, Vrch**. ⌖ pri hodnote nastaví výšku ďalším klikom do 3D okna (ak beží
+nástroj SLAM, klik si vezme on), **▲ / ▼** posunie orez o výšku podlažia, *Podlažie klikom* (klik na
+podlahu) nastaví spodok 0,2 m pod podlahu a vrch o výšku podlažia vyššie. Lišta aj panely ukazujú vždy ten istý stav. S orezom sa klikanie v nástrojoch
 berie z viditeľných bodov (z hĺbky obrazu), takže pod odrezaným stropom sa dajú klikať steny a podlaha
 a vyklikať vnútorné hrany miestností. Orez platí aj pre X-ray a pre okno rezu. Natívne nástroje CloudCompare
 (napr. body a štítky) ho pri vyberaní bodov ignorujú. Clipping box CloudCompare po skončení orez zruší.
@@ -125,7 +127,16 @@ nasleduje automaticky, ďalšia časť sa doklikne ručne a potom sa znova prepn
   (zjednodušenie a oblúky sa robia len na automatických úsekoch medzi nimi).
 - Po prepnutí na **Auto** klik za koniec dosleduje líniu tým smerom; ak bola línia doteraz len ručná, profil
   sa naučí z jej posledného úseku (max. 0,6 m).
-- **Automaticky:** línia sa sleduje sama. Výber línie:
+- **Automaticky:** línia sa sleduje sama. **Sledovať** určuje, čo presne sa sleduje:
+  - *Automaticky* – v kliknutých bodoch sa hľadá roh plôch, pruh farby alebo prechod intenzity,
+  - *Hranu povrchov* – len roh dvoch plôch podľa tvaru (päta / vrch obrubníka, päta steny, schod),
+  - *Vodorovné značenie* – len pruh farby / intenzity (jeho stred; výsledok os a / alebo obrys),
+  - *Rozhranie intenzity / farby* – len prechod na rovnej ploche (asfalt / dlažba, okraj trávnika),
+  - *Uložený profil* – predloha uložená z hotovej línie (zvodidlo, koľajnica),
+  - *Nakreslený profil* – profil z **editora profilov** (nižšie), aj s premenlivými rozmermi.
+
+  Pri konkrétnej voľbe sa iný druh nehľadá – čiara na ceste vedľa obrubníka sa nezamení s obrubníkom.
+  Body línie sa klikajú:
   - **v mračne** – 2 kliky priamo na línii (napr. na päte obrubníka),
   - **v reze** – 2 hrubé kliky pozdĺž línie, otvorí sa okno s priečnym rezom. V ňom sa presne kliknú
     sledované body (prichytávajú sa na roh profilu do 3 cm). **Viac bodov = viac línií naraz** (napr. päta
@@ -134,7 +145,11 @@ nasleduje automaticky, ďalšia časť sa doklikne ručne a potom sa znova prepn
 **Smer:** predvolene sa línia sleduje **len v smere kliknutia** (od 1. bodu cez 2. bod ďalej); voliteľne
 oboma smermi. Za 1. klik sa dá pokračovať aj neskôr klikom za ten koniec.
 
-**Sledovať podľa:** predvolene **automaticky** – po 2 klikoch sa vyskúša tvar, intenzita aj farba a vyberie sa
+**Rez:** *šírka ±* (polovica šírky priečneho rezu) a *výška*: **ako šírka** (štvorec), **vlastná** – len body
+do zadanej výšky nad líniou a hĺbky pod ňou (obrubník bez áut, plotov a stromov nad ním), alebo **celá výška**
+(±1,5 m – stena s pätou, zvodidlo so stĺpikmi; hrubší raster). Výška rezu sa ukladá aj do uložených profilov.
+
+**Porovnávať podľa** (v *Parametroch sledovania*, len pri *Sledovať: Automaticky*): predvolene **automaticky** – po 2 klikoch sa vyskúša tvar, intenzita aj farba a vyberie sa
 kanál, ktorého priečny profil je medzi kliknutými bodmi rovnaký a má jednoznačnú polohu (rovná zem bez hrany
 nie je dobrá na tvar, rovnomerný asfalt na intenzitu); ak sú dobré viaceré, použijú sa spolu. Výber a vhodnosť
 kanálov v % sa ukážu v paneli. Ručne sa dá zvoliť tvar (obrubník, päta steny, schod), **intenzita** alebo
@@ -169,9 +184,29 @@ v 3D DXF zahustená 3D polylínia (oblúky v nej DXF nepodporuje).
 prichytí (T-spoj); ak sa oba konce stretnú, línia sa uzavrie. Pôvodné línie sa skryjú – odstránenie výsledku
 ich vráti. Platí pre automatické aj ručné línie.
 
+### Editor profilov (nakreslený profil)
+
+*Sledovať: Nakreslený profil → Editor…* Profil prvku so stálym tvarom (obrubník, betónové jersey, zvodidlo)
+ako polylínia v reze: **x naprieč, y hore, [0, 0] = sledovaný bod** (červený krížik).
+- **Kresliť** – klik pridá bod na koniec (5 mm krok, Shift = na bod rezu), body sa dajú ťahať, Delete zmaže;
+  alebo body do **tabuľky**, alebo **Import DXF** (prvá polylínia; mm sa rozpoznajú).
+- Úpravy celého profilu: **posun, otočenie okolo počiatku, mierka, zrkadlenie, počiatok do vybraného bodu**.
+- **Sledovať** pri bode = z neho vznikne 3D línia (päta, hrana, vrch…); bez označenia sa sleduje bod pri počiatku.
+- **Premenlivé rozmery (skupiny):** body jednej skupiny sa smú spolu posunúť o dx / dy v zadaných medziach.
+  Obrubník: vrchné body v skupine 1 s *dy od −0,13 do +0,05* → výška sa pri vjazdoch mení, šírka nie.
+  Jersey s nábehom: body nábehu v skupine s rozsahom.
+- **Zachytiť rez z mračna** (pri 2. kliku posledného sledovania) na pozadie a **Napasovať na rez** – skúška:
+  zelený profil, pokrytie v %, RMS a hodnoty premenlivých rozmerov.
+- **Knižnica** – profily sa ukladajú pod menom (Uložiť / Uložiť ako / ✕).
+
+Sledovanie: 2 hrubé kliky pozdĺž prvku (do 30 cm). Profil sa pri 2. kliku napasuje (aj otočený), potom sa
+v každom kroku (10 cm) hľadá posun a premenlivé rozmery v povolenom rozsahu. Výsledok: línia pre každý
+sledovaný bod (vrstva PROFILY); v paneli dĺžka, konce a rozsah premenlivých rozmerov (napr. *dy −11 … 0 cm*).
+
 ### Rez (profil)
 
-2 kliky = os rezu. Otvorí sa okno profilu (body do ±5 cm od roviny rezu, hrúbka sa dá meniť):
+2 kliky = os rezu. **Rozsah:** *Box* – rez len medzi kliknutými bodmi (+30 cm), alebo *Rovina* – zvislá rovina
+cez oba body pokračuje cez celé mračno. Otvorí sa okno profilu (body do ±5 cm od roviny rezu, hrúbka sa dá meniť):
 - **Merať:** 2 kliky → vodorovná vzdialenosť, prevýšenie, šikmá dĺžka, sklon v %.
 - **Kresliť polylíniu:** kliky = vrcholy (prichytávajú sa na body), pravý klik odoberie posledný,
   *Nová polylínia* začne ďalšiu.
@@ -184,12 +219,17 @@ ich vráti. Platí pre automatické aj ručné línie.
 - **Mriežka kót** na celom teréne po zvolenom rozostupe (uzly na násobkoch rozostupu).
 - Export do DXF: vrstva KOTY, bod + text s výškou.
 
-## Potrubia a valce
+## Potrubia, valce a stĺpy
 
-Klik na rúru, stĺp alebo zábradlie: z normál okolia sa nájde os, priečny rez sa preloží kružnicou a valec
-sa sleduje pozdĺž osi aj cez kolená. Končí sa pri konci rúry, pri zmene priemeru o viac ako 20 % alebo pri
-zakrytom úseku dlhšom ako *premostiť do*. Výsledok: os (vrstva POTRUBIA) s priemerom v názve a valce na
-kontrolu. Rúry tenšie ako ~5 cm sú na hranici možností (pracovné mračno 2 cm).
+**Tvar: Okrúhle** – klik na rúru, stĺp alebo zábradlie: z normál okolia sa nájde os, priečny rez sa preloží
+kružnicou a valec sa sleduje pozdĺž osi aj cez kolená. Polomer sa porovnáva s posledným úsekom, takže
+**kužeľový stĺp** (postupne užší hore) sa sleduje celý; náhla zmena priemeru o viac ako 20 % (redukcia, päta)
+sledovanie ukončí. Výsledok: os (vrstva POTRUBIA) s priemerom v názve a valce na kontrolu; ak sa priemer
+pozdĺž osi mení, výsledok je **kužeľ** s priemerom na začiatku a na konci (v názve aj v metadátach).
+
+**Tvar: Hranaté** – klik na zvislú stenu štvorcového / obdĺžnikového stĺpa: natočenie podľa normál stien,
+prierez z rozsahu viditeľných stien (stačia 2 steny), stĺp sa sleduje hore aj dole. Výsledok: obrys päty
+a hlavy (vrstva STLPY) a kváder na kontrolu; v paneli rozmery, výška a natočenie. Rúry tenšie ako ~5 cm sú na hranici možností (pracovné mračno 2 cm).
 
 ## Odchýlky od roviny
 
@@ -197,6 +237,12 @@ Klik na stenu, podlahu alebo strop → mračno bodov plochy so scalar fieldom *O
 v konzole (*Uložiť protokol…*): referenčná rovina (vyrovnaná = rovinnosť, alebo vodorovná / zvislá),
 priemer, RMS, min / max s polohou, P5 / medián / P95, podiely do 2 / 5 / 10 / 20 mm a sklon (mm/m).
 Shift + klik pridá ďalší kus tej istej plochy a mapa sa prepočíta.
+
+## Vrstvy výsledkov
+
+Výsledky sú v DB strome v skupine **SLAM – <mračno>**, rozdelené do podvrstiev podľa vrstiev DXF
+(HRANY, LINIE, ZNACENIE, PROFILY, POTRUBIA, STLPY, KOTY…). V paneli **SLAM** je sekcia **Vrstvy výsledkov** –
+počet objektov a vypínač každej vrstvy naraz vo všetkých skupinách. Vypnutá vrstva sa neexportuje do DXF.
 
 ## Spojenie rohov a export DXF
 

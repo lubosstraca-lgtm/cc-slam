@@ -26,6 +26,13 @@ ktoré majú intenzitu (pole `Intensity`) a GPS čas (`Gps Time`).
 5. Export: **CSV**, **DXF** (body terén / mračno, vektory odchýlok, popisy) a **protokol PDF**. V DB sa vytvorí
    skupina *GCP kontrola* (body z terénu červené, nájdené zelené / oranžové nad toleranciou, žlté vektory).
 
+## Body mimo mračna
+
+Pri GCP celého úseku (napr. 10 km) a skene kratšieho kúsku (500 m) má väčšina bodov zo súboru v okolí
+žiadne body mračna. Takéto body majú stav **mimo mračna** a pri zapnutom **Len body v rozsahu mračna**
+(predvolené) sa nezobrazujú v tabuľke, nehľadajú sa a nie sú v súhrne ani v exportoch (CSV, DXF, PDF).
+Súhrn hlási *Z N bodov zo súboru je M v rozsahu mračna*. Po vypnutí sa ukážu všetky (sivé).
+
 ## Ako sa hľadá stred
 
 - Rovina terča: RANSAC v okolí bodu (funguje aj na stene).

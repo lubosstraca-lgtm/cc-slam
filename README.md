@@ -56,7 +56,7 @@ Pole a metadáta mračna, ktoré pluginy zapisujú a čítajú:
 | `Classification` = 2 (terén), `HeightAboveGround` + metadáta `Ground.Source` | SLAM terén | TreeSeg (terén z mračna, trieda 2 ostane), SLAM vektorizácia (päta steny, kóty) |
 | `Classification` 3–5 (vegetácia), `TreeID`, `TreeClass` | TreeSeg | – |
 | `Classification` 7 / 18 (šum), `Ghost` | Ghosty | SLAM terén (vynechá šum), TreeSeg (šum nie je strom) |
-| *Orez výšky (stály)* | SLAM vektorizácia, Ghosty, editor stromov | všetky pluginy (klikanie cez hĺbku obrazu), X-ray |
+| *Orez výšky* (lišta, Spodok / Vrch / podlažie ▲▼) | SLAM vektorizácia, Ghosty, editor stromov | všetky pluginy (klikanie cez hĺbku obrazu), X-ray |
 | profil zákazky – metadáta `Slam.Profile` | ktorýkoľvek plugin (výber hore v dialógu) | SLAM terén, vektorizácia, TreeSeg, Ghosty, SLAM kontrola |
 
 **Profil zákazky** (Interiér / Exteriér / Les / Záhrada) je hore v dialógoch pluginov, uloží sa do mračna a
