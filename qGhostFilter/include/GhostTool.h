@@ -3,6 +3,7 @@
 #include "GhostCore.h"
 #include "RunIndex.h"
 #include "ScreenPick.h"
+#include "SlamClip.h"
 
 // CloudCompare
 #include <CCGeom.h>
@@ -116,6 +117,8 @@ private:
 
 	// screen click (press + release without dragging)
 	slamkit::ClickDetector* m_clicker = nullptr;
+	slamclip::Panel* m_clipPanel = nullptr; //!< permanent height clip (slamkit/cc/SlamClip.h)
+	int m_clipPick = 0;                     //!< the next click sets the clip (mode of the panel)
 	//! runs of the cloud per 6 m tile: the clicked ghost point is found without CloudCompare's slow
 	//! point picking (built at the first ghost click)
 	std::unique_ptr<slamkit::RunIndex> m_runIdx;

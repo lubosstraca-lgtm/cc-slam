@@ -4,6 +4,7 @@
 #include "CCCompat.h"
 #include "CloudUtil.h"
 #include "GroundCore.h"
+#include "TreeSegCore.h"
 #include "RunProgress.h"
 
 // CloudCompare
@@ -95,6 +96,7 @@ struct GroundSettings
 	bool align = true;
 	bool skipNoise = true;    //!< points of class 7 / 18 (reflections, ghosts) are never terrain
 	bool legacyFields = false; //!< also "SN Ground" / "SN HAG" (older builds of SLAM normals)
+	int method = 0;            //!< 0 = SLAM (levels, trajectory, normals), 1 = forest: the terrain of TreeSeg
 };
 
 bool groundDialog(QWidget* parent, ccMainAppInterface* app, ccPointCloud* pc, GroundSettings& s)
@@ -150,6 +152,15 @@ bool groundDialog(QWidget* parent, ccMainAppInterface* app, ccPointCloud* pc, Gr
 		cell->setValue(q.cell), window->setValue(q.window), step->setValue(q.step), tol->setValue(q.tol);
 		below->setValue(q.below), slope->setValue(q.slope), minArea->setValue(q.area);
 	});
+	auto* method = new QComboBox;
+	method->addItems({QString::fromUtf8("SLAM (úrovne, trajektória, normály)"), QString::fromUtf8("Les – terén ako TreeSeg")});
+	method->setCurrentIndex(st.value("method", 0).toInt());
+	method->setToolTip(QString::fromUtf8("Les: rovnaký algoritmus a výsledok ako terén v TreeSeg (bunka, okno, schod, tolerancia);\n"
+	                                     "úrovne, trajektória a normály sa nepoužijú"));
+	QObject::connect(preset, QOverload<int>::of(&QComboBox::activated), &dlg, [method](int k) {
+		if (k >= 1)
+			method->setCurrentIndex(k == 3 ? 1 : 0);
+	});
 	auto* skipNoise = new QCheckBox(QString::fromUtf8("Vynechať šum (triedy 7 a 18 – odrazy z Ghostov)"));
 	skipNoise->setChecked(st.value("skipNoise", true).toBool());
 	skipNoise->setToolTip(QString::fromUtf8("Body označené ako šum netvoria model terénu a nikdy nie sú terén (odrazy vody a zrkadiel pod terénom)"));
@@ -157,6 +168,7 @@ bool groundDialog(QWidget* parent, ccMainAppInterface* app, ccPointCloud* pc, Gr
 	legacy->setChecked(st.value("legacyFields", false).toBool());
 	auto* form = new QFormLayout;
 	form->addRow(QString::fromUtf8("Predvoľba:"), preset);
+	form->addRow(QString::fromUtf8("Metóda:"), method);
 	form->addRow("Bunka modelu:", cell);
 	form->addRow("Okno filtra:", window);
 	form->addRow("Max. schod terénu:", step);
@@ -238,6 +250,8 @@ bool groundDialog(QWidget* parent, ccMainAppInterface* app, ccPointCloud* pc, Gr
 	s.extClass2 = extC2->isChecked();
 	s.align = extAlign->isChecked();
 	s.skipNoise = skipNoise->isChecked();
+	s.method = method->currentIndex();
+	st.setValue("method", s.method);
 	s.legacyFields = legacy->isChecked();
 	st.setValue("skipNoise", s.skipNoise);
 	st.setValue("legacyFields", s.legacyFields);
@@ -326,12 +340,43 @@ void qSlamGround::doGround()
 	QElapsedTimer timer;
 	timer.start();
 	QString error;
-	const bool ok = runWithProgress(m_app->getMainWindow(), QString("Klasifikácia terénu '%1'").arg(pc->getName()),
-	                                [&](const slamkit::Progress& progress) {
-		                                R = groundcore::classify(xyz, n, nz, gs.p, ge.n ? &ge : nullptr,
-		                                                         [&progress](const char* s, double f) { return progress(s, f); });
-	                                },
-	                                error, "SLAM terén");
+	const bool ok = runWithProgress(
+	    m_app->getMainWindow(), QString("Klasifikácia terénu '%1'").arg(pc->getName()),
+	    [&](const slamkit::Progress& progress) {
+		    if (gs.method == 1)
+		    {
+			    // forest: exactly the terrain of TreeSeg (shared code: qTreeSeg/core)
+			    treeseg::Params tp;
+			    tp.dtmCell = gs.p.cell;
+			    tp.dtmWindow = gs.p.window;
+			    tp.dtmMaxStep = gs.p.maxStep;
+			    tp.groundTolerance = gs.p.tolerance;
+			    std::vector<uint8_t> skip;
+			    if (gs.p.skip)
+			    {
+				    skip.resize(n);
+				    for (size_t i = 0; i < n; ++i)
+					    skip[i] = gs.p.skip(i) ? 1 : 0;
+				    tp.skip = skip.data();
+			    }
+			    std::vector<double> extD(ext.begin(), ext.end());
+			    treeseg::ExternalGround te;
+			    te.xyz = extD.empty() ? nullptr : extD.data();
+			    te.n = extD.size() / 3;
+			    te.alignHeight = gs.align;
+			    treeseg::GroundOnly g = treeseg::groundOnly(
+			        xyz, n, tp, [&progress](int pct, const std::string& msg) { return progress(msg.c_str(), pct / 100.0); }, te.n ? &te : nullptr);
+			    R.ok = !g.cancelled && g.error.empty();
+			    R.cancelled = g.cancelled;
+			    R.error = g.error;
+			    R.log = g.log;
+			    R.ground = std::move(g.ground);
+			    R.hag = std::move(g.hag);
+			    return;
+		    }
+		    R = groundcore::classify(xyz, n, nz, gs.p, ge.n ? &ge : nullptr, [&progress](const char* s, double f) { return progress(s, f); });
+	    },
+	    error, "SLAM terén");
 	if (!ok || !R.ok)
 	{
 		const QString msg = R.cancelled ? QString("Prerušené.")
@@ -368,6 +413,7 @@ void qSlamGround::doGround()
 	pc->setMetaData("Ground.Source", QString("qSlamGround"));
 	pc->setMetaData("Ground.Build", slamkit::buildInfo());
 	pc->setMetaData("Ground.Date", QDateTime::currentDateTime().toString(Qt::ISODate));
+	pc->setMetaData("Ground.Method", gs.method == 1 ? QString("Forest (TreeSeg)") : QString("SLAM"));
 	pc->setMetaData("Ground.Params", QString("cell %1, window %2, step %3, +%4 / -%5 m, slope %6, level %7 m2%8")
 	                                     .arg(gs.p.cell).arg(gs.p.window).arg(gs.p.maxStep).arg(gs.p.tolerance).arg(gs.p.below)
 	                                     .arg(gs.p.maxSlopeDeg).arg(gs.p.minLevelArea).arg(gs.p.trajectory ? ", trajectory" : ""));

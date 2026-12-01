@@ -249,6 +249,33 @@ bool hasSlamGround(const ccPointCloud* pc)
 	return pc && pc->getMetaData("Ground.Source").toString() == "qSlamGround" && pc->getScalarFieldIndexByName("Classification") >= 0;
 }
 
+//! per joint point: 1 = noise (Classification 7 / 18); empty when there is none
+std::vector<uint8_t> noiseMask(const std::vector<ccPointCloud*>& clouds, const std::vector<size_t>& offset, size_t n)
+{
+	std::vector<uint8_t> mask;
+	size_t count = 0;
+	for (size_t k = 0; k < clouds.size(); ++k)
+	{
+		CCCoreLib::ScalarField* sf = getSF(clouds[k], "Classification");
+		if (!sf)
+			continue;
+		for (size_t i = 0, m = clouds[k]->size(); i < m && offset[k] + i < n; ++i)
+		{
+			const long c = std::lround(sf->getValue(unsigned(i)));
+			if (c == 7 || c == 18)
+			{
+				if (mask.empty())
+					mask.assign(n, 0);
+				mask[offset[k] + i] = 1;
+				++count;
+			}
+		}
+	}
+	if (count)
+		ccLog::Print(QString("[TreeSeg] %1 bodov šumu (trieda 7 / 18) sa vynechá zo segmentácie").arg(count));
+	return mask;
+}
+
 //! the result made compatible with the other SLAM plugins:
 //!  - noise (Classification 7 / 18, e.g. reflections removed by the Ghost filter) never belongs to a tree
 //!  - with terrain from the SLAM ground plugin: TreeClass "terrain" = exactly its class 2 points
@@ -641,6 +668,9 @@ struct CommandTreeSeg : public ccCommandLineInterface::Command
 					}
 				}
 			}
+			const std::vector<uint8_t> noise = noiseMask(J.clouds, J.offset, J.n);
+			if (!noise.empty())
+				p.skip = noise.data();
 			treeseg::Result r = treeseg::segmentTiled(J.xyz, J.n, p, size_t(tileMillions * 1e6), tileOverlap, nullptr, nullptr,
 			                                          inten.empty() ? nullptr : inten.data());
 			for (const QString& line : QString::fromStdString(r.log).split('\n', Qt::SkipEmptyParts))
@@ -817,7 +847,11 @@ bool collectGround(ccMainAppInterface* m_app, const Joint& J, ccPointCloud* gc, 
 bool segmentJoint(ccMainAppInterface* m_app, const Joint& J, const TreeSegDialog& dlg, treeseg::Result& result)
 {
 	const size_t n = J.n;
-	const treeseg::Params params = dlg.params();
+	treeseg::Params params = dlg.params();
+	// noise (Classification 7 / 18, e.g. reflections from the Ghost filter) is left out of the segmentation
+	const std::vector<uint8_t> noise = noiseMask(J.clouds, J.offset, n);
+	if (!noise.empty())
+		params.skip = noise.data();
 	// external ground (classified airborne lidar) in the local coordinates of this cloud
 	std::vector<double> groundXyz;
 	treeseg::ExternalGround eg;

@@ -27,5 +27,5 @@ if( PLUGIN_STANDARD_QTREESEG )
 	target_include_directories( ${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/core )
 
 	include( ${CMAKE_CURRENT_SOURCE_DIR}/../slamkit/slamkit.cmake )
-	slamkit_setup( ${PROJECT_NAME} CC )
+	slamkit_setup( ${PROJECT_NAME} CC CORE RunIndex )
 endif()

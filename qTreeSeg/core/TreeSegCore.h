@@ -18,6 +18,9 @@ struct Params
 	// --- general ---
 	double voxelSize = 0.05;          // [m] working resolution for the graph (5-10 cm)
 	int    numThreads = 0;            // 0 = auto
+	//! per input point: 1 = left out of the segmentation (noise: reflections / ghosts of
+	//! Classification 7 or 18). Such points never shape the terrain or the trees and get no tree.
+	const uint8_t* skip = nullptr;
 
 	// --- terrain ---
 	double dtmCell = 0.5;             // [m] DTM grid cell
@@ -232,6 +235,18 @@ Result segment(const double* xyz, size_t n, const Params& p, ProgressFn progress
 // float input (e.g. the local coordinates of a CloudCompare cloud) is used in place, without a copy
 Result segment(const float* xyz, size_t n, const Params& p, ProgressFn progress = nullptr, const ExternalGround* ground = nullptr,
                const float* intensity = nullptr);
+
+// Terrain only - the first steps of segment() (voxels, DTM, walls): ground[i] = 1 exactly where
+// segment() would label the point as ground (CLS_GROUND), hag = height above the DTM. Used by the
+// SLAM ground plugin ("Forest (TreeSeg)") so that both plugins share one terrain.
+struct GroundOnly
+{
+	std::vector<uint8_t> ground;
+	std::vector<float> hag;
+	bool cancelled = false;
+	std::string error, log;
+};
+GroundOnly groundOnly(const float* xyz, size_t n, const Params& p, ProgressFn progress = nullptr, const ExternalGround* ground = nullptr);
 
 // Large clouds: tiles with overlap, each segmented separately; a tree belongs to the tile that
 // contains its stem base. maxPointsPerTile <= 0 or a cloud below the limit: single run.

@@ -45,6 +45,9 @@ using Vec3 = std::array<float, 3>;
 
 // ---------------------------------------------------------------- utilities
 
+//! a point without a voxel (left out by Params::skip)
+constexpr uint32_t kNoVoxel = std::numeric_limits<uint32_t>::max();
+
 struct Cancelled
 {
 };
@@ -1197,7 +1200,18 @@ static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progre
 
 		// ---- 1. voxelisation
 		progress(2, "Voxelisation");
-		VoxelGrid vox = voxelize(pts, nullptr, p.voxelSize, true, origin);
+		// noise (Params::skip) is left out: such points have no voxel
+		std::vector<uint32_t> kept;
+		if (p.skip)
+		{
+			kept.reserve(n);
+			for (size_t i = 0; i < n; ++i)
+				if (!p.skip[i])
+					kept.push_back(uint32_t(i));
+			log << "Noise left out: " << (n - kept.size()) << " points\n";
+		}
+		VoxelGrid vox = voxelize(pts, p.skip ? &kept : nullptr, p.voxelSize, true, origin);
+		std::vector<uint32_t>().swap(kept);
 		const size_t nv = vox.centroid.size();
 		log << "Points: " << n << ", voxels (" << p.voxelSize << " m): " << nv << "\n";
 
@@ -1224,7 +1238,7 @@ static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progre
 		progress(15, "Stem detection: features");
 		std::vector<uint32_t> band;
 		for (size_t i = 0; i < n; ++i)
-			if (res.hag[i] > p.stemMinH && res.hag[i] < p.stemMaxH && !(anyWall && wallVox[vox.pointVoxel[i]]))
+			if (res.hag[i] > p.stemMinH && res.hag[i] < p.stemMaxH && vox.pointVoxel[i] != kNoVoxel && !(anyWall && wallVox[vox.pointVoxel[i]]))
 				band.push_back(uint32_t(i));
 		VoxelGrid sg = voxelize(pts, &band, p.stemSampling, false, origin);
 		std::vector<uint32_t>().swap(band);
@@ -2381,6 +2395,11 @@ static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progre
 			for (size_t i = b; i < e; ++i)
 			{
 				uint32_t v = vox.pointVoxel[i];
+				if (v == kNoVoxel) // noise left out (Params::skip)
+				{
+					res.cls[i] = CLS_UNCLASSIFIED;
+					continue;
+				}
 				uint32_t nd = nodeOf[v];
 				if (nd == NONE)
 				{
@@ -3967,6 +3986,71 @@ Result segment(const float* xyz, size_t n, const Params& p, ProgressFn progress,
 	in.intensity = intensity;
 	return segmentImpl(in, p, progress, ground);
 }
+GroundOnly groundOnly(const float* xyz, size_t n, const Params& p, ProgressFn progressFn, const ExternalGround* ground)
+{
+	GroundOnly g;
+	Progress progress(progressFn);
+	std::ostringstream log;
+	log << std::fixed << std::setprecision(2);
+	const int nThreads = threadCount(p.numThreads);
+	try
+	{
+		if (n == 0)
+			return g;
+		PointsIn in;
+		in.flt = xyz;
+		in.n = n;
+		LocalPoints lp(in);
+		const PtsView& pts = lp.view;
+		const double* gmin = lp.gmin;
+		const Vec3 origin{0.f, 0.f, 0.f};
+		progress(5, "Voxelisation");
+		std::vector<uint32_t> kept;
+		if (p.skip)
+			for (size_t i = 0; i < n; ++i)
+				if (!p.skip[i])
+					kept.push_back(uint32_t(i));
+		VoxelGrid vox = voxelize(pts, p.skip ? &kept : nullptr, p.voxelSize, true, origin);
+		std::vector<uint32_t>().swap(kept);
+		const size_t nv = vox.centroid.size();
+		progress(40, "Terrain model");
+		DTM dtm = computeDTM(vox, p);
+		applyExternalGround(dtm, vox, ground, gmin, log);
+		std::vector<float> vh(nv);
+		parallelFor(nv, nThreads, [&](size_t b, size_t e) {
+			for (size_t i = b; i < e; ++i)
+				vh[i] = vox.centroid[i][2] - dtm.height(vox.centroid[i][0], vox.centroid[i][1]);
+		});
+		progress(70, "Walls");
+		const std::vector<char> wallVox = detectWalls(vox.centroid, vh, p, nThreads, log);
+		const bool anyWall = std::find(wallVox.begin(), wallVox.end(), 1) != wallVox.end();
+		g.hag.resize(n);
+		g.ground.assign(n, 0);
+		parallelFor(n, nThreads, [&](size_t b, size_t e) {
+			for (size_t i = b; i < e; ++i)
+			{
+				g.hag[i] = pts[i][2] - dtm.height(pts[i][0], pts[i][1]);
+				const uint32_t v = vox.pointVoxel[i];
+				// as segment(): a voxel below groundTolerance that is not a wall is ground
+				g.ground[i] = (v != kNoVoxel && vh[v] < p.groundTolerance && !(anyWall && wallVox[v])) ? 1 : 0;
+			}
+		});
+		progress(100, "Done");
+	}
+	catch (const Cancelled&)
+	{
+		g = GroundOnly{};
+		g.cancelled = true;
+	}
+	catch (const std::exception& e)
+	{
+		g = GroundOnly{};
+		g.error = e.what();
+	}
+	g.log = log.str();
+	return g;
+}
+
 Analysis analyzeTrees(const double* xyz, size_t n, const int32_t* treeId, const uint8_t* cls, const AnalysisParams& p, ProgressFn progress,
                       const ExternalGround* ground)
 {
@@ -4717,8 +4801,17 @@ Result segmentTiled(const float* xyz, size_t n, const Params& p, size_t maxPoint
 					for (size_t k = 0; k < idx.size(); ++k)
 						subI[k] = intensity[idx[k]];
 				}
+				Params tp = p;
+				std::vector<uint8_t> subSkip;
+				if (p.skip)
+				{
+					subSkip.resize(idx.size());
+					for (size_t k = 0; k < idx.size(); ++k)
+						subSkip[k] = p.skip[idx[k]];
+					tp.skip = subSkip.data();
+				}
 				Result r = segment(
-				    sub.data(), idx.size(), p,
+				    sub.data(), idx.size(), tp,
 				    [&](int pct, const std::string& msg) {
 					    progress(int((done + pct / 100.0) * 100.0 / nt), "Tile " + std::to_string(done + 1) + "/" + std::to_string(nt) + ": " + msg);
 					    return true;

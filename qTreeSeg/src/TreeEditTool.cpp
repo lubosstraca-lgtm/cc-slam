@@ -1,4 +1,9 @@
 #include "TreeEditTool.h"
+#include "ScreenPick.h"
+#include "SlamClip.h"
+
+#include <QApplication>
+#include <QGroupBox>
 #include "TreeSegCore.h"
 #include "TreeSegUtils.h"
 #include "TreeSegDialog.h"
@@ -295,6 +300,20 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	v->addLayout(hRow);
 	v->addWidget(line());
 	v->addLayout(more);
+	// permanent height clip shared with the other SLAM plugins (e.g. look under the canopy)
+	auto* gClip = new QGroupBox(QString::fromUtf8("Orez výšky (spoločný so SLAM pluginmi)"));
+	gClip->setCheckable(true);
+	gClip->setChecked(slamclip::active());
+	auto* lClip = new QVBoxLayout(gClip);
+	m_clipPanel = new slamclip::Panel(m_app, [this](int mode) {
+		m_clipPick = mode;
+		updateInfo(mode == 3 ? QString::fromUtf8("Klikni na terén – orez sa nastaví okolo neho.")
+		                     : QString::fromUtf8("Klikni bod, ktorého výška bude %1 orezu.").arg(mode == 1 ? "vrch" : "spodok"));
+	});
+	lClip->addWidget(m_clipPanel);
+	m_clipPanel->setVisible(gClip->isChecked());
+	connect(gClip, &QGroupBox::toggled, m_clipPanel, &QWidget::setVisible);
+	v->addWidget(gClip);
 	v->addLayout(end);
 	v->addWidget(m_status);
 
@@ -400,6 +419,8 @@ bool TreeEditTool::linkWith(ccGLWindowInterface* win)
 {
 	if (m_associatedWin && m_associatedWin != win)
 		m_associatedWin->signalEmitter()->disconnect(this);
+		if (m_clicker)
+			m_clicker->attach(nullptr);
 	if (!ccOverlayDialog::linkWith(win))
 		return false;
 	return true;
@@ -456,7 +477,14 @@ bool TreeEditTool::start()
 	pc->resetVisibilityArray();
 
 	ccGLWindowSignalEmitter* em = m_associatedWin->signalEmitter();
-	connect(em, &ccGLWindowSignalEmitter::itemPicked, this, &TreeEditTool::onItemPicked);
+	// clicks: depth buffer + run index (instantaneous on a large cloud, through the height clip),
+	// instead of CloudCompare's point picking
+	if (!m_clicker)
+	{
+		m_clicker = new slamkit::ClickDetector(this);
+		m_clicker->onClick = [this](int x, int y) { onFastClick(x, y); };
+	}
+	m_clicker->attach(m_associatedWin);
 	connect(em, &ccGLWindowSignalEmitter::leftButtonClicked, this, &TreeEditTool::onLeftClick);
 	connect(em, &ccGLWindowSignalEmitter::rightButtonClicked, this, &TreeEditTool::onRightClick);
 	connect(em, &ccGLWindowSignalEmitter::mouseMoved, this, &TreeEditTool::onMouseMoved);
@@ -520,6 +548,8 @@ void TreeEditTool::stop(bool accepted)
 	if (m_associatedWin)
 	{
 		m_associatedWin->signalEmitter()->disconnect(this);
+		if (m_clicker)
+			m_clicker->attach(nullptr);
 		m_associatedWin->doReleaseMouse();
 		m_associatedWin->setInteractionMode(ccGLWindowInterface::MODE_TRANSFORM_CAMERA);
 		m_associatedWin->setPickingMode(ccGLWindowInterface::DEFAULT_PICKING);
@@ -906,13 +936,50 @@ void TreeEditTool::setMode(Mode m)
 	else
 	{
 		m_associatedWin->doReleaseMouse();
-		m_associatedWin->setInteractionMode(ccGLWindowInterface::MODE_TRANSFORM_CAMERA);
-		m_associatedWin->setPickingMode(ccGLWindowInterface::POINT_PICKING);
+		m_associatedWin->setInteractionMode(ccGLWindowInterface::MODE_TRANSFORM_CAMERA | slamkit::ClickDetector::interactionFlags());
+		m_associatedWin->setPickingMode(ccGLWindowInterface::NO_PICKING);
 		m_associatedWin->displayNewMessage(m == MODE_PICK ? "Editor stromov: klik = výber stromu, medzerník = polygón" : "Editor stromov: klik na strom = pripojiť k aktívnemu",
 		                                   ccGLWindowInterface::UPPER_CENTER_MESSAGE, false, 3600, ccGLWindowInterface::MANUAL_SEGMENTATION_MESSAGE);
 		updateInfo(m == MODE_PICK ? "Klikni na strom." : QString("Klikni na strom, ktorý sa má pripojiť k stromu %1.").arg(m_active));
 	}
 	m_associatedWin->redraw(true, false);
+}
+
+void TreeEditTool::onFastClick(int x, int y)
+{
+	if (!m_cloud || m_mode == MODE_POLYGON)
+		return;
+	CCVector3d P;
+	if (!slamkit::depthPick(m_associatedWin, x, y, P))
+	{
+		updateInfo("Pod kliknutím nie je žiadny bod.");
+		return;
+	}
+	if (m_clipPick) // this click sets the height clip
+	{
+		const int mode = m_clipPick;
+		m_clipPick = 0;
+		m_clipPanel->takeClick(mode, m_cloud->toGlobal3d(P).z);
+		return;
+	}
+	if (!m_runIdx || m_runIdxSize != m_cloud->size())
+	{
+		QApplication::setOverrideCursor(Qt::WaitCursor);
+		m_runIdx = std::make_unique<slamkit::RunIndex>(reinterpret_cast<const float*>(m_cloud->getPoint(0)), m_cloud->size(), 6.0);
+		m_runIdx->build();
+		m_runIdxSize = m_cloud->size();
+		QApplication::restoreOverrideCursor();
+	}
+	const double q[3] = {P.x, P.y, P.z};
+	size_t idx = m_runIdx->nearest(q, 0.05);
+	if (idx == SIZE_MAX)
+		idx = m_runIdx->nearest(q, 0.2);
+	if (idx == SIZE_MAX)
+	{
+		updateInfo("Klikni na bod mračna, ktoré sa upravuje.");
+		return;
+	}
+	onItemPicked(m_cloud, unsigned(idx), x, y, *m_cloud->getPoint(unsigned(idx)), CCVector3d());
 }
 
 void TreeEditTool::onItemPicked(ccHObject* entity, unsigned subEntityID, int, int, const CCVector3&, const CCVector3d&)

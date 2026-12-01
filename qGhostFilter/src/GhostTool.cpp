@@ -1,6 +1,7 @@
 #include "GhostTool.h"
 #include "CCCompat.h"
 #include "ScreenPick.h"
+#include "SlamClip.h"
 #include "CrossMapDialog.h"
 #include "GhostUtil.h"
 
@@ -168,6 +169,21 @@ GhostTool::GhostTool(ccMainAppInterface* app, QWidget* parent)
 	rowList->addWidget(m_btnZoom);
 	lList->addLayout(rowList);
 	main->addWidget(gList);
+
+	// permanent height clip shared with SLAM vectorization (e.g. hide the ceiling above a mirror)
+	auto* gClip = new QGroupBox(QString::fromUtf8("Orez výšky (spoločný so SLAM vektorizáciou)"));
+	gClip->setCheckable(true);
+	gClip->setChecked(slamclip::active());
+	auto* lClip = new QVBoxLayout(gClip);
+	m_clipPanel = new slamclip::Panel(m_app, [this](int mode) {
+		m_clipPick = mode;
+		m_app->dispToConsole(tag() + (mode == 3 ? QString::fromUtf8("Klikni na podlahu podlažia – orez sa nastaví okolo nej.")
+		                                        : QString::fromUtf8("Klikni bod, ktorého výška bude %1 orezu.").arg(mode == 1 ? "vrch" : "spodok")));
+	});
+	lClip->addWidget(m_clipPanel);
+	m_clipPanel->setVisible(gClip->isChecked());
+	connect(gClip, &QGroupBox::toggled, m_clipPanel, &QWidget::setVisible);
+	main->addWidget(gClip);
 
 	m_status = new QLabel;
 	m_status->setWordWrap(true);
@@ -568,6 +584,17 @@ void GhostTool::onClick(int x, int y)
 {
 	if (!m_cloud || m_mapOpen)
 		return;
+	if (m_clipPick) // this click sets the height clip
+	{
+		CCVector3d C;
+		if (slamkit::depthPick(m_associatedWin, x, y, C))
+		{
+			const int mode = m_clipPick;
+			m_clipPick = 0;
+			m_clipPanel->takeClick(mode, m_cloud->toGlobal3d(C).z);
+		}
+		return;
+	}
 	if (m_planeType->currentIndex() == P_LINE)
 	{
 		CCVector3d P;
