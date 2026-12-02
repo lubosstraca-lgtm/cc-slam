@@ -108,6 +108,31 @@ std::vector<uint8_t> deflateTile(const uint8_t* data, size_t size)
 		return {};
 	return std::vector<uint8_t>(z.begin() + 4, z.end());
 }
+
+//! automated test (no dialogs): SLAMKIT_XRAY_TEST="area;resolution;format;path" (area 0 view,
+//! 1 selected, 2 all clouds; format 0 GeoTIFF, 1 PNG, 2 JPEG, 3 PNG tiles); warnings go to stderr
+bool testSpec(int& area, double& res, int& format, QString& path)
+{
+	const QStringList t = QString::fromLocal8Bit(qgetenv("SLAMKIT_XRAY_TEST")).split(';');
+	if (t.size() < 4)
+		return false;
+	area = t[0].toInt(), res = t[1].toDouble(), format = t[2].toInt(), path = t[3];
+	return true;
+}
+
+void xwarn(QWidget* parent, const QString& text)
+{
+	int a, f;
+	double r;
+	QString p;
+	if (testSpec(a, r, f, p))
+	{
+		fprintf(stderr, "[X-ray test] WARNING: %s\n", text.toUtf8().constData());
+		ccLog::Warning("[X-ray] " + text);
+		return;
+	}
+	QMessageBox::warning(parent, "X-ray", text);
+}
 } // namespace
 
 void xrayExportGeoImage(QWidget* parent)
@@ -115,7 +140,7 @@ void xrayExportGeoImage(QWidget* parent)
 	ccGLWindowInterface* win = xrayExportWindow();
 	if (!win)
 	{
-		QMessageBox::warning(parent, "X-ray", QString::fromUtf8("Nie je otvorené 3D okno."));
+		xwarn(parent, QString::fromUtf8("Nie je otvorené 3D okno."));
 		return;
 	}
 	// clouds: the shift of the first displayed cloud gives the global coordinates (a job shares one)
@@ -138,7 +163,7 @@ void xrayExportGeoImage(QWidget* parent)
 	CCVector3d tl, tr, bl;
 	if (!viewCorners(win, ref, tl, tr, bl))
 	{
-		QMessageBox::warning(parent, "X-ray", QString::fromUtf8("Export funguje len v ortografickom pohľade.\n"
+		xwarn(parent, QString::fromUtf8("Export funguje len v ortografickom pohľade.\n"
 		                                                        "Vypni perspektívu (Display → Projection / klávesa F3)."));
 		return;
 	}
@@ -226,7 +251,18 @@ void xrayExportGeoImage(QWidget* parent)
 	QObject::connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
 	QObject::connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
 	form->addRow(bb);
-	if (dlg.exec() != QDialog::Accepted)
+	int tArea = 0, tFormat = 0;
+	double tRes = 0;
+	QString tPath;
+	const bool test = testSpec(tArea, tRes, tFormat, tPath);
+	if (test)
+	{
+		area->setCurrentIndex(tArea);
+		res->setValue(tRes);
+		fmt->setCurrentIndex(tFormat);
+		fprintf(stderr, "[X-ray test] extent %s\n", info->text().toUtf8().constData());
+	}
+	else if (dlg.exec() != QDialog::Accepted)
 		return;
 	const Extent E = extentOf();
 	const double r = res->value();
@@ -240,15 +276,16 @@ void xrayExportGeoImage(QWidget* parent)
 	const qint64 W = qint64(std::ceil((E.x1 - E.x0) / r)), H = qint64(std::ceil((E.y1 - E.y0) / r));
 	if ((format == 1 || format == 2) && double(W) * double(H) > kMaxSingle)
 	{
-		QMessageBox::warning(parent, "X-ray", QString::fromUtf8("Na jeden obraz je to priveľa – použi GeoTIFF alebo PNG dlaždice."));
+		xwarn(parent, QString::fromUtf8("Na jeden obraz je to priveľa – použi GeoTIFF alebo PNG dlaždice."));
 		return;
 	}
 	if (W > 4000000 || H > 4000000)
 		return;
 
 	static const char* ext[] = {"tif", "png", "jpg", "png"};
-	const QString path = QFileDialog::getSaveFileName(parent, QString::fromUtf8("Uložiť obraz"), st.value("dir").toString() + "/xray." + ext[format],
-	                                                  QString("*.%1").arg(ext[format]));
+	const QString path = test ? tPath
+	                          : QFileDialog::getSaveFileName(parent, QString::fromUtf8("Uložiť obraz"), st.value("dir").toString() + "/xray." + ext[format],
+	                                                         QString("*.%1").arg(ext[format]));
 	if (path.isEmpty())
 		return;
 	st.setValue("dir", QFileInfo(path).absolutePath());
@@ -265,7 +302,7 @@ void xrayExportGeoImage(QWidget* parent)
 #endif
 		if (!f || !tiff.open(f, uint32_t(W), uint32_t(H), kTile, comp->isChecked() ? xraytiff::Deflate(deflateTile) : xraytiff::Deflate{}))
 		{
-			QMessageBox::warning(parent, "X-ray", QString::fromUtf8("Súbor sa nedá vytvoriť: %1").arg(path));
+			xwarn(parent, QString::fromUtf8("Súbor sa nedá vytvoriť: %1").arg(path));
 			return;
 		}
 		tiff.setGeo(E.x0, E.y1, r);
@@ -275,7 +312,7 @@ void xrayExportGeoImage(QWidget* parent)
 		canvas = QImage(int(W), int(H), QImage::Format_RGB888);
 		if (canvas.isNull())
 		{
-			QMessageBox::warning(parent, "X-ray", QString::fromUtf8("Na obraz nie je dosť pamäte – použi GeoTIFF."));
+			xwarn(parent, QString::fromUtf8("Na obraz nie je dosť pamäte – použi GeoTIFF."));
 			return;
 		}
 		canvas.fill(Qt::black);
@@ -333,7 +370,7 @@ void xrayExportGeoImage(QWidget* parent)
 	if (!sized || blockW < kTile || blockH < kTile)
 	{
 		win->setViewportParameters(saved);
-		QMessageBox::warning(parent, "X-ray",
+		xwarn(parent,
 		                     QString::fromUtf8("Blok exportu sa nepodarilo nastaviť (okno %1 × %2 m pri %3 m/px). Skús iné rozlíšenie\n"
 		                                       "alebo vypni perspektívu (F3).")
 		                         .arg(winW, 0, 'f', 1)
@@ -471,11 +508,14 @@ void xrayExportGeoImage(QWidget* parent)
 		ok = writeWorldFile(worldPath(path), r, 0, 0, -r, E.x0 + 0.5 * r, E.y1 - 0.5 * r);
 	if (!ok || cancelled)
 	{
-		QMessageBox::warning(parent, "X-ray",
+		xwarn(parent,
 		                     cancelled ? QString::fromUtf8("Export prerušený.")
 		                               : QString::fromUtf8("Export zlyhal%1.").arg(format == 0 && !tiff.error().empty() ? ": " + QString::fromStdString(tiff.error()) : QString()));
 		return;
 	}
+	if (test)
+		fprintf(stderr, "[X-ray test] OK %lld x %lld px, %d blocks (%d x %d px), extent %.3f %.3f %.3f %.3f\n", (long long)W, (long long)H, nbx * nby, blockW, blockH,
+		        E.x0, E.y0, E.x1, E.y1);
 	ccLog::Print(QString::fromUtf8("[X-ray] Export %1 × %2 px, %3 m/px, %4 blokov%5: %6")
 	                 .arg(W)
 	                 .arg(H)
