@@ -296,6 +296,15 @@ ALT = [
 ]
 
 
+def g_pano(d, c):
+    # panoráma 2:1 (obzor, stĺp) s čiarou výkresu a výsekom pohľadu
+    d.rectangle(P([(4, 14), (60, 42)]), fill=c.S, outline=c.F, width=LW(2.5))
+    d.line(P([(4, 33), (16, 27), (26, 31), (38, 22), (50, 29), (60, 26)]), fill=c.F, width=LW(2))
+    d.line(P([(44, 17), (44, 40)]), fill=c.F, width=LW(2))
+    d.line(P([(8, 39), (30, 35), (56, 39)]), fill=c.A, width=LW(3))
+    d.polygon(P([(32, 62), (20, 46), (44, 46)]), fill=c.F)
+
+
 ICONS = [  # path, group, glyph, label
     ('qSlamNormals/images/icon.png', 'proc', g_normals, 'SLAM normály'),
     ('qSlamGround/images/icon.png', 'proc', g_ground_house, 'Klasifikácia terénu'),
@@ -313,6 +322,7 @@ ICONS = [  # path, group, glyph, label
     ('qXRay/images/icon.png', 'view', g_xray_film, 'X-ray'),
     ('qXRay/images/export.png', 'view', g_xray_export_pin, 'Export obrazu X-ray'),
     ('qSlamCheck/images/icon.png', 'check', g_gcp, 'Kontrola na GCP'),
+    ('qSlamPano/images/icon.png', 'view', g_pano, 'Panorámy'),
 ]
 STYLES = [('tile', 'A – farebná dlaždica'), ('line', 'B – priehľadné, farebná kresba'),
           ('cloud', 'C – priehľadné, kresba z bodov'), ('dark', 'D – tmavá dlaždica, farebná kresba')]

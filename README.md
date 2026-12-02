@@ -13,12 +13,13 @@ zdieľajú kód (knižnica `slamkit`) a jeden spôsob zápisu výsledkov do mra�
 | **X-ray** (`QXRAY_PLUGIN`) | Display → Shaders → X-ray | röntgenový pohľad, export obrazu s world súborom | [docs/xray.md](docs/xray.md) |
 | **TreeSeg** (`QTREESEG_PLUGIN`) | Plugins → TreeSeg | segmentácia stromov, DXF, PDF | [docs/treeseg.md](docs/treeseg.md) |
 | **SLAM kontrola** (`QSLAMCHECK_PLUGIN`) | Plugins → SLAM kontrola | kontrola na GCP: stred šachovnice / značky z intenzity, 1D/2D/3D, protokol | [docs/check.md](docs/check.md) |
+| **SLAM panorámy** (`QSLAMPANO_PLUGIN`) | Plugins → SLAM panorámy | prehliadač panorám z OmniSLAM prepojený s 3D, DXF a čiary v panoráme so zákrytom, meranie | [docs/pano.md](docs/pano.md) |
 
 ## Kde sú nástroje v CloudCompare
 
 Všetky SLAM pluginy sú pohromade na troch miestach (vytvorí ich ktorýkoľvek nainštalovaný plugin):
 
-- **Menu „SLAM“** v hornej lište (pred *Help*): podmenu Normály, Terén, Ghosty, Vektorizácia, Stromy, Kontrola,
+- **Menu „SLAM“** v hornej lište (pred *Help*): podmenu Normály, Terén, Ghosty, Vektorizácia, Stromy, Kontrola, Panorámy,
   Zobrazenie (X-ray zap./vyp., export obrazu) a prepínače *Panel SLAM* / *Lišta SLAM*.
 - **Lišta „SLAM“** – všetky ikony v jednom rade. Samostatné lišty pluginov sa skryjú a ich ikony sa odstránia zo
   spoločnej lišty *Plugins* (vrátiť: v paneli zaškrtnúť „Ikony aj v pôvodných lištách pluginov“ a reštartovať).
@@ -57,6 +58,7 @@ Pole a metadáta mračna, ktoré pluginy zapisujú a čítajú:
 | `Classification` 3–5 (vegetácia), `TreeID`, `TreeClass` | TreeSeg | – |
 | `Classification` 7 / 18 (šum), `Ghost` | Ghosty | SLAM terén (vynechá šum), TreeSeg (šum nie je strom) |
 | *Orez výšky* (lišta, Spodok / Vrch / podlažie ▲▼) | SLAM vektorizácia, Ghosty, editor stromov | všetky pluginy (klikanie cez hĺbku obrazu), X-ray |
+| polyline v DB (DXF z *File → Open*, hrany, línie, stromy) | SLAM vektorizácia, TreeSeg, CloudCompare | SLAM panorámy (kreslí ich do panorámy so zákrytom podľa mračna) |
 | profil zákazky – metadáta `Slam.Profile` | ktorýkoľvek plugin (výber hore v dialógu) | SLAM terén, vektorizácia, TreeSeg, Ghosty, SLAM kontrola |
 
 **Profil zákazky** (Interiér / Exteriér / Les / Záhrada) je hore v dialógoch pluginov, uloží sa do mračna a
@@ -71,7 +73,7 @@ nástrojov nemaže mračno, trajektória a GPS čas sa hľadajú rovnako (pole `
 
 ```
 slamkit/          spoločný kód (core = čisté C++, cc = CloudCompare / Qt), slamkit.cmake
-qSlamNormals/  qSlamGround/  qSlamVector/  qGhostFilter/  qXRay/  qTreeSeg/  qSlamCheck/    pluginy
+qSlamNormals/  qSlamGround/  qSlamVector/  qGhostFilter/  qXRay/  qTreeSeg/  qSlamCheck/  qSlamPano/    pluginy
 tests/            testy jadier bez CloudCompare: tests/run_all.sh
 docs/             návody k pluginom
 ```

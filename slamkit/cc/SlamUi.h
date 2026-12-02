@@ -19,7 +19,7 @@ namespace slamkit
 namespace ui
 {
 //! adds the actions of a plugin (group = title, order = position: 10 normals, 20 ground, 30 ghosts,
-//! 40 vectorisation, 50 trees, 60 check, 70 display). app may be null (GL plugins): mainWindow is used
+//! 40 vectorisation, 50 trees, 60 check, 65 panoramas, 70 display). app may be null (GL plugins): mainWindow is used
 void addActions(ccMainAppInterface* app, QMainWindow* mainWindow, const QString& group, int order, const QList<QAction*>& actions);
 //! refreshes the panel for the current selection (call from onNewSelection)
 void selectionChanged(ccMainAppInterface* app);
