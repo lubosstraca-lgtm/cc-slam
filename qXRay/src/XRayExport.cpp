@@ -284,12 +284,16 @@ void xrayExportGeoImage(QWidget* parent)
 	// ---- camera: top view, block width = kBlock + 2 margins
 	const ccViewportParameters saved = win->getViewportParameters();
 	win->setView(CC_TOP_VIEW, false);
-	const double camZ = win->getViewportParameters().getCameraCenter().z;
+	// move the view over (gx, gy) keeping the focal distance: in CloudCompare the focal distance is
+	// camera z - pivot z, so pivot and camera must not end up at the same height (zero width view)
 	auto aimAt = [&](double gx, double gy) {
+		const ccViewportParameters vp = win->getViewportParameters();
+		const double f = vp.getFocalDistance();
 		CCVector3d L = ref ? ref->toLocal3d(CCVector3d(gx, gy, 0.0)) : CCVector3d(gx, gy, 0.0);
-		L.z = camZ;
+		L.z = vp.getPivotPoint().z;
 		win->setPivotPoint(L, false, false);
-		win->setCameraPos(L);
+		win->setCameraPos(CCVector3d(L.x, L.y, L.z + f));
+		win->setFocalDistance(f);
 	};
 	// size of the view straight from the camera (pixel size x viewport): the GL matrices are only
 	// updated at the next paint, so unprojecting right after a camera change gives nonsense
