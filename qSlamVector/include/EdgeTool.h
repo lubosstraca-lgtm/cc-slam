@@ -390,6 +390,10 @@ private:
 	QDoubleSpinBox* m_trTol = nullptr;
 	QWidget* m_pipePanel = nullptr;
 	QComboBox* m_pipeShape = nullptr; //!< 0 round (cylinder / cone), 1 prism (square column)
+	QCheckBox* m_pipeArms = nullptr;  //!< vertical column: arms at the top (lamp arm, traction cantilever)
+	QCheckBox* m_pipeWires = nullptr; //!< ... and the wires hanging at the ends of the arms
+	//! arms (and wires) of a vertical pole into `holder`; text for the panel
+	QString addPoleArms(ccHObject* holder, const edgecore::Vertex& base, const edgecore::Vertex& top, double radius);
 	QDoubleSpinBox* m_pipeMax = nullptr;
 	QDoubleSpinBox* m_pipeGap = nullptr;
 	QWidget* m_wirePanel = nullptr;

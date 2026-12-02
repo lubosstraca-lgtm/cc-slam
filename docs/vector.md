@@ -184,6 +184,31 @@ v 3D DXF zahustená 3D polylínia (oblúky v nej DXF nepodporuje).
 prichytí (T-spoj); ak sa oba konce stretnú, línia sa uzavrie. Pôvodné línie sa skryjú – odstránenie výsledku
 ich vráti. Platí pre automatické aj ručné línie.
 
+**Spojiť zlomky…** (vedľa napájania): všetky línie vrstvy LINIE – kusy, ktorých konce na seba nadväzujú cez
+medzeru (zadáš najväčšiu, predvolene 2 m), majú rovnaký smer (do 20°) a malé bočné posunutie (obrubník
+prerušený autom), sa spoja do jednej polylínie. Pôvodné kusy sa skryjú, Backspace spojenie vráti.
+
+**Robustnosť sledovania** (nápady z open-source detekcie obrubníkov a terénu – urban_road_filter,
+lidar_curb_detection, Patchwork++, 3DLineDetection):
+- stanica, ktorá odskočí od predpovedanej dráhy viac ako 4-násobok bežnej odchýlky (min. 1,5 cm), sa
+  nevezme (susedná hrana, auto, tieň); tri rovnaké odskoky za sebou sú skutočný posun línie;
+- *Min. zhoda* sa prispôsobuje línii: z mediánu a rozptylu zhody posledných 30 staníc (v šume nižšie, na
+  čistom mračne vyššie – max. o 0,15);
+- hľadanie a prichytenie sa zväčšujú, keď je mračno riedke (ďaleko od trajektórie), až 3-násobne;
+- okraje pruhu farby: prah Otsu z miestneho histogramu (opotrebovaná farba).
+
+**Hrana povrchov + ostrosť hrany:** ak má mračno pole **SN Curvature** (plugin Normály, λ0 / (λ0+λ1+λ2)
+okolia bodu), pri *Sledovať: Hranu povrchov* sa porovnáva aj ostrosť hrany (*Parametre sledovania*,
+predvolene zapnuté). Sledovanie tak prejde aj cez znížený obrubník pri vjazde a v šume drží hranu pevnejšie
+(test: šum 6 mm – bez ostrosti zastaví pri vjazde po 7 m, s ňou prejde 16,5 m, najväčšia odchýlka 1,6 cm).
+
+**Výška obrubníka / schodu:** pri línii na hrane povrchov sa v každej stanici zmeria výška schodu (medián
+povrchu na vyššej strane mínus nižšej, 5–35 cm od hrany). V názve a metadátach línie: *výška 3–15 cm (typ.
+14), znížené: 8,6–11,6 m* – úseky nižšie ako polovica bežnej výšky (min. 6 cm) dlhšie ako 1 m = vjazdy.
+
+**Typ značenia:** po sledovaní pruhu farby sa podľa rozmerov určí *plná* alebo *prerušovaná d / m* (medián
+dĺžky čiar a medzier) a šírka – v názve a v metadátach (`SN_marking`).
+
 ### Editor profilov (nakreslený profil)
 
 *Sledovať: Nakreslený profil → Editor…* Profil prvku so stálym tvarom (obrubník, betónové jersey, zvodidlo)
@@ -229,7 +254,16 @@ pozdĺž osi mení, výsledok je **kužeľ** s priemerom na začiatku a na konci
 
 **Tvar: Hranaté** – klik na zvislú stenu štvorcového / obdĺžnikového stĺpa: natočenie podľa normál stien,
 prierez z rozsahu viditeľných stien (stačia 2 steny), stĺp sa sleduje hore aj dole. Výsledok: obrys päty
-a hlavy (vrstva STLPY) a kváder na kontrolu; v paneli rozmery, výška a natočenie. Rúry tenšie ako ~5 cm sú na hranici možností (pracovné mračno 2 cm).
+a hlavy (vrstva STLPY) a kváder na kontrolu; v paneli rozmery, výška a natočenie.
+
+**Výložníky** (*Zvislý stĺp: aj výložníky*, predvolene zapnuté): pri zvislom stĺpe (okrúhlom aj hranatom) sa
+okolo vrchu (3 m pod ním až 1 m nad ním) hľadajú ramená – výložník lampy, konzola / výložník trakčného
+vedenia. Rameno je smer v pôdoryse obsadený bodmi súvisle od stĺpa von; vodiče, ktoré ho na konci križujú,
+ho nezastavia. Výsledok: os ramena (vrstva VYLOZNIKY), dĺžka, smer (azimut od severu), výška konca nad pätou
+a najnižší bod pri konci (bod uchytenia troleje). **… a vodiče na konci výložníka:** od najnižšieho bodu
+(trolejový drôt) a od najvyššieho pri konci (nosné lano) sa sledujú vodiče ako nástrojom *Vodiče*; vezmú sa
+len vodiče dlhšie ako 10 m, ktoré idú naprieč ramenom. Test: lampa 2 m pod 30° – 2,2 m (s hlavou svietidla),
+30°; trakčný stĺp 3,1 m pod 90°, trolej 5,60 m nájdená na 50 m. Rúry tenšie ako ~5 cm sú na hranici možností (pracovné mračno 2 cm).
 
 ## Odchýlky od roviny
 

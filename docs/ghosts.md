@@ -57,6 +57,10 @@ Plugin je súčasťou balíka SLAM pluginov – návod na inštaláciu je v [REA
    - **Zrkadlá tohto mračna** – zoznam všetkých zrkadiel (aj z predchádzajúcich relácií) s počtom bodov
      a rozmerom. **Zmazať vybrané** (viac naraz cez Ctrl / Shift): body prestanú byť ghostami, vráti sa
      im pôvodná trieda a obrysy sa zmažú. **Ukázať** / dvojklik priblíži zrkadlo v 3D okne.
+   - **Odrazy pod terénom…** – body hlbšie pod terénom (predvolene 0,15 m) sú odrazy v mokrej vozovke,
+     kaluži alebo skle pri zemi; voliteľne len tmavé (intenzita pod 60 % mediánu terénu). Nepotrebuje
+     trajektóriu, ale potrebuje pole *HeightAboveGround* z Klasifikácie terénu. V zozname je to jedna
+     položka „Odrazy pod terénom“ – dá sa zmazať ako zrkadlo (nápad: Patchwork++, reflected noise removal).
    - **Späť (Ctrl+Z)** zmaže posledné zrkadlo z tejto relácie.
    - **Rozdeliť** vytvorí mračná *čisté* a *ghosty* a pôvodné skryje.
    - **Použiť uložené obrysy…** – obrysy zrkadiel z iného mračna (napr. zriedeného, na ktorom sa pracuje

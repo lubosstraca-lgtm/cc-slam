@@ -1,6 +1,7 @@
 #include "EdgeTool.h"
 #include "EdgeExport.h"
 #include "ProfileEditor.h"
+#include "WireCore.h"
 #include "CCCompat.h"
 #include "ProfileView.h"
 #include "SlamClip.h"
@@ -564,6 +565,17 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		m_pipeShape->setToolTip(QString::fromUtf8("Okrúhle: valec sa sleduje pozdĺž osi, postupne sa zužujúci stĺp vyjde ako kužeľ.\n"
 		                                          "Hranaté: prierez = najmenší obdĺžnik zvislých stien pri kliknutí, stĺp sa sleduje hore aj dole."));
 		pf->addRow("Tvar:", m_pipeShape);
+		m_pipeArms = new QCheckBox(QString::fromUtf8("Zvislý stĺp: aj výložníky (lampa, trakčné vedenie)"));
+		m_pipeArms->setToolTip(QString::fromUtf8("Pri zvislom stĺpe sa pri jeho vrchu hľadajú ramená: výložník lampy, konzola / výložník trakčného\n"
+		                                         "vedenia. Výsledok: os ramena (vrstva VYLOZNIKY), dĺžka, smer a výška konca."));
+		m_pipeArms->setChecked(true);
+		m_pipeWires = new QCheckBox(QString::fromUtf8("… a vodiče na konci výložníka (trolej, nosné lano)"));
+		m_pipeWires->setToolTip(QString::fromUtf8("Od konca výložníka sa sledujú vodiče: od najnižšieho bodu (trolejový drôt) a od najvyššieho (nosné lano).\n"
+		                                          "Výsledok je vo vrstve VEDENIE ako pri nástroji Vodiče."));
+		m_pipeWires->setChecked(false);
+		connect(m_pipeArms, &QCheckBox::toggled, m_pipeWires, &QWidget::setEnabled);
+		pf->addRow(m_pipeArms);
+		pf->addRow(m_pipeWires);
 		pf->addRow("Max. priemer:", m_pipeMax);
 		pf->addRow("Premostiť do:", m_pipeGap);
 		pf->addRow(hint("Klikni na rúru (stĺp, zábradlie…): nájde sa valec a sleduje sa pozdĺž osi aj cez kolená. "
@@ -3561,6 +3573,8 @@ void EdgeTool::loadSettings()
 	m_pipeMax->setValue(st.value("pipeMax", m_pipeMax->value()).toDouble());
 	m_pipeGap->setValue(st.value("pipeGap", m_pipeGap->value()).toDouble());
 	m_pipeShape->setCurrentIndex(st.value("pipeShape", 0).toInt());
+	m_pipeArms->setChecked(st.value("pipeArms", true).toBool());
+	m_pipeWires->setChecked(st.value("pipeWires", false).toBool());
 	m_trForceLen->setValue(st.value("trForce", m_trForceLen->value()).toDouble());
 	(st.value("trManual", false).toBool() ? m_trManual : m_trAuto)->setChecked(true);
 	(st.value("trSection", false).toBool() ? m_trPickSection : m_trPickCloud)->setChecked(true);
@@ -3629,6 +3643,8 @@ void EdgeTool::saveSettings() const
 	st.setValue("pipeMax", m_pipeMax->value());
 	st.setValue("pipeGap", m_pipeGap->value());
 	st.setValue("pipeShape", m_pipeShape->currentIndex());
+	st.setValue("pipeArms", m_pipeArms->isChecked());
+	st.setValue("pipeWires", m_pipeWires->isChecked());
 	st.setValue("trForce", m_trForceLen->value());
 	st.setValue("trManual", m_trManual->isChecked());
 	st.setValue("trSection", m_trPickSection->isChecked());
@@ -5844,6 +5860,7 @@ void EdgeTool::makePrism(const float click[3])
 	box->setColor(ccColor::Rgba(120, 200, 255, 255));
 	box->showColors(true);
 	holder->addChild(box);
+	const QString armTxt = addPoleArms(holder, edgecore::Vertex{P.cx, P.cy, P.z0}, edgecore::Vertex{P.cx, P.cy, P.z1}, 0.5 * std::hypot(P.a, P.b));
 	group->addChild(holder);
 	addResult(holder, newGroup, group);
 	pushResult({holder->getUniqueID()}, 7);
@@ -5858,10 +5875,88 @@ void EdgeTool::makePrism(const float click[3])
 	                        .arg(P.z1, 0, 'f', 2)
 	                        .arg(P.angle * 180.0 / M_PI, 0, 'f', 1)
 	                        .arg(P.rms * 1000.0, 0, 'f', 1);
-	setInfo(msg + QString::fromUtf8("<br>Klikni na ďalší stĺp (Backspace = odstrániť posledný)."));
+	setInfo(msg + armTxt + QString::fromUtf8("<br>Klikni na ďalší stĺp (Backspace = odstrániť posledný)."));
 	m_app->dispToConsole(tag() + msg);
 	m_app->updateUI();
 	refresh();
+}
+
+QString EdgeTool::addPoleArms(ccHObject* holder, const edgecore::Vertex& base, const edgecore::Vertex& top, double radius)
+{
+	if (!m_pipeArms || !m_pipeArms->isChecked())
+		return QString();
+	const double dx = top[0] - base[0], dy = top[1] - base[1], dz = top[2] - base[2];
+	if (dz < 1.5 || std::hypot(dx, dy) > 0.15 * dz) // not a standing pole
+		return QString();
+	edgecore::PointSource* src = traceSource();
+	if (!src)
+		return QString();
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	const std::vector<edgecore::PoleArm> arms = edgecore::poleArms(*src, base, top, radius);
+	QStringList txt;
+	int wires = 0;
+	for (size_t k = 0; k < arms.size(); ++k)
+	{
+		const edgecore::PoleArm& A = arms[k];
+		const double tipZ = m_cloud->toGlobal3d(CCVector3d(A.tip[0], A.tip[1], A.tip[2])).z;
+		const double lowZ = m_cloud->toGlobal3d(CCVector3d(A.tipLow[0], A.tipLow[1], A.tipLow[2])).z;
+		const QString name = QString::fromUtf8("Výložník %1: %2 m, smer %3°, koniec %4 m n. m. (nad pätou %5 m)")
+		                         .arg(k + 1)
+		                         .arg(A.length, 0, 'f', 2)
+		                         .arg(std::fmod(450.0 - A.azimuthDeg, 360.0), 0, 'f', 0) // like a bearing: from north, clockwise
+		                         .arg(tipZ, 0, 'f', 2)
+		                         .arg(A.tip[2] - base[2], 0, 'f', 2);
+		if (ccPolyline* pl = makePolyline(A.path, false, name, ccColor::Rgba(255, 120, 0, 255), "VYLOZNIKY", *m_cloud))
+		{
+			pl->setWidth(2);
+			pl->setMetaData("SN_armLength", A.length);
+			pl->setMetaData("SN_armTipHeight", A.tip[2] - base[2]);
+			holder->addChild(pl);
+		}
+		txt << QString::fromUtf8("výložník %1 m (koniec %2 m nad pätou, najnižší bod pri konci %3 m n. m.)")
+		           .arg(A.length, 0, 'f', 2)
+		           .arg(A.tip[2] - base[2], 0, 'f', 2)
+		           .arg(lowZ, 0, 'f', 2);
+		if (m_pipeWires && m_pipeWires->isChecked() && A.length > 1.0)
+		{
+			// wires at the end: from the lowest point (contact wire) and from the highest one near the
+			// end (messenger); a wire must run across the arm, not along it
+			std::vector<edgecore::TracePt> near;
+			src->query(A.tip, 1.0, near);
+			edgecore::Vertex high = A.tip;
+			for (const auto& q : near)
+				if (q.z > high[2] && std::hypot(q.x - A.tip[0], q.y - A.tip[1]) < 0.6)
+					high = {q.x, q.y, q.z};
+			const double ax = (A.tip[0] - A.root[0]) / std::max(1e-6, A.length), ay = (A.tip[1] - A.root[1]) / std::max(1e-6, A.length);
+			std::vector<edgecore::WireResult> got;
+			for (const edgecore::Vertex& seed : {A.tipLow, high})
+			{
+				edgecore::WireParams wp;
+				wp.radius = m_wireRadius->value();
+				wp.maxGap = m_wireGap->value();
+				const edgecore::WireResult W = edgecore::traceWire(*src, seed, wp);
+				if (!W.ok || W.curve.size() < 2 || W.sMax - W.sMin < 10.0 || std::fabs(W.dirH[0] * ax + W.dirH[1] * ay) > 0.7)
+					continue;
+				bool dup = false;
+				for (const auto& G : got)
+					dup = dup || std::fabs(G.lowest[2] - W.lowest[2]) < 0.15;
+				if (dup)
+					continue;
+				got.push_back(W);
+				++m_wireCounter, ++wires;
+				const double wz = m_cloud->toGlobal3d(CCVector3d(W.lowest[0], W.lowest[1], W.lowest[2])).z;
+				if (ccPolyline* pl = makePolyline(W.curve, false,
+				                                  QString::fromUtf8("Vodič %1 (%2 m, najnižší %3 m n. m.)").arg(m_wireCounter).arg(W.sMax - W.sMin, 0, 'f', 1).arg(wz, 0, 'f', 2),
+				                                  ccColor::Rgba(0, 160, 255, 255), "VEDENIE", *m_cloud))
+					holder->addChild(pl);
+			}
+		}
+	}
+	QApplication::restoreOverrideCursor();
+	if (txt.isEmpty())
+		return QString::fromUtf8("<br>Výložník sa pri vrchu stĺpa nenašiel.");
+	holder->setName(holder->getName() + QString::fromUtf8("  + %1 výložník(y)").arg(arms.size()));
+	return "<br>" + txt.join("<br>") + (wires ? QString::fromUtf8("<br>Vodičov od výložníkov: %1").arg(wires) : QString());
 }
 
 void EdgeTool::makePipe(const float click[3])
@@ -5958,6 +6053,14 @@ void EdgeTool::makePipe(const float click[3])
 		prim->showColors(true);
 		holder->addChild(prim);
 	}
+	// vertical column: arms at its top
+	QString armTxt;
+	if (axis.size() >= 2)
+	{
+		const edgecore::Vertex& lo = axis.front()[2] < axis.back()[2] ? axis.front() : axis.back();
+		const edgecore::Vertex& hi = axis.front()[2] < axis.back()[2] ? axis.back() : axis.front();
+		armTxt = addPoleArms(holder, lo, hi, std::max(rA, rB));
+	}
 	group->addChild(holder);
 	addResult(holder, newGroup, group);
 	pushResult({holder->getUniqueID()}, 7);
@@ -5971,7 +6074,7 @@ void EdgeTool::makePipe(const float click[3])
 	                        .arg(std::max<size_t>(1, axis.size() - 1))
 	                        .arg(P.rms * 1000.0, 0, 'f', 1)
 	                        .arg(stopTxt(P.stopA), stopTxt(P.stopB));
-	setInfo(msg + "<br>Klikni na ďalšiu rúru (Backspace = odstrániť poslednú).");
+	setInfo(msg + armTxt + "<br>Klikni na ďalšiu rúru (Backspace = odstrániť poslednú).");
 	m_app->dispToConsole(tag() + msg);
 	m_app->updateUI();
 	refresh();

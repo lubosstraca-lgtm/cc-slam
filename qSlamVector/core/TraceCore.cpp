@@ -627,4 +627,132 @@ Prism tracePrism(const Index& idx, const float click[3], const PrismParams& p)
 	return R;
 }
 
+
+// =====================================================================================
+// arms of poles
+
+std::vector<PoleArm> poleArms(const PointSource& src, const Vertex& base, const Vertex& top, double poleRadius, const ArmParams& p)
+{
+	std::vector<PoleArm> out;
+	const double z0 = top[2] - p.below, z1 = top[2] + p.above;
+	const double inner = poleRadius + 0.08;
+	const double bin = 0.2;
+	const int nAz = 72, nD = std::max(1, int(std::ceil(p.reach / bin)));
+	// axis in plan at a height (the pole may lean a little)
+	const double H = top[2] - base[2];
+	auto axisAt = [&](double z, double& ax, double& ay) {
+		const double t = std::fabs(H) > 1e-6 ? (z - base[2]) / H : 1.0;
+		ax = base[0] + t * (top[0] - base[0]), ay = base[1] + t * (top[1] - base[1]);
+	};
+	std::vector<TracePt> pts;
+	const Vertex c = {top[0], top[1], 0.5 * (z0 + z1)};
+	src.query(c, std::sqrt(p.reach * p.reach + 0.25 * (z1 - z0) * (z1 - z0)) + 0.2, pts);
+	struct Q
+	{
+		double d, az, x, y, z;
+	};
+	std::vector<Q> Pt;
+	std::vector<int> occ(size_t(nAz) * size_t(nD), 0);
+	for (const TracePt& t : pts)
+	{
+		if (t.z < z0 || t.z > z1)
+			continue;
+		double ax, ay;
+		axisAt(t.z, ax, ay);
+		const double dx = t.x - ax, dy = t.y - ay, d = std::hypot(dx, dy);
+		if (d < inner || d > p.reach)
+			continue;
+		double az = std::atan2(dy, dx);
+		if (az < 0)
+			az += 2 * kPi;
+		Pt.push_back({d, az, t.x, t.y, t.z});
+		const int ia = std::min(nAz - 1, int(az / (2 * kPi) * nAz)), id = std::min(nD - 1, int((d - inner) / bin));
+		++occ[size_t(id) * size_t(nAz) + size_t(ia)];
+	}
+	if (Pt.size() < 10)
+		return out;
+	// directions where something leaves the pole (first 0.6 m)
+	std::vector<int> start(size_t(nAz), 0);
+	for (int ia = 0; ia < nAz; ++ia)
+		for (int id = 0; id < std::min(nD, 3); ++id)
+			start[size_t(ia)] += occ[size_t(id) * size_t(nAz) + size_t(ia)];
+	std::vector<bool> used(size_t(nAz), false);
+	const double wedge = p.wedgeDeg * kPi / 180.0;
+	for (int round = 0; round < 6; ++round)
+	{
+		int best = -1, bestN = 2;
+		for (int ia = 0; ia < nAz; ++ia)
+			if (!used[size_t(ia)] && start[size_t(ia)] > bestN)
+				bestN = start[size_t(ia)], best = ia;
+		if (best < 0)
+			break;
+		// refine the direction: mean azimuth of the points in the sector near the pole
+		double sx = 0, sy = 0;
+		const double az0 = (best + 0.5) * 2 * kPi / nAz;
+		for (const Q& q : Pt)
+			if (q.d < inner + 0.6 && std::fabs(std::remainder(q.az - az0, 2 * kPi)) < wedge)
+				sx += std::cos(q.az), sy += std::sin(q.az);
+		double az = std::atan2(sy, sx);
+		// walk outward: bins of the sector with points (gaps up to 0.4 m), the direction follows
+		std::vector<std::vector<const Q*>> rings(static_cast<size_t>(nD), std::vector<const Q*>());
+		for (const Q& q : Pt)
+		{
+			const double da = std::fabs(std::remainder(q.az - az, 2 * kPi));
+			// the sector narrows in angle with the distance (an arm is ~ 0.1 - 0.3 m wide)
+			if (da < std::max(wedge * std::min(1.0, 0.6 / std::max(q.d, 0.3)), std::atan2(0.25, q.d)))
+				rings[size_t(std::min(nD - 1, int((q.d - inner) / bin)))].push_back(&q);
+		}
+		int last = -1, gap = 0;
+		for (int id = 0; id < nD; ++id)
+		{
+			if (rings[size_t(id)].size() >= 2)
+				last = id, gap = 0;
+			else if (++gap > 2)
+				break;
+		}
+		// mark the sector as used (both for this arm and against picking it again)
+		for (int k = -3; k <= 3; ++k)
+			used[size_t(((best + k) % nAz + nAz) % nAz)] = true;
+		if (last < 0)
+			continue;
+		const double len = inner + (last + 1) * bin;
+		if (len - inner < p.minLength)
+			continue;
+		PoleArm A;
+		for (int id = 0; id <= last; ++id)
+		{
+			auto& R = rings[size_t(id)];
+			if (R.size() < 2)
+				continue;
+			std::vector<double> xs, ys, zs;
+			for (const Q* q : R)
+				xs.push_back(q->x), ys.push_back(q->y), zs.push_back(q->z);
+			auto med = [](std::vector<double>& v) {
+				std::nth_element(v.begin(), v.begin() + std::ptrdiff_t(v.size() / 2), v.end());
+				return v[v.size() / 2];
+			};
+			A.path.push_back({med(xs), med(ys), med(zs)});
+			A.points += R.size();
+		}
+		if (A.path.size() < 2)
+			continue;
+		double ax, ay;
+		axisAt(A.path.front()[2], ax, ay);
+		A.root = {ax, ay, A.path.front()[2]};
+		A.path.insert(A.path.begin(), A.root);
+		A.tip = A.path.back();
+		// lowest point near the end
+		double lowZ = 1e300;
+		for (int id = std::max(0, last - 3); id <= last; ++id)
+			for (const Q* q : rings[size_t(id)])
+				if (q->z < lowZ)
+					lowZ = q->z, A.tipLow = {q->x, q->y, q->z};
+		A.length = std::hypot(A.tip[0] - A.root[0], A.tip[1] - A.root[1]);
+		A.azimuthDeg = std::atan2(A.tip[1] - A.root[1], A.tip[0] - A.root[0]) * 180.0 / kPi;
+		out.push_back(std::move(A));
+	}
+	std::sort(out.begin(), out.end(), [](const PoleArm& a, const PoleArm& b) { return a.length > b.length; });
+	return out;
+}
+
 } // namespace edgecore

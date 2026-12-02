@@ -75,4 +75,30 @@ struct Prism
 //! minimum-area rectangle of the vertical faces around the click, followed up and down slice by slice
 Prism tracePrism(const Index& idx, const float click[3], const PrismParams& p);
 
+
+//! ---------------------------------------------------------------- arms of poles (lamp arm, traction cantilever)
+struct ArmParams
+{
+	double reach = 6.0;     //!< (m) farthest end of an arm from the pole axis
+	double below = 3.0;     //!< (m) arms are searched from this under the pole top ...
+	double above = 1.0;     //!< (m) ... up to this above it
+	double minLength = 0.4; //!< (m) shorter things (brackets, signs on the pole) are not arms
+	double wedgeDeg = 12.0; //!< half width of an arm's direction sector
+};
+struct PoleArm
+{
+	std::vector<Vertex> path; //!< from the pole to the tip (centre of the arm's points every 0.2 m)
+	Vertex root{0, 0, 0};     //!< on the pole axis
+	Vertex tip{0, 0, 0};      //!< far end
+	Vertex tipLow{0, 0, 0};   //!< lowest point near the far end (registration arm / where a wire hangs)
+	double length = 0;        //!< horizontal (m)
+	double azimuthDeg = 0;    //!< direction in plan (deg from +x, counter-clockwise)
+	size_t points = 0;
+};
+//! arms of a vertical pole (axis from `base` to `top`): points around the top grouped by their
+//! direction in plan; an arm is a sector occupied continuously from the pole outward. Wires crossing
+//! the arm far away do not stop it (they occupy all directions only briefly). Idea from rail LiDAR
+//! segmentation (cantilever search from the top of a pole).
+std::vector<PoleArm> poleArms(const PointSource& src, const Vertex& base, const Vertex& top, double poleRadius, const ArmParams& p = {});
+
 } // namespace edgecore

@@ -35,6 +35,12 @@ a výsledok ako terén segmentácie TreeSeg (zdieľaný kód; test v `tests/tree
 predvoľbu nastaví sám. **Vynechať šum** (predvolene zapnuté): body tried 7 a 18
 netvoria model terénu a nikdy nie sú terén.
 
+**Druhá šanca** (predvolene zapnuté; nápad: Patchwork++, temporal ground revert): bunky, ktoré filter okna
+vyradil, ale na prijatý terén nadväzujú plynulo (schod medzi susednými bunkami do 35 % bunky, min. 4 cm),
+sa vrátia do terénu – rampa do garáže, strmý vjazd, okraj svahu. Autá, sokle a lavice nie (majú na okraji
+schod). Vyhladenie modelu nemieša bunky s rozdielom výšky nad *max. schod* (bočná hrana rampy ostane ostrá).
+Test (rampa 20 %, hĺbka 2,4 m): terén vedľa rampy 60 % → 95 %, rampa 96 %, auto a sokel 0 bodov.
+
 *Plugins → SLAM normály → Klasifikácia terénu* pridá polia **SN Ground** (1 = terén) a **SN HAG** (výška nad
 terénom):
 
