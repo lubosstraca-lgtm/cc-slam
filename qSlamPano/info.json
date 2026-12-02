@@ -1,0 +1,16 @@
+{
+	"type" : "Standard",
+	"name" : "SLAM panorámy",
+	"icon" : ":/CC/plugin/qSlamPano/images/icon.png",
+	"description": "Panorama viewer for OmniSLAM scans: stations from camera.csv along the trajectory, interactive look-around window linked with the 3D view, CloudCompare polylines (DXF drawings, SLAM vectorization results) drawn in the panorama with occlusion from the point cloud, point measuring by clicking.",
+	"authors" : [
+		{
+			"name" : "lubosstraca-lgtm"
+		}
+	],
+	"maintainers" : [
+		{
+			"name" : "lubosstraca-lgtm"
+		}
+	]
+}

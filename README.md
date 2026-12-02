@@ -12,6 +12,7 @@ zdieľajú kód (knižnica `slamkit`) a jeden spôsob zápisu výsledkov do mra�
 | **Ghosty** (`QGHOSTFILTER_PLUGIN`) | Plugins → Ghosty | odrazy zo zrkadiel, vody a skla | [docs/ghosts.md](docs/ghosts.md) |
 | **X-ray** (`QXRAY_PLUGIN`) | Display → Shaders → X-ray | röntgenový pohľad, export obrazu s world súborom | [docs/xray.md](docs/xray.md) |
 | **TreeSeg** (`QTREESEG_PLUGIN`) | Plugins → TreeSeg | segmentácia stromov, DXF, PDF | [docs/treeseg.md](docs/treeseg.md) |
+| **SLAM panorámy** (`QSLAMPANO_PLUGIN`) | Plugins → SLAM panorámy | prehliadač panorám z OmniSLAM prepojený s 3D, DXF a čiary v panoráme, meranie | [docs/pano.md](docs/pano.md) |
 
 ## Inštalácia
 
@@ -43,6 +44,7 @@ Pole a metadáta mračna, ktoré pluginy zapisujú a čítajú:
 | `Classification` 3–5 (vegetácia), `TreeID`, `TreeClass` | TreeSeg | – |
 | `Classification` 7 / 18 (šum), `Ghost` | Ghosty | SLAM terén (vynechá šum), TreeSeg (šum nie je strom) |
 | *Orez výšky (stály)* | SLAM vektorizácia | všetky pluginy (klikanie cez hĺbku obrazu), X-ray |
+| polyline v DB (DXF, hrany, línie, TreeSeg, …) | SLAM vektorizácia, TreeSeg, File → Open (DXF) | SLAM panorámy (kreslí ich do panorámy so zákrytom podľa mračna) |
 
 Spoločné správanie: klik do 3D okna sa berie z hĺbky obrazu (okamžite aj pri 10 GB), kláves Delete počas
 nástrojov nemaže mračno, trajektória a GPS čas sa hľadajú rovnako (pole `Gps Time`, mračno s „traj“ v názve).
@@ -51,7 +53,7 @@ nástrojov nemaže mračno, trajektória a GPS čas sa hľadajú rovnako (pole `
 
 ```
 slamkit/          spoločný kód (core = čisté C++, cc = CloudCompare / Qt), slamkit.cmake
-qSlamNormals/  qSlamGround/  qSlamVector/  qGhostFilter/  qXRay/  qTreeSeg/    pluginy
+qSlamNormals/  qSlamGround/  qSlamVector/  qGhostFilter/  qXRay/  qTreeSeg/  qSlamPano/    pluginy
 tests/            testy jadier bez CloudCompare: tests/run_all.sh
 docs/             návody k pluginom
 ```
