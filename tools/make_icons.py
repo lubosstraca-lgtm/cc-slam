@@ -201,6 +201,101 @@ def g_gcp(d, c):
     d.ellipse(P([(cx - 4, cy - 4), (cx + 4, cy + 4)]), outline=c.A, width=LW(2))
 
 
+# ------------------------------------------------------------------ redesigned glyphs (2. 12.)
+def g_ground_house(d, c):
+    # terrain with a house standing on it, points of the cloud above
+    d.polygon(P([(3, 49), (16, 44), (27, 46), (58, 44), (61, 45), (61, 61), (3, 61)]), fill=c.S)
+    d.polygon(P([(27, 46), (27, 24), (43, 9), (59, 24), (59, 44)]), fill=c.P, outline=c.F, width=LW(3))
+    d.rectangle(P([(39, 32), (47, 45)]), fill=c.F)
+    d.line(P([(3, 49), (16, 44), (27, 46), (59, 44), (61, 45)]), fill=c.A, width=LW(4.5))
+    dots(d, [(7, 32), (14, 24), (20, 35), (9, 15), (21, 12), (18, 26)], c.F, 2.4)
+
+
+def plan(d, c, x0, y0, x1, y1, col, w=3):
+    # floor plan: outer walls + inner walls with door gaps
+    d.rectangle(P([(x0, y0), (x1, y1)]), outline=col, width=LW(w))
+    mx = x0 + (x1 - x0) * 0.45; my = y0 + (y1 - y0) * 0.55
+    d.line(P([(mx, y0), (mx, my - 5)]), fill=col, width=LW(w * 0.8))
+    d.line(P([(mx, my + 3), (mx, y1)]), fill=col, width=LW(w * 0.8))
+    d.line(P([(x0, my), (mx - 6, my)]), fill=col, width=LW(w * 0.8))
+    d.line(P([(mx, my), (x1 - 7, my)]), fill=col, width=LW(w * 0.8))
+
+
+def g_xray_film(d, c):
+    # X-ray 1: the building seen through from above, walls glowing on a film
+    d.rounded_rectangle(P([(5, 5), (59, 59)]), radius=6 * S, fill=c.S, outline=c.F, width=LW(2.5))
+    plan(d, c, 13, 14, 51, 50, c.A, 3.2)
+    dots(d, [(20, 22), (24, 40), (40, 24), (46, 42), (30, 30)], c.F, 1.4)
+
+
+def g_xray_layers(d, c):
+    # X-ray 2: floors stacked, the walls seen through all of them
+    for k, col in ((2, c.S), (1, c.S), (0, c.P)):
+        y = 14 + k * 12
+        d.polygon(P([(6, y + 10), (32, y), (58, y + 10), (32, y + 20)]), fill=col, outline=c.F, width=LW(2))
+    d.line(P([(19, 19), (19, 43)]), fill=c.A, width=LW(3))
+    d.line(P([(45, 19), (45, 43)]), fill=c.A, width=LW(3))
+    d.line(P([(19, 19), (32, 24), (45, 19)]), fill=c.A, width=LW(3))
+
+
+def g_xray_export_pin(d, c):
+    # export 1: plan image + map pin = georeferenced raster
+    d.rectangle(P([(5, 10), (47, 52)]), fill=c.S, outline=c.F, width=LW(2.5))
+    plan(d, c, 11, 16, 41, 46, c.F, 2.3)
+    d.pieslice(P([(40, 26), (60, 46)]), 180, 360, fill=c.A)
+    d.polygon(P([(40, 36), (60, 36), (50, 58)]), fill=c.A)
+    d.ellipse(P([(46, 32), (54, 40)]), fill=c.P if c.P[3] > 200 else (255, 255, 255, 255))
+
+
+def g_xray_export_tiles(d, c):
+    # export 2: the plan cut into raster tiles + arrow out
+    for i in range(2):
+        for j in range(2):
+            x0 = 5 + i * 21; y0 = 5 + j * 21
+            d.rectangle(P([(x0, y0), (x0 + 19, y0 + 19)]), fill=c.S, outline=c.F, width=LW(2))
+    plan(d, c, 10, 10, 38, 38, c.F, 2)
+    arrow(d, 38, 38, 55, 55, c.A, 4, 8)
+
+
+def g_pipe_elbow(d, c):
+    # pipe with an elbow + a square column
+    d.rectangle(P([(6, 8), (20, 44)]), fill=c.S, outline=c.F, width=LW(2.5))
+    d.pieslice(P([(6, 30), (34, 58)]), 90, 180, fill=c.S, outline=c.F, width=LW(2.5))
+    d.rectangle(P([(20, 44), (40, 58)]), fill=c.S, outline=c.F, width=LW(2.5))
+    d.line(P([(13, 6), (13, 44)]), fill=c.A, width=LW(2))
+    d.arc(P([(13, 37), (27, 51)]), 90, 180, fill=c.A, width=LW(2))
+    d.line(P([(20, 51), (42, 51)]), fill=c.A, width=LW(2))
+    # square column (isometric)
+    d.polygon(P([(44, 12), (52, 8), (60, 12), (52, 16)]), fill=c.P, outline=c.F, width=LW(2))
+    d.polygon(P([(44, 12), (52, 16), (52, 50), (44, 46)]), fill=c.S, outline=c.F, width=LW(2))
+    d.polygon(P([(60, 12), (52, 16), (52, 50), (60, 46)]), fill=c.S, outline=c.F, width=LW(2))
+
+
+def g_columns(d, c):
+    # round (tapering) column + square column, axes as the result
+    d.polygon(P([(8, 12), (28, 12), (25, 52), (11, 52)]), fill=c.S)
+    d.line(P([(8, 12), (11, 52)]), fill=c.F, width=LW(2.5))
+    d.line(P([(28, 12), (25, 52)]), fill=c.F, width=LW(2.5))
+    d.ellipse(P([(8, 7), (28, 17)]), fill=c.P, outline=c.F, width=LW(2.5))
+    d.arc(P([(11, 48), (25, 56)]), 0, 180, fill=c.F, width=LW(2.5))
+    d.line(P([(18, 4), (18, 60)]), fill=c.A, width=LW(2.5))
+    d.polygon(P([(36, 14), (46, 9), (56, 14), (46, 19)]), fill=c.P, outline=c.F, width=LW(2))
+    d.polygon(P([(36, 14), (46, 19), (46, 56), (36, 51)]), fill=c.S, outline=c.F, width=LW(2))
+    d.polygon(P([(56, 14), (46, 19), (46, 56), (56, 51)]), fill=c.S, outline=c.F, width=LW(2))
+    d.line(P([(46, 4), (46, 60)]), fill=c.A, width=LW(2.5))
+
+
+ALT = [
+    ('Klasifikácia terénu – s domom', 'proc', g_ground_house),
+    ('X-ray 1 – pôdorys „presvietený“', 'view', g_xray_film),
+    ('X-ray 2 – podlažia nad sebou', 'view', g_xray_layers),
+    ('Export X-ray 1 – obraz + špendlík', 'view', g_xray_export_pin),
+    ('Export X-ray 2 – rastrové dlaždice', 'view', g_xray_export_tiles),
+    ('Potrubia 1 – koleno + hranatý stĺp', 'vec', g_pipe_elbow),
+    ('Potrubia 2 – okrúhly + hranatý stĺp', 'vec', g_columns),
+]
+
+
 ICONS = [  # path, group, glyph, label
     ('qSlamNormals/images/icon.png', 'proc', g_normals, 'SLAM normály'),
     ('qSlamGround/images/icon.png', 'proc', g_ground, 'Klasifikácia terénu'),
@@ -278,19 +373,20 @@ def small(im, n):
     return im.resize((n, n), Image.LANCZOS)
 
 
-def preview(out_dir):
+def preview(out_dir, items=None, name='icons_preview_variants.png'):
+    items = items or [(lab, g, gl) for _, g, gl, lab in ICONS]
     font = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', 13)
     bold = ImageFont.truetype(FONT, 14)
-    lab_w, col_w, row_h, head = 170, 260, 44, 56
-    sheet = Image.new('RGB', (lab_w + col_w * len(STYLES), head + row_h * len(ICONS) + 10), (255, 255, 255))
+    lab_w, col_w, row_h, head = 250, 260, 44, 56
+    sheet = Image.new('RGB', (lab_w + col_w * len(STYLES), head + row_h * len(items) + 10), (255, 255, 255))
     sd = ImageDraw.Draw(sheet)
-    for si, (st, name) in enumerate(STYLES):
+    for si, (st, sname) in enumerate(STYLES):
         x = lab_w + si * col_w
-        sd.text((x + 8, 8), name, font=bold, fill=(20, 20, 20))
+        sd.text((x + 8, 8), sname, font=bold, fill=(20, 20, 20))
         sd.text((x + 8, 30), 'svetlá lišta        tmavá lišta', font=font, fill=(110, 110, 110))
         sd.rectangle([x + 4, head - 4, x + 124, sheet.height - 6], fill=(240, 240, 240))
         sd.rectangle([x + 130, head - 4, x + 250, sheet.height - 6], fill=(45, 45, 48))
-    for ri, (path, group, glyph, label) in enumerate(ICONS):
+    for ri, (label, group, glyph) in enumerate(items):
         y = head + ri * row_h
         sd.text((10, y + 12), label, font=font, fill=(30, 30, 30))
         for si, (st, _) in enumerate(STYLES):
@@ -302,7 +398,7 @@ def preview(out_dir):
                 sheet.paste(b24, (bx + 44, y + 8), b24)
                 b16 = small(im, 16)
                 sheet.paste(b16, (bx + 78, y + 12), b16)
-    p = os.path.join(out_dir, 'icons_preview_variants.png')
+    p = os.path.join(out_dir, name)
     sheet.save(p)
     return p
 
@@ -311,6 +407,20 @@ if __name__ == '__main__':
     target = sys.argv[1]
     if len(sys.argv) > 2 and sys.argv[2] == '--preview':
         print(preview(target))
+    elif len(sys.argv) > 2 and sys.argv[2] == '--big':
+        # alternatives at 64 px in every style (light + dark), for a closer look
+        cols = len(STYLES) * 2
+        sheet = Image.new('RGB', (cols * 80 + 10, len(ALT) * 80 + 10), (255, 255, 255))
+        for ri, (_, g, gl) in enumerate(ALT):
+            for si, (st, _) in enumerate(STYLES):
+                im = small(render(st, g, gl), 64)
+                for k, bg in enumerate(((240, 240, 240), (45, 45, 48))):
+                    x = 10 + (si * 2 + k) * 80; y = 10 + ri * 80
+                    ImageDraw.Draw(sheet).rectangle([x - 6, y - 6, x + 70, y + 70], fill=bg)
+                    sheet.paste(im, (x, y), im)
+        sheet.save(os.path.join(target, 'icons_alt_big.png'))
+    elif len(sys.argv) > 2 and sys.argv[2] == '--alt':
+        print(preview(target, ALT, 'icons_preview_alt.png'))
     else:
         style = sys.argv[2] if len(sys.argv) > 2 else 'tile'
         for path, group, glyph, _ in ICONS:

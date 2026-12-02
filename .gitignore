@@ -3,3 +3,4 @@ build/
 .vs/
 /out/
 icons_preview.png
+icons_preview_*.png
