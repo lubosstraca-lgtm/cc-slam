@@ -5921,10 +5921,10 @@ QString EdgeTool::addPoleArms(ccHObject* holder, const edgecore::Vertex& base, c
 		{
 			// wires at the end: from the lowest point (contact wire) and from the highest one near the
 			// end (messenger); a wire must run across the arm, not along it
-			std::vector<edgecore::TracePt> near;
-			src->query(A.tip, 1.0, near);
+			std::vector<edgecore::TracePt> aroundTip;
+			src->query(A.tip, 1.0, aroundTip);
 			edgecore::Vertex high = A.tip;
-			for (const auto& q : near)
+			for (const auto& q : aroundTip)
 				if (q.z > high[2] && std::hypot(q.x - A.tip[0], q.y - A.tip[1]) < 0.6)
 					high = {q.x, q.y, q.z};
 			const double ax = (A.tip[0] - A.root[0]) / std::max(1e-6, A.length), ay = (A.tip[1] - A.root[1]) / std::max(1e-6, A.length);
