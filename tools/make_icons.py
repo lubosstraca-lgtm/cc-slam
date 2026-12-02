@@ -1,166 +1,320 @@
-import math, sys, os
+# Icons of the SLAM plugins in several styles.
+#   python3 tools/make_icons.py <repo> [style]   -> writes the icons of one style into the plugins
+#   python3 tools/make_icons.py <out_dir> --preview -> preview sheet of all styles (light + dark toolbar)
+# styles: tile (coloured tile, white drawing), line (transparent, coloured drawing),
+#         cloud (transparent, drawing made of points + solid vector accent), dark (dark tile, coloured drawing)
+import math, os, random, sys
 from PIL import Image, ImageDraw, ImageFont
-S=4; N=64; W=N*S
-GROUPS={'proc':(41,98,184),'vec':(214,110,22),'tree':(46,140,62),'view':(120,72,170),'check':(196,48,48)}
-F=lambda sz: ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', sz*S)
-def base(g):
-    c=GROUPS[g]; im=Image.new('RGB',(W,W),c); d=ImageDraw.Draw(im,'RGBA')
-    d.rounded_rectangle([2*S,2*S,W-2*S,W//2],radius=12*S,fill=tuple(min(255,int(v*1.12)) for v in c)+(255,))
-    d.rectangle([2*S,W//2-12*S,W-2*S,W//2],fill=tuple(min(255,int(v*1.12)) for v in c)+(255,))
-    return im,d
-P=lambda pts:[(x*S,y*S) for x,y in pts]
-WH=(255,255,255,255); LW=lambda w:int(w*S)
-def arrow(d,x0,y0,x1,y1,w=3,h=6,col=WH):
-    d.line(P([(x0,y0),(x1,y1)]),fill=col,width=LW(w))
-    a=math.atan2(y1-y0,x1-x0)
-    d.polygon(P([(x1+h*math.cos(a),y1+h*math.sin(a)),(x1+h*math.cos(a+2.3),y1+h*math.sin(a+2.3)),(x1+h*math.cos(a-2.3),y1+h*math.sin(a-2.3))]),fill=col)
-def dots(d,pts,r=2.2,col=WH):
-    for x,y in pts: d.ellipse(P([(x-r,y-r),(x+r,y+r)]),fill=col)
-def tree(d,cx,cy,s=1,col=WH):
-    d.rectangle(P([(cx-2*s,cy+6*s),(cx+2*s,cy+18*s)]),fill=col)
-    d.ellipse(P([(cx-13*s,cy-16*s),(cx+13*s,cy+9*s)]),fill=col)
-def icons():
-    out={}
-    # 1 normals
-    im,d=base('proc')
-    pts=[(x,44-10*math.sin((x-10)/44*math.pi)) for x in range(10,55,2)]
-    d.line(P(pts),fill=WH,width=LW(3))
-    for x in (14,24,34,44,52):
-        y=44-10*math.sin((x-10)/44*math.pi); dy=-10*math.cos((x-10)/44*math.pi)*math.pi/44
-        n=(dy,-1); l=math.hypot(*n); arrow(d,x,y,x+13*n[0]/l,y+13*n[1]/l,2.5,5)
-    out['qSlamNormals/images/icon.png']=im
-    # 2 ground
-    im,d=base('proc')
-    d.polygon(P([(8,46),(20,40),(32,44),(44,36),(56,40),(56,56),(8,56)]),fill=(255,255,255,120))
-    d.line(P([(8,46),(20,40),(32,44),(44,36),(56,40)]),fill=WH,width=LW(3.5))
-    dots(d,[(14,30),(24,22),(30,32),(40,18),(48,26),(20,12),(52,14),(36,26)],1.8,(255,255,255,170))
-    out['qSlamGround/images/icon.png']=im
-    # 3 ghosts
-    im,d=base('check')
-    d.rectangle(P([(29,8),(35,56)]),fill=(220,235,255,255))
-    def ghost(x,col):
-        d.pieslice(P([(x-9,12),(x+9,30)]),180,360,fill=col); d.rectangle(P([(x-9,21),(x+9,40)]),fill=col)
-        for k in range(3): d.polygon(P([(x-9+6*k,40),(x-6+6*k,45),(x-3+6*k,40)]),fill=col)
-    ghost(17,WH); ghost(47,(255,255,255,90))
-    out['qGhostFilter/images/icon.png']=im
-    # 4 planes / shapes (vector edge)
-    im,d=base('vec')
-    top=P([(32,10),(54,21),(32,32),(10,21)]); d.polygon(top,fill=(255,255,255,235))
-    d.polygon(P([(10,21),(32,32),(32,56),(10,44)]),fill=(255,255,255,150))
-    d.polygon(P([(54,21),(32,32),(32,56),(54,44)]),fill=(255,255,255,90))
-    d.line(P([(32,32),(32,56)]),fill=(255,230,60,255),width=LW(3.5))
-    d.line(P([(10,21),(32,32),(54,21)]),fill=(255,230,60,255),width=LW(3.5))
-    out['qSlamVector/images/edge.png']=im
-    # 5 line tracing
-    im,d=base('vec')
-    path=[(8,52),(18,44),(28,40),(38,32),(48,20)]
-    d.line(P(path),fill=WH,width=LW(3)); 
-    d.line(P([(x+5,y+5) for x,y in path]),fill=(255,255,255,140),width=LW(2))
-    arrow(d,48,20,55,11,3,6)
-    # small profile glyph
-    d.line(P([(9,12),(9,22),(14,22),(14,16),(24,16)]),fill=(255,230,60,255),width=LW(2.5))
-    out['qSlamVector/images/line.png']=im
-    # 6 pipes / columns
-    im,d=base('vec')
-    d.rectangle(P([(20,14),(44,50)]),fill=(255,255,255,200))
-    d.ellipse(P([(20,44),(44,56)]),fill=(255,255,255,200))
-    d.ellipse(P([(20,8),(44,20)]),fill=WH,outline=(255,230,60,255),width=LW(2))
-    d.line(P([(32,6),(32,58)]),fill=(255,230,60,255),width=LW(2))
-    out['qSlamVector/images/pipe.png']=im
-    # 7 deviations
-    im,d=base('check')
-    cols=[(60,90,230),(90,170,250),(120,220,120),(250,220,70),(240,120,50),(220,40,40)]
+
+S = 4; N = 64; W = N * S
+GROUPS = {'proc': (41, 98, 184), 'vec': (214, 110, 22), 'tree': (46, 140, 62), 'view': (120, 72, 170), 'check': (196, 48, 48)}
+AMBER = (240, 180, 0)
+FONT = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
+P = lambda pts: [(x * S, y * S) for x, y in pts]
+LW = lambda w: max(1, int(w * S))
+NONE = (0, 0, 0, 0)
+
+
+def lighten(c, f):
+    return tuple(int(v + (255 - v) * f) for v in c)
+
+
+def darken(c, f):
+    return tuple(int(v * (1 - f)) for v in c)
+
+
+class Pal:
+    pass
+
+
+def palette(style, g):
+    c = GROUPS[g]; p = Pal()
+    if style == 'tile':
+        p.F = (255, 255, 255, 255); p.S = (255, 255, 255, 115); p.A = AMBER + (255,); p.P = (255, 255, 255, 255); p.T = c + (255,)
+    elif style == 'dark':
+        f = lighten(c, 0.35)
+        p.F = f + (255,); p.S = f + (95,); p.A = AMBER + (255,); p.P = f + (60,); p.T = f + (255,)
+    else:  # line / cloud: transparent
+        f = lighten(c, 0.08)  # still dark enough on a light toolbar, readable on a dark one
+        acc = (30, 120, 220) if g == 'vec' else (235, 150, 0)
+        p.F = f + (255,); p.S = f + (80,); p.A = acc + (255,); p.P = f + (45,); p.T = f + (255,)
+    return p
+
+
+# ------------------------------------------------------------------ drawing helpers
+def arrow(d, x0, y0, x1, y1, col, w=3, h=6):
+    d.line(P([(x0, y0), (x1, y1)]), fill=col, width=LW(w))
+    a = math.atan2(y1 - y0, x1 - x0)
+    d.polygon(P([(x1 + h * math.cos(a), y1 + h * math.sin(a)), (x1 + h * math.cos(a + 2.3), y1 + h * math.sin(a + 2.3)),
+                 (x1 + h * math.cos(a - 2.3), y1 + h * math.sin(a - 2.3))]), fill=col)
+
+
+def dots(d, pts, col, r=2.2):
+    for x, y in pts:
+        d.ellipse(P([(x - r, y - r), (x + r, y + r)]), fill=col)
+
+
+def tree(d, cx, cy, col, s=1.0):
+    d.rectangle(P([(cx - 2 * s, cy + 6 * s), (cx + 2 * s, cy + 18 * s)]), fill=col)
+    d.ellipse(P([(cx - 13 * s, cy - 16 * s), (cx + 13 * s, cy + 9 * s)]), fill=col)
+
+
+def text(d, x, y, t, size, col):
+    d.text((x * S, y * S), t, font=ImageFont.truetype(FONT, size * S), fill=col, anchor='mm')
+
+
+# ------------------------------------------------------------------ glyphs (64 x 64 units)
+def g_normals(d, c):
+    pts = [(x, 46 - 12 * math.sin((x - 8) / 48 * math.pi)) for x in range(8, 57, 2)]
+    d.line(P(pts), fill=c.F, width=LW(3.5))
+    for x in (12, 22, 32, 42, 52):
+        y = 46 - 12 * math.sin((x - 8) / 48 * math.pi)
+        dy = -12 * math.cos((x - 8) / 48 * math.pi) * math.pi / 48
+        l = math.hypot(dy, -1)
+        arrow(d, x, y, x + 15 * dy / l, y - 15 / l, c.A, 2.5, 5)
+
+
+def g_ground(d, c):
+    d.polygon(P([(6, 46), (20, 38), (32, 43), (44, 34), (58, 39), (58, 58), (6, 58)]), fill=c.S)
+    d.line(P([(6, 46), (20, 38), (32, 43), (44, 34), (58, 39)]), fill=c.A, width=LW(4))
+    dots(d, [(14, 28), (24, 20), (31, 30), (41, 15), (49, 24), (19, 10), (54, 12), (36, 22), (10, 18)], c.F, 2.2)
+
+
+def g_ghosts(d, c):
+    d.rectangle(P([(29, 6), (35, 58)]), fill=c.A)
+
+    def ghost(x, col):
+        d.pieslice(P([(x - 10, 12), (x + 10, 32)]), 180, 360, fill=col)
+        d.rectangle(P([(x - 10, 22), (x + 10, 42)]), fill=col)
+        for k in range(3):
+            d.polygon(P([(x - 10 + 7 * k, 42), (x - 6.5 + 7 * k, 48), (x - 3 + 7 * k, 42)]), fill=col)
+    ghost(16, c.F)
+    ghost(48, c.S)
+
+
+def g_edge(d, c):
+    d.polygon(P([(32, 8), (56, 20), (32, 32), (8, 20)]), fill=c.S)
+    d.polygon(P([(8, 20), (32, 32), (32, 58), (8, 45)]), fill=c.S)
+    d.polygon(P([(56, 20), (32, 32), (32, 58), (56, 45)]), fill=c.S)
+    d.line(P([(8, 20), (32, 8), (56, 20), (56, 45), (32, 58), (8, 45), (8, 20)]), fill=c.F, width=LW(2.5))
+    d.line(P([(8, 20), (32, 32), (56, 20)]), fill=c.A, width=LW(4))
+    d.line(P([(32, 32), (32, 58)]), fill=c.A, width=LW(4))
+
+
+def g_line(d, c):
+    # kerb in perspective: two edges, traced line along the foot
+    d.polygon(P([(4, 50), (40, 14), (50, 18), (16, 56)]), fill=c.S)
+    d.line(P([(4, 50), (40, 14)]), fill=c.F, width=LW(2.5))
+    d.line(P([(16, 56), (50, 18)]), fill=c.A, width=LW(4))
+    arrow(d, 44, 25, 57, 11, c.A, 3.5, 7)
+    d.line(P([(8, 8), (8, 20), (15, 20), (15, 13), (27, 13)]), fill=c.F, width=LW(3))
+
+
+def g_pipe(d, c):
+    d.polygon(P([(18, 14), (46, 14), (42, 52), (22, 52)]), fill=c.S)
+    d.line(P([(18, 14), (22, 52)]), fill=c.F, width=LW(3))
+    d.line(P([(46, 14), (42, 52)]), fill=c.F, width=LW(3))
+    d.ellipse(P([(18, 8), (46, 20)]), outline=c.F, width=LW(3))
+    d.arc(P([(22, 47), (42, 57)]), 0, 180, fill=c.F, width=LW(3))
+    d.line(P([(32, 4), (32, 60)]), fill=c.A, width=LW(2.5))
+
+
+def g_dev(d, c):
+    cols = [(60, 90, 230), (90, 170, 250), (120, 220, 120), (250, 220, 70), (240, 120, 50), (220, 40, 40)]
     for i in range(4):
         for j in range(4):
-            v=(i*1.3+j*0.9+ (i*j)%3)/9.0; c=cols[min(5,int(v*6))]
-            x0=10+11*i; y0=10+11*j
-            d.rectangle(P([(x0,y0),(x0+10,y0+10)]),fill=c+(255,))
-    d.rectangle(P([(10,10),(54,54)]),outline=WH,width=LW(2))
-    out['qSlamVector/images/dev.png']=im
-    # 8 height clip
-    im,d=base('view')
-    d.rectangle(P([(10,22),(54,42)]),fill=(255,255,255,90))
-    dots(d,[(16,32),(24,28),(30,36),(38,30),(46,34),(50,27)],2,WH)
-    dots(d,[(18,12),(34,10),(46,52),(22,54)],1.6,(255,255,255,110))
-    d.line(P([(6,22),(58,22)]),fill=(255,230,60,255),width=LW(3)); d.line(P([(6,42),(58,42)]),fill=(255,230,60,255),width=LW(3))
-    out['qSlamVector/images/clip.png']=im
-    # 9 DXF export
-    im,d=base('vec')
-    d.polygon(P([(14,8),(40,8),(50,18),(50,56),(14,56)]),fill=WH)
-    d.polygon(P([(40,8),(40,18),(50,18)]),fill=(230,200,170,255))
-    d.text((32*S,40*S),"DXF",font=F(11),fill=GROUPS['vec']+(255,),anchor='mm')
-    d.line(P([(19,22),(32,16),(44,24)]),fill=GROUPS['vec']+(255,),width=LW(2.5))
-    out['qSlamVector/images/dxf.png']=im
-    # 10 tree segmentation
-    im,d=base('tree')
-    tree(d,22,26,0.85); tree(d,44,24,0.85,(255,255,255,170))
-    d.rectangle(P([(9,9),(35,55)]),outline=(255,230,60,255),width=LW(2.5))
-    out['qTreeSeg/images/icon.png']=im
-    # 11 tree export
-    im,d=base('tree')
-    tree(d,22,26,0.85)
-    d.polygon(P([(38,22),(56,22),(56,50),(38,50)]),fill=WH)
-    d.text((47*S,36*S),"CSV",font=F(7),fill=GROUPS['tree']+(255,),anchor='mm')
-    arrow(d,30,52,44,56,2.5,5,(255,230,60,255))
-    out['qTreeSeg/images/export.png']=im
-    # 12 tree editor
-    im,d=base('tree')
-    tree(d,24,26,0.85)
-    d.polygon(P([(40,52),(36,56),(37,50),(52,30),(56,34)]),fill=(255,230,60,255))
-    out['qTreeSeg/images/edit.png']=im
-    # 13 batch
-    im,d=base('tree')
-    for k,a in ((0,110),(1,170),(2,255)):
-        x=12+k*7; y=10+k*7
-        d.rounded_rectangle(P([(x,y),(x+30,y+30)]),radius=4*S,fill=(255,255,255,a),outline=GROUPS['tree']+(255,),width=LW(1.5))
-    tree(d,41,37,0.55,GROUPS['tree']+(255,))
-    out['qTreeSeg/images/batch.png']=im
-    # 14 xray view
-    im,d=base('view')
-    d.polygon(P([(12,52),(12,24),(32,10),(52,24),(52,52)]),outline=WH,width=LW(3))
-    d.line(P([(12,24),(52,24)]),fill=(255,255,255,140),width=LW(2))
-    d.line(P([(22,36),(42,36)]),fill=(255,255,255,140),width=LW(2))
-    d.line(P([(32,24),(32,52)]),fill=(255,255,255,140),width=LW(2))
-    d.text((32*S,44*S),"X",font=F(14),fill=(255,230,60,255),anchor='mm')
-    out['qXRay/images/icon.png']=im
-    # 15 xray export
-    im,d=base('view')
-    d.rectangle(P([(8,10),(46,44)]),fill=(255,255,255,60),outline=WH,width=LW(2.5))
-    for k in range(3):
-        d.line(P([(8,21+11*k-11+11),(46,21+11*k-11+11)]),fill=(255,255,255,110),width=LW(1))
-        d.line(P([(8+12.7*(k+1),10),(8+12.7*(k+1),44)]),fill=(255,255,255,110),width=LW(1))
-    arrow(d,36,40,52,54,3,6,(255,230,60,255))
-    out['qXRay/images/export.png']=im
-    # 16 GCP
-    im,d=base('check')
-    cx,cy,r=32,32,20
-    for i in range(2):
-        for j in range(2):
-            d.rectangle(P([(cx-r+i*r,cy-r+j*r),(cx+i*r,cy+j*r)]),fill=WH if (i+j)%2==0 else (60,90,200,255))
-    d.rectangle(P([(cx-r,cy-r),(cx+r,cy+r)]),outline=WH,width=LW(2))
-    d.ellipse(P([(cx-3.5,cy-3.5),(cx+3.5,cy+3.5)]),fill=(255,230,60,255))
-    out['qSlamCheck/images/icon.png']=im
-    return out
-root=sys.argv[1]
-ic=icons()
-MASK=Image.new('L',(W,W),0); ImageDraw.Draw(MASK).rounded_rectangle([2*S,2*S,W-2*S,W-2*S],radius=12*S,fill=255)
-for k in ic:
-    a=ic[k].convert('RGBA'); a.putalpha(MASK); ic[k]=a
-for k,im in ic.items():
-    p=os.path.join(root,k); os.makedirs(os.path.dirname(p),exist_ok=True)
-    im.resize((N,N),Image.LANCZOS).save(p)
-# preview sheet
-labels={'qSlamNormals/images/icon.png':'SLAM normály','qSlamGround/images/icon.png':'Klasifikácia terénu','qGhostFilter/images/icon.png':'Ghosty',
-'qSlamVector/images/edge.png':'Roviny a útvary','qSlamVector/images/line.png':'Sledovanie línie','qSlamVector/images/pipe.png':'Potrubia / stĺpy',
-'qSlamVector/images/dev.png':'Odchýlky od roviny','qSlamVector/images/clip.png':'Orez výšky','qSlamVector/images/dxf.png':'Export DXF',
-'qTreeSeg/images/icon.png':'Segmentácia stromov','qTreeSeg/images/export.png':'Export stromov','qTreeSeg/images/edit.png':'Editor stromov',
-'qTreeSeg/images/batch.png':'Dávkové spracovanie','qXRay/images/icon.png':'X-ray','qXRay/images/export.png':'Export obrazu X-ray','qSlamCheck/images/icon.png':'Kontrola na GCP'}
-cols=4; cw,ch=230,130; sheet=Image.new('RGB',(cols*cw,((len(ic)+cols-1)//cols)*ch+10),(246,246,246)); sd=ImageDraw.Draw(sheet)
-f=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',15)
-for i,(k,im) in enumerate(ic.items()):
-    x=(i%cols)*cw; y=(i//cols)*ch+10
-    big=im.resize((64,64),Image.LANCZOS); small=im.resize((24,24),Image.LANCZOS)
-    sheet.paste(big,(x+20,y),big); sheet.paste(small,(x+100,y+20),small)
-    sd.text((x+20,y+74),labels[k],font=f,fill=(30,30,30))
-sheet.save(os.path.join(root,'icons_preview.png'))
-print(len(ic))
+            v = (i * 1.3 + j * 0.9 + (i * j) % 3) / 9.0
+            x0 = 8 + 12 * i; y0 = 8 + 12 * j
+            fill = cols[min(5, int(v * 6))] + (255,) if getattr(c, 'heat', True) else c.F
+            d.rounded_rectangle(P([(x0, y0), (x0 + 11, y0 + 11)]), radius=S * 2, fill=fill)
+    d.rounded_rectangle(P([(6, 6), (58, 58)]), radius=S * 4, outline=c.F, width=LW(2.5))
+
+
+def g_clip(d, c):
+    d.rectangle(P([(8, 23), (56, 41)]), fill=c.S)
+    dots(d, [(14, 32), (22, 28), (29, 36), (37, 30), (45, 35), (51, 27)], c.F, 2.4)
+    dots(d, [(17, 12), (33, 9), (47, 53), (22, 54), (50, 14)], c.S, 1.8)
+    d.line(P([(4, 23), (60, 23)]), fill=c.A, width=LW(3.5))
+    d.line(P([(4, 41), (60, 41)]), fill=c.A, width=LW(3.5))
+
+
+def page(d, c, x0=14, y0=6, x1=50, y1=58):
+    d.polygon(P([(x0, y0), (x1 - 10, y0), (x1, y0 + 10), (x1, y1), (x0, y1)]), fill=c.P, outline=c.F, width=LW(2.5))
+    d.line(P([(x1 - 10, y0), (x1 - 10, y0 + 10), (x1, y0 + 10)]), fill=c.F, width=LW(2))
+
+
+def g_dxf(d, c):
+    page(d, c)
+    d.line(P([(19, 26), (30, 18), (44, 27)]), fill=c.A, width=LW(3))
+    text(d, 32, 44, 'DXF', 11, c.T)
+
+
+def g_treeseg(d, c):
+    tree(d, 21, 27, c.F, 0.85)
+    tree(d, 44, 25, c.S, 0.85)
+    d.rectangle(P([(7, 8), (35, 56)]), outline=c.A, width=LW(2.5))
+
+
+def g_tree_export(d, c):
+    tree(d, 20, 26, c.F, 0.85)
+    page(d, c, 36, 16, 58, 50)
+    text(d, 47, 37, 'CSV', 6, c.T)
+    arrow(d, 26, 54, 40, 56, c.A, 2.5, 5)
+
+
+def g_tree_edit(d, c):
+    tree(d, 24, 26, c.F, 0.85)
+    d.polygon(P([(40, 54), (35, 58), (36, 51), (51, 31), (56, 35)]), fill=c.A)
+
+
+def g_batch(d, c):
+    for k, col in ((0, c.S), (1, c.S), (2, c.F)):
+        x = 10 + k * 8; y = 8 + k * 8
+        d.rounded_rectangle(P([(x, y), (x + 30, y + 30)]), radius=4 * S, outline=col, width=LW(2.5), fill=c.P if k == 2 else None)
+    tree(d, 41, 38, c.A, 0.55)
+
+
+def g_xray(d, c):
+    d.polygon(P([(10, 54), (10, 24), (32, 8), (54, 24), (54, 54)]), fill=c.S, outline=c.F, width=LW(3))
+    for seg in ([(10, 24), (54, 24)], [(20, 38), (44, 38)], [(32, 24), (32, 54)]):
+        d.line(P(seg), fill=c.F, width=LW(1.5))
+    text(d, 32, 44, 'X', 15, c.A)
+
+
+def g_xray_export(d, c):
+    d.rectangle(P([(6, 8), (46, 44)]), fill=c.S, outline=c.F, width=LW(2.5))
+    for k in range(1, 3):
+        d.line(P([(6, 8 + 12 * k), (46, 8 + 12 * k)]), fill=c.F, width=LW(1))
+        d.line(P([(6 + 13.3 * k, 8), (6 + 13.3 * k, 44)]), fill=c.F, width=LW(1))
+    arrow(d, 34, 38, 52, 55, c.A, 3.5, 7)
+
+
+def g_gcp(d, c):
+    cx, cy, r = 32, 32, 20
+    d.rectangle(P([(cx - r, cy - r), (cx, cy)]), fill=c.F)
+    d.rectangle(P([(cx, cy), (cx + r, cy + r)]), fill=c.F)
+    d.rectangle(P([(cx, cy - r), (cx + r, cy)]), fill=c.S)
+    d.rectangle(P([(cx - r, cy), (cx, cy + r)]), fill=c.S)
+    d.rectangle(P([(cx - r, cy - r), (cx + r, cy + r)]), outline=c.F, width=LW(2))
+    d.line(P([(cx, 4), (cx, 60)]), fill=c.A, width=LW(2))
+    d.line(P([(4, cy), (60, cy)]), fill=c.A, width=LW(2))
+    d.ellipse(P([(cx - 4, cy - 4), (cx + 4, cy + 4)]), outline=c.A, width=LW(2))
+
+
+ICONS = [  # path, group, glyph, label
+    ('qSlamNormals/images/icon.png', 'proc', g_normals, 'SLAM normály'),
+    ('qSlamGround/images/icon.png', 'proc', g_ground, 'Klasifikácia terénu'),
+    ('qGhostFilter/images/icon.png', 'check', g_ghosts, 'Ghosty'),
+    ('qSlamVector/images/edge.png', 'vec', g_edge, 'Roviny a útvary'),
+    ('qSlamVector/images/line.png', 'vec', g_line, 'Sledovanie línie'),
+    ('qSlamVector/images/pipe.png', 'vec', g_pipe, 'Potrubia / stĺpy'),
+    ('qSlamVector/images/dev.png', 'check', g_dev, 'Odchýlky od roviny'),
+    ('qSlamVector/images/clip.png', 'view', g_clip, 'Orez výšky'),
+    ('qSlamVector/images/dxf.png', 'vec', g_dxf, 'Export DXF'),
+    ('qTreeSeg/images/icon.png', 'tree', g_treeseg, 'Segmentácia stromov'),
+    ('qTreeSeg/images/export.png', 'tree', g_tree_export, 'Export stromov'),
+    ('qTreeSeg/images/edit.png', 'tree', g_tree_edit, 'Editor stromov'),
+    ('qTreeSeg/images/batch.png', 'tree', g_batch, 'Dávkové spracovanie'),
+    ('qXRay/images/icon.png', 'view', g_xray, 'X-ray'),
+    ('qXRay/images/export.png', 'view', g_xray_export, 'Export obrazu X-ray'),
+    ('qSlamCheck/images/icon.png', 'check', g_gcp, 'Kontrola na GCP'),
+]
+STYLES = [('tile', 'A – farebná dlaždica'), ('line', 'B – priehľadné, farebná kresba'),
+          ('cloud', 'C – priehľadné, kresba z bodov'), ('dark', 'D – tmavá dlaždica, farebná kresba')]
+
+
+def render(style, group, glyph):
+    if style in ('tile', 'dark'):
+        bg = GROUPS[group] if style == 'tile' else (40, 44, 52)
+        im = Image.new('RGB', (W, W), bg)
+        d = ImageDraw.Draw(im, 'RGBA')
+        if style == 'tile':
+            top = lighten(bg, 0.12)
+            d.rectangle([0, 0, W, W // 2], fill=top)
+        glyph(d, palette(style, group))
+        mask = Image.new('L', (W, W), 0)
+        ImageDraw.Draw(mask).rounded_rectangle([2 * S, 2 * S, W - 2 * S, W - 2 * S], radius=12 * S, fill=255)
+        out = im.convert('RGBA'); out.putalpha(mask)
+        return out
+    if style == 'line':
+        im = Image.new('RGBA', (W, W), NONE)
+        glyph(ImageDraw.Draw(im, 'RGBA'), palette(style, group))
+        return im
+    # cloud: main and soft parts become points, the accent stays solid
+    p = palette('line', group)
+    layers = {}
+    for key in ('F', 'S', 'A'):
+        q = Pal()
+        for k in ('F', 'S', 'A', 'P', 'T'):
+            setattr(q, k, NONE)
+        setattr(q, key, (0, 0, 0, 255))
+        q.heat = False
+        if key == 'F':
+            q.T = (0, 0, 0, 255); q.P = NONE
+        lay = Image.new('RGBA', (W, W), NONE)
+        glyph(ImageDraw.Draw(lay, 'RGBA'), q)
+        layers[key] = lay.split()[3]
+    im = Image.new('RGBA', (W, W), NONE)
+    d = ImageDraw.Draw(im, 'RGBA')
+    rnd = random.Random(7)
+    col = lighten(GROUPS[group], 0.08)
+    for key, step, rad, alpha in (('S', 3.4, 1.15, 120), ('F', 2.6, 1.3, 255)):
+        m = layers[key]
+        y = 1.0
+        while y < N - 1:
+            x = 1.0 + (0.5 * step if int(y / step) % 2 else 0)
+            while x < N - 1:
+                jx, jy = x + rnd.uniform(-0.5, 0.5), y + rnd.uniform(-0.5, 0.5)
+                if m.getpixel((int(jx * S), int(jy * S))) > 128:
+                    d.ellipse([(jx - rad) * S, (jy - rad) * S, (jx + rad) * S, (jy + rad) * S], fill=col + (alpha,))
+                x += step
+            y += step * 0.87
+    acc = Image.new('RGBA', (W, W), p.A)
+    acc.putalpha(layers['A'])
+    return Image.alpha_composite(im, acc)
+
+
+def small(im, n):
+    return im.resize((n, n), Image.LANCZOS)
+
+
+def preview(out_dir):
+    font = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', 13)
+    bold = ImageFont.truetype(FONT, 14)
+    lab_w, col_w, row_h, head = 170, 260, 44, 56
+    sheet = Image.new('RGB', (lab_w + col_w * len(STYLES), head + row_h * len(ICONS) + 10), (255, 255, 255))
+    sd = ImageDraw.Draw(sheet)
+    for si, (st, name) in enumerate(STYLES):
+        x = lab_w + si * col_w
+        sd.text((x + 8, 8), name, font=bold, fill=(20, 20, 20))
+        sd.text((x + 8, 30), 'svetlá lišta        tmavá lišta', font=font, fill=(110, 110, 110))
+        sd.rectangle([x + 4, head - 4, x + 124, sheet.height - 6], fill=(240, 240, 240))
+        sd.rectangle([x + 130, head - 4, x + 250, sheet.height - 6], fill=(45, 45, 48))
+    for ri, (path, group, glyph, label) in enumerate(ICONS):
+        y = head + ri * row_h
+        sd.text((10, y + 12), label, font=font, fill=(30, 30, 30))
+        for si, (st, _) in enumerate(STYLES):
+            x = lab_w + si * col_w
+            im = render(st, group, glyph)
+            for bx in (x + 10, x + 136):
+                b32 = small(im, 32); b24 = small(im, 24)
+                sheet.paste(b32, (bx, y + 4), b32)
+                sheet.paste(b24, (bx + 44, y + 8), b24)
+                b16 = small(im, 16)
+                sheet.paste(b16, (bx + 78, y + 12), b16)
+    p = os.path.join(out_dir, 'icons_preview_variants.png')
+    sheet.save(p)
+    return p
+
+
+if __name__ == '__main__':
+    target = sys.argv[1]
+    if len(sys.argv) > 2 and sys.argv[2] == '--preview':
+        print(preview(target))
+    else:
+        style = sys.argv[2] if len(sys.argv) > 2 else 'tile'
+        for path, group, glyph, _ in ICONS:
+            p = os.path.join(target, path)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            small(render(style, group, glyph), N).save(p)
+        print(len(ICONS), 'icons,', style)
