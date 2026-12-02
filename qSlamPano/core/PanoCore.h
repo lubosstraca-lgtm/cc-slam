@@ -101,9 +101,17 @@ struct PanoImage
 	int stride = 0; //!< v pixeloch (uint32)
 };
 
+enum class Sample
+{
+	Bilinear, //!< fotka (výsledok vždy nepriehľadný)
+	Nearest   //!< obraz mračna (zachová alfu: 0 = bez bodu)
+};
+
 //! vykreslí perspektívny pohľad `view` zo stanoviska `st` z panorámy `img` do out (view.w x
-//! view.h, stride outStride pixelov); bilineárne, na `threads` vláknach
-void renderView(const PanoImage& img, const Station& st, const View& view, uint32_t* out, int outStride, int threads);
+//! view.h, stride outStride pixelov) na `threads` vláknach. maskLat (rad, v súradniciach kamery):
+//! pixely pod týmto sklonom (nosič - auto, operátor) dostanú alfu 0.
+void renderView(const PanoImage& img, const Station& st, const View& view, uint32_t* out, int outStride, int threads,
+                Sample sample = Sample::Bilinear, double maskLat = -10.0);
 
 //! zmenší panorámu na polovicu (priemer 2x2); out má (W/2) x (H/2)
 void halve(const PanoImage& img, std::vector<uint32_t>& out, int& W2, int& H2);
@@ -147,14 +155,63 @@ private:
 	std::vector<uint32_t> m_ids;
 };
 
+//! body mračna okolo stanoviska (do polomeru), relatívne k stanovisku; s voxelovým indexom na
+//! hľadanie najbližšieho bodu (odchýlky čiar)
+class LocalCloud
+{
+public:
+	//! body do vzdialenosti radius (bez bodov bližšie ako 0.5 m - nosič); viac ako maxPoints sa riedi
+	void build(const GridIndex& grid, const Vec3& C, double radius, size_t maxPoints);
+	size_t size() const { return m_id.size(); }
+	const Vec3& center() const { return m_C; }
+	uint32_t id(size_t i) const { return m_id[i]; }
+	Vec3 rel(size_t i) const { return {m_p[3 * i], m_p[3 * i + 1], m_p[3 * i + 2]}; }
+	const float* relPtr(size_t i) const { return &m_p[3 * i]; }
+	Vec3 global(size_t i) const { return add(m_C, rel(i)); }
+	bool thinned() const { return m_thinned; }
+	const GridIndex* grid() const { return m_grid; }
+	//! voxely na hľadanie najbližšieho bodu (velkosť voxelu v m)
+	void buildVoxels(double voxel);
+	bool hasVoxels() const { return !m_keys.empty(); }
+	//! vzdialenosť globálneho bodu P k najbližšiemu bodu (do maxR, inak -1); po buildVoxels
+	double nearest(const Vec3& P, double maxR) const;
+
+private:
+	Vec3 m_C{0, 0, 0};
+	std::vector<uint32_t> m_id;
+	std::vector<float> m_p;
+	bool m_thinned = false;
+	const GridIndex* m_grid = nullptr;
+	double m_vox = 0;
+	std::vector<uint64_t> m_keys;   //!< zoradené kľúče voxelov
+	std::vector<uint32_t> m_start;  //!< začiatok voxelu v m_order (+1 na konci)
+	std::vector<uint32_t> m_order;  //!< lokálne indexy bodov podľa voxelov
+};
+
+//! obraz mračna zo stanoviska v projekcii panorámy (ako fotka: rovnaké otočenie kamery), s hĺbkou;
+//! body sa kreslia ako štvorce podľa vzdialenosti (z-buffer), prázdne bunky majú alfu 0
+struct CloudImage
+{
+	int W = 0, H = 0;
+	std::vector<uint32_t> argb;
+	std::vector<float> depth;
+	//! colors[i] = 0xRRGGBB pre bod i lokálneho mračna (0xFF000000 bit = vynechať); sizeFactor:
+	//! násobok veľkosti bodu (1 = bod pokryje ~2 cm)
+	void build(const LocalCloud& lc, const Station& st, int W, const std::vector<uint32_t>& colors, double sizeFactor);
+	PanoImage image() const { return {argb.data(), W, H, W}; }
+	bool empty() const { return W == 0; }
+	//! hĺbka obrazu mračna v smere d (svet, od stanoviska); < 0 ak nič
+	double depthAt(const Station& st, const Vec3& d) const;
+};
+
 //! hĺbková mapa zo stanoviska vo svetovo orientovanej ekvirektangulárnej projekcii
 //! (lon = atan2(dy, dx), lat = asin(dz/|d|)); v každej bunke najbližší bod
 class DepthMap
 {
 public:
 	static constexpr uint32_t None = 0xFFFFFFFFu;
-	//! W x H buniek (H = W/2), body do vzdialenosti radius od stanoviska C
-	void build(const GridIndex& grid, const Vec3& C, double radius, int W);
+	//! W x H buniek (H = W/2), body lokálneho mračna stanoviska
+	void build(const LocalCloud& lc, int W);
 	bool empty() const { return m_W == 0; }
 	const Vec3& center() const { return m_C; }
 	int width() const { return m_W; }
@@ -167,23 +224,15 @@ public:
 	//! aby čiary na teréne pri šikmom pohľade neblikali)
 	bool occluded(const Vec3& P) const;
 	//! bod mračna v smere d (svet, od stanoviska): najprv bunka smeru, potom okolie do `ring`;
-	//! vracia index bodu a jeho globálne súradnice
+	//! vracia index bodu v mračne a jeho globálne súradnice
 	bool pick(const Vec3& d, uint32_t& id, Vec3& P, int ring = 3) const;
-	//! obsadené bunky (pre zobrazenie bodov): index bodu a vektor od stanoviska
-	struct Cell
-	{
-		uint32_t id;
-		float d[3];
-	};
-	const std::vector<Cell>& cells() const { return m_list; }
 
 private:
 	Vec3 m_C{0, 0, 0};
 	int m_W = 0, m_H = 0;
 	std::vector<float> m_depth;  //!< W*H, < 0 prázdne
-	std::vector<uint32_t> m_id;  //!< W*H
-	std::vector<Cell> m_list;
-	const GridIndex* m_grid = nullptr;
+	std::vector<uint32_t> m_id;  //!< W*H, lokálny index bodu
+	const LocalCloud* m_lc = nullptr;
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -195,7 +244,12 @@ struct VisPiece
 	Vec3 a, b;     //!< globálne
 	bool hidden;   //!< zakrytý mračnom
 	int line;      //!< index čiary (farba, hrúbka)
+	float dev = -2; //!< odchýlka od mračna (m); -1 = žiadny bod v dosahu, -2 = nepočítaná
 };
+
+//! rozdelí kúsky na úseky do `step` m a každému určí vzdialenosť stredu k najbližšiemu bodu mračna
+//! (do maxR; lc musí mať voxely)
+void deviationPieces(const std::vector<VisPiece>& in, const LocalCloud& lc, double step, double maxR, std::vector<VisPiece>& out);
 
 //! rozdelí úseky čiar do vzdialenosti `radius` od stanoviska na kúsky (krok ~0.25° pri danej
 //! vzdialenosti) a určí zákryt hĺbkovou mapou (prázdna mapa = všetko viditeľné); susedné kúsky
@@ -213,6 +267,60 @@ bool clipToView(const View& view, Vec3& a, Vec3& b, double nearZ = 0.05);
 int nearestStation(const std::vector<Station>& st, const Vec3& P);
 //! stanovisko v smere azimutu yaw od stanoviska cur (do 40 m, odklon do 40°); -1 ak nie je
 int stationToward(const std::vector<Station>& st, int cur, double yaw, double maxDist = 40.0);
+
+// ---------------------------------------------------------------------------------------------
+// Farby
+
+//! farba triedy ASPRS (LAS): 2 terén, 3-5 vegetácia, 6 budova, 7/18 šum, 9 voda, …
+uint32_t classColor(int cls);
+//! farebná škála modrá - zelená - žltá - červená (t 0..1), ako v CloudCompare
+uint32_t rampColor(double t);
+
+// ---------------------------------------------------------------------------------------------
+// Rozmazanie (ŠPZ) a maska
+
+//! obdĺžnik v priestore (4 rohy)
+struct Quad
+{
+	Vec3 c[4];
+};
+
+//! ŠPZ z retroreflexných bodov (vysoká intenzita): zhluky (5 cm) zvislé, ploché, 0.3-0.75 x
+//! 0.08-0.3 m, 0.15-1.6 m nad terénom (groundZ(x, y) = výška terénu, NaN ak neznáma);
+//! obdĺžnik sa zväčší o `grow` (1.3 = +30 %)
+std::vector<Quad> detectPlates(const std::vector<Vec3>& bright, const std::function<double(double, double)>& groundZ, double grow = 1.35);
+
+//! pixeluje (mozaika) oblasť polygónu v obraze (0xAARRGGBB), blok `block` px
+void pixelatePolygon(uint32_t* img, int w, int h, int stride, const std::vector<std::array<double, 2>>& poly, int block);
+
+// ---------------------------------------------------------------------------------------------
+// Súbory
+
+//! body zo súboru (GCP): názov a tri čísla v riadku; oddeľovač ; , tab medzery, # komentár
+struct NamedPoint
+{
+	std::string name;
+	double a = 0, b = 0, z = 0;
+};
+std::vector<NamedPoint> parseNamedPoints(const std::string& text);
+//! priradenie osí súboru k mračnu (výmena, znamienka) tak, aby body ležali najbližšie k stanoviskám
+void mapToStations(std::vector<NamedPoint>& pts, const std::vector<Station>& st, std::string& how);
+
+//! jednoduchý DXF (R12): vrstvy, body, texty, kružnice, 3D polyline
+class DxfWriter
+{
+public:
+	void layer(const std::string& name, int color);
+	void point(const std::string& layer, const Vec3& p);
+	void text(const std::string& layer, const Vec3& p, double height, const std::string& t);
+	void circle(const std::string& layer, const Vec3& c, double r);
+	void polyline(const std::string& layer, const std::vector<Vec3>& pts, bool closed, int color = 256);
+	std::string str() const;
+
+private:
+	std::vector<std::pair<std::string, int>> m_layers;
+	std::string m_ent;
+};
 
 constexpr double kPi = 3.14159265358979323846;
 } // namespace panocore

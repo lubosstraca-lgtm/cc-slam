@@ -13,7 +13,7 @@ zdieľajú kód (knižnica `slamkit`) a jeden spôsob zápisu výsledkov do mra�
 | **X-ray** (`QXRAY_PLUGIN`) | Display → Shaders → X-ray | röntgenový pohľad, export obrazu s world súborom | [docs/xray.md](docs/xray.md) |
 | **TreeSeg** (`QTREESEG_PLUGIN`) | Plugins → TreeSeg | segmentácia stromov, DXF, PDF | [docs/treeseg.md](docs/treeseg.md) |
 | **SLAM kontrola** (`QSLAMCHECK_PLUGIN`) | Plugins → SLAM kontrola | kontrola na GCP: stred šachovnice / značky z intenzity, 1D/2D/3D, protokol | [docs/check.md](docs/check.md) |
-| **SLAM panorámy** (`QSLAMPANO_PLUGIN`) | Plugins → SLAM panorámy | prehliadač panorám z OmniSLAM prepojený s 3D, DXF a čiary v panoráme so zákrytom, meranie | [docs/pano.md](docs/pano.md) |
+| **SLAM panorámy** (`QSLAMPANO_PLUGIN`) | Plugins → SLAM panorámy | prehliadač panorám z OmniSLAM prepojený s 3D: fotka / mračno, DXF so zákrytom a odchýlkami, meranie, kresba, pasport, štetec klasifikácie, GCP, rozmazanie ŠPZ, fotodokumentácia | [docs/pano.md](docs/pano.md) |
 
 ## Kde sú nástroje v CloudCompare
 
@@ -58,7 +58,9 @@ Pole a metadáta mračna, ktoré pluginy zapisujú a čítajú:
 | `Classification` 3–5 (vegetácia), `TreeID`, `TreeClass` | TreeSeg | – |
 | `Classification` 7 / 18 (šum), `Ghost` | Ghosty | SLAM terén (vynechá šum), TreeSeg (šum nie je strom) |
 | *Orez výšky* (lišta, Spodok / Vrch / podlažie ▲▼) | SLAM vektorizácia, Ghosty, editor stromov | všetky pluginy (klikanie cez hĺbku obrazu), X-ray |
-| polyline v DB (DXF z *File → Open*, hrany, línie, stromy) | SLAM vektorizácia, TreeSeg, CloudCompare | SLAM panorámy (kreslí ich do panorámy so zákrytom podľa mračna) |
+| polyline v DB (DXF z *File → Open*, hrany, línie, stromy) | SLAM vektorizácia, TreeSeg, CloudCompare, SLAM panorámy (kresba, skupina s `SN_results` a `SN_layer`) | SLAM panorámy (v panoráme so zákrytom a odchýlkou), DXF export vektorizácie (kresba z panorám) |
+| `Classification` (štetec v panoráme) | SLAM panorámy | Terén, Ghosty, TreeSeg |
+| skupina *GCP kontrola* | SLAM kontrola | SLAM panorámy (body v panoráme) |
 | profil zákazky – metadáta `Slam.Profile` | ktorýkoľvek plugin (výber hore v dialógu) | SLAM terén, vektorizácia, TreeSeg, Ghosty, SLAM kontrola |
 
 **Profil zákazky** (Interiér / Exteriér / Les / Záhrada) je hore v dialógoch pluginov, uloží sa do mračna a

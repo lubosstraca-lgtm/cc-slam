@@ -13,6 +13,9 @@ if( PLUGIN_STANDARD_QSLAMPANO )
 			${CMAKE_CURRENT_SOURCE_DIR}/src/qSlamPano.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/include/PanoDock.h
 			${CMAKE_CURRENT_SOURCE_DIR}/src/PanoDock.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/src/PanoTools.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/src/PanoExport.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/include/PanoShared.h
 			${CMAKE_CURRENT_SOURCE_DIR}/include/PanoView.h
 			${CMAKE_CURRENT_SOURCE_DIR}/src/PanoView.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/core/PanoCore.h

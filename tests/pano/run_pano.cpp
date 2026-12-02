@@ -162,8 +162,11 @@ int main()
 		GridIndex grid;
 		CHECK(grid.build(cr, 50000000));
 		CHECK(grid.indexedPoints() == cr.n);
+		LocalCloud lc;
+		lc.build(grid, {0, 0, 0}, 60, 0);
+		CHECK(lc.size() == cr.n && !lc.thinned());
 		DepthMap dm;
-		dm.build(grid, {0, 0, 0}, 60, 1440);
+		dm.build(lc, 1440);
 		CHECK(!dm.empty());
 		CHECK(near(dm.depthAt({1, 0, 0}), 10.0, 0.05));
 		CHECK(dm.occluded({15, 1, 1}));
@@ -197,7 +200,114 @@ int main()
 		GridIndex g2;
 		CHECK(g2.build(cr, cr.n / 4));
 		CHECK(g2.stride() == 4 || g2.stride() == 5);
+
+		// najbližší bod (odchýlky čiar)
+		lc.buildVoxels(0.2);
+		CHECK(near(lc.nearest({10.03, 1.0, 1.0}, 0.5), 0.03, 0.02));
+		CHECK(lc.nearest({11.0, 1.0, 1.0}, 0.5) < 0);
+		std::vector<VisPiece> dev;
+		splitByVisibility({{{10.0, -3, 1}, {10.0, 3, 1}}, {{10.4, -3, 1}, {10.4, 3, 1}}}, {0, 0}, {0, 0, 0}, 80, nullptr, pieces);
+		deviationPieces(pieces, lc, 0.5, 0.3, dev);
+		CHECK(dev.size() >= 24);
+		bool okOn = true, okOff = true;
+		for (const VisPiece& p : dev)
+		{
+			if (p.line == 0)
+				okOn = okOn && p.dev >= 0 && p.dev < 0.03;
+			else
+				okOff = okOff && p.dev < 0; // 40 cm od steny, dosah 30 cm
+		}
+		CHECK(okOn && okOff);
+		// zriedenie lokálneho mračna
+		LocalCloud lc2;
+		lc2.build(grid, {0, 0, 0}, 60, cr.n / 3);
+		CHECK(lc2.thinned() && lc2.size() <= cr.n / 3 + 1);
+
+		// obraz mračna: stena je v smere +x, za chrbtom nič
+		Station st0;
+		std::vector<uint32_t> cols(lc.size(), 0x00FF00u);
+		CloudImage ci;
+		ci.build(lc, st0, 1440, cols, 1.0);
+		CHECK(near(ci.depthAt(st0, {1, 0, 0.1}), 10.0, 0.1));
+		CHECK(ci.depthAt(st0, {-1, 0, 0}) < 0);
+		double u, v;
+		dirToPano({1, 0, 0}, ci.W, ci.H, u, v);
+		CHECK((ci.argb[size_t(v) * ci.W + size_t(u)] & 0xFFFFFFu) == 0x00FF00u);
+		dirToPano({-1, 0, 0}, ci.W, ci.H, u, v);
+		CHECK(ci.argb[size_t(v) * ci.W + size_t(u)] == 0u);
 	}
+
+	// --- maska nosiča a vzorkovanie bez interpolácie
+	{
+		std::vector<uint32_t> pano(720 * 360, 0xFF123456u);
+		Station st;
+		View vw;
+		vw.pitch = -kPi / 2 + 0.01; // pohľad dolu
+		vw.w = vw.h = 21;
+		std::vector<uint32_t> out(21 * 21, 7u);
+		renderView({pano.data(), 720, 360, 720}, st, vw, out.data(), 21, 2, Sample::Bilinear, -0.5);
+		CHECK(out[10 * 21 + 10] == 0u);
+		vw.pitch = 0;
+		renderView({pano.data(), 720, 360, 720}, st, vw, out.data(), 21, 2, Sample::Nearest, -0.5);
+		CHECK(out[10 * 21 + 10] == 0xFF123456u);
+	}
+
+	// --- ŠPZ: zvislý obdĺžnik 0.52 x 0.11 m v 0.5 m nad terénom (z = 0); značka 2.5 m vysoko
+	{
+		std::vector<Vec3> bright;
+		for (double a = -0.26; a <= 0.26; a += 0.01)
+			for (double b = -0.055; b <= 0.055; b += 0.01)
+				bright.push_back({5 + a * 0.6, 3 + a * 0.8, 0.5 + b}); // tabuľa v smere (0.6, 0.8)
+		for (double a = -0.3; a <= 0.3; a += 0.02)
+			for (double b = -0.3; b <= 0.3; b += 0.02)
+				bright.push_back({-4, 1 + a, 2.5 + b}); // dopravná značka
+		for (double a = -0.3; a <= 0.3; a += 0.01)
+			for (double b = -0.06; b <= 0.06; b += 0.01)
+				bright.push_back({-8 + a, 6 + b, 0.0}); // vodorovné značenie
+		const auto q = detectPlates(bright, [](double, double) { return 0.0; });
+		CHECK(q.size() == 1);
+		if (q.size() == 1)
+		{
+			Vec3 c{0, 0, 0};
+			for (const Vec3& p : q[0].c)
+				c = add(c, mul(p, 0.25));
+			CHECK(near(c[0], 5, 0.02) && near(c[1], 3, 0.02) && near(c[2], 0.5, 0.02));
+			CHECK(norm(sub(q[0].c[1], q[0].c[0])) > 0.6);
+		}
+	}
+
+	// --- mozaika v polygóne
+	{
+		std::vector<uint32_t> img(40 * 40);
+		for (int i = 0; i < 1600; ++i)
+			img[size_t(i)] = 0xFF000000u | uint32_t((i * 37) & 255);
+		const std::vector<uint32_t> orig = img;
+		pixelatePolygon(img.data(), 40, 40, 40, {{10, 10}, {30, 10}, {30, 30}, {10, 30}}, 8);
+		CHECK(img[15 * 40 + 15] == img[15 * 40 + 16]);
+		CHECK(img[2 * 40 + 2] == orig[2 * 40 + 2]);
+	}
+
+	// --- body zo súboru (GCP), priradenie osí, DXF
+	{
+		auto pts = parseNamedPoints("# cislo Y X Z\nGCP1;403994.18;1188080.87;570.5\nGCP2 403863.38 1188073.47 567.6\n\n");
+		CHECK(pts.size() == 2 && pts[0].name == "GCP1");
+		std::vector<Station> st(1);
+		st[0].C = {-403900, -1188075, 568};
+		std::string how;
+		mapToStations(pts, st, how);
+		CHECK(near(pts[0].a, -403994.18, 1e-6) && near(pts[0].b, -1188080.87, 1e-6));
+		DxfWriter dx;
+		dx.layer("PASPORT", 3);
+		dx.point("PASPORT", {1, 2, 3});
+		dx.text("PASPORT", {1, 2, 3}, 0.3, "Šachta 1");
+		dx.polyline("KRESBA", {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}}, true);
+		const std::string d = dx.str();
+		CHECK(d.find("POLYLINE") != std::string::npos && d.find("EOF") != std::string::npos && d.find("Šachta 1") != std::string::npos);
+	}
+
+	// --- farby
+	CHECK(classColor(2) == 0xA0703C);
+	CHECK(rampColor(0) == 0x0000FFu && rampColor(1) == 0xFF0000u);
 
 	// --- orez úsečky rovinou pred kamerou
 	{

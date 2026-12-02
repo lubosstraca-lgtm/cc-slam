@@ -1,6 +1,7 @@
 #include "qSlamPano.h"
 
 #include "BuildInfo.h"
+#include "CCCompat.h"
 #include "PanoDock.h"
 #include "SlamUi.h"
 
@@ -72,7 +73,7 @@ QList<QAction*> qSlamPano::getActions()
 				d->askLoad();
 		});
 	}
-	// automatický test (Linux CI / vývojár): SLAMKIT_PANO_TEST="camera.csv;index;yaw;pitch;fov;out.png",
+	// automatický test (Linux CI / vývojár): SLAMKIT_PANO_TEST="camera.csv;index;yaw;pitch;fov;out_dir",
 	// voliteľne SLAMKIT_PANO_TEST_CLOUD (float x y z + uint8 r g b, globálne = lokálne - shift; shift
 	// v SLAMKIT_PANO_TEST_SHIFT="sx,sy,sz") a SLAMKIT_PANO_TEST_DXF (načíta sa ako polyline)
 	static bool testScheduled = false;
@@ -87,18 +88,33 @@ QList<QAction*> qSlamPano::getActions()
 				QFile f(cloudPath);
 				if (sh.size() == 3 && f.open(QIODevice::ReadOnly))
 				{
+					// záznam: float x y z, uint8 r g b (+ uint16 intenzita pri SLAMKIT_PANO_TEST_INT=1)
+					const bool withInt = !qgetenv("SLAMKIT_PANO_TEST_INT").isEmpty();
+					const int rec = withInt ? 17 : 15;
 					const QByteArray raw = f.readAll();
-					const int n = int(raw.size() / 15);
+					const int n = int(raw.size() / rec);
 					auto* pc = new ccPointCloud("test cloud");
 					pc->reserve(unsigned(n));
 					pc->reserveTheRGBTable();
+					std::vector<float> inten(withInt ? size_t(n) : 0);
 					for (int i = 0; i < n; ++i)
 					{
 						float p[3];
-						std::memcpy(p, raw.constData() + 15 * i, 12);
-						const auto* c = reinterpret_cast<const unsigned char*>(raw.constData() + 15 * i + 12);
+						std::memcpy(p, raw.constData() + size_t(rec) * size_t(i), 12);
+						const auto* c = reinterpret_cast<const unsigned char*>(raw.constData() + size_t(rec) * size_t(i) + 12);
 						pc->addPoint(CCVector3(p[0], p[1], p[2]));
 						pc->addColor(ccColor::Rgb(c[0], c[1], c[2]));
+						if (withInt)
+						{
+							uint16_t v;
+							std::memcpy(&v, raw.constData() + size_t(rec) * size_t(i) + 15, 2);
+							inten[size_t(i)] = v;
+						}
+					}
+					if (withInt)
+					{
+						cccompat::setScalarField(pc, "Intensity", inten);
+						cccompat::setScalarFieldFn(pc, "Classification", size_t(n), [](size_t) { return 1.0; });
 					}
 					pc->setGlobalShift(CCVector3d(sh[0].toDouble(), sh[1].toDouble(), sh[2].toDouble()));
 					pc->showColors(true);

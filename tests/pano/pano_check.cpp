@@ -108,8 +108,10 @@ int main(int argc, char** argv)
 	cr.shift = {-S->C[0], -S->C[1], -S->C[2]};
 	GridIndex grid;
 	grid.build(cr, 60000000);
+	LocalCloud lc;
+	lc.build(grid, S->C, 60, 0);
 	DepthMap dm;
-	dm.build(grid, S->C, 60, 1800);
+	dm.build(lc, 1800);
 
 	View v;
 	v.yaw = std::atof(argv[5]) * kPi / 180;
@@ -121,20 +123,18 @@ int main(int argc, char** argv)
 	PanoImage pi{pano.data(), W, H, W};
 	renderView(pi, *S, v, out.data(), v.w, 4);
 
-	// body mračna (polovica buniek, aby bolo vidieť aj obraz)
-	size_t k = 0;
-	for (const DepthMap::Cell& c : dm.cells())
-	{
-		if ((k++) % 2)
-			continue;
-		double px, py;
-		if (!v.project({c.d[0], c.d[1], c.d[2]}, px, py, 0.1))
-			continue;
-		const int x = int(px), y = int(py);
-		if (x < 0 || y < 0 || x >= v.w || y >= v.h)
-			continue;
-		out[size_t(y) * v.w + size_t(x)] = 0xFF000000u | rgb[c.id];
-	}
+	// obraz mračna (RGB) cez polovicu obrazu vľavo
+	std::vector<uint32_t> cols(lc.size());
+	for (size_t i = 0; i < lc.size(); ++i)
+		cols[i] = rgb[lc.id(i)];
+	CloudImage ci;
+	ci.build(lc, *S, 3600, cols, 1.0);
+	std::vector<uint32_t> cl(out.size());
+	renderView(ci.image(), *S, v, cl.data(), v.w, 4, Sample::Nearest);
+	for (int y = 0; y < v.h; ++y)
+		for (int x = 0; x < v.w / 2; ++x)
+			if (cl[size_t(y) * v.w + size_t(x)] & 0xFF000000u)
+				out[size_t(y) * v.w + size_t(x)] = cl[size_t(y) * v.w + size_t(x)];
 
 	// čiary
 	if (argc > 9)
@@ -168,6 +168,6 @@ int main(int argc, char** argv)
 		std::printf("lines: %zu pieces, %zu hidden\n", pieces.size(), hidden);
 	}
 	writePPM(argv[8], out, v.w, v.h);
-	std::printf("station %d: %zu points, %zu depth cells\n", S->index, cr.n, dm.cells().size());
+	std::printf("station %d: %zu points, %zu local\n", S->index, cr.n, lc.size());
 	return 0;
 }
