@@ -298,11 +298,11 @@ ALT = [
 
 ICONS = [  # path, group, glyph, label
     ('qSlamNormals/images/icon.png', 'proc', g_normals, 'SLAM normály'),
-    ('qSlamGround/images/icon.png', 'proc', g_ground, 'Klasifikácia terénu'),
+    ('qSlamGround/images/icon.png', 'proc', g_ground_house, 'Klasifikácia terénu'),
     ('qGhostFilter/images/icon.png', 'check', g_ghosts, 'Ghosty'),
     ('qSlamVector/images/edge.png', 'vec', g_edge, 'Roviny a útvary'),
     ('qSlamVector/images/line.png', 'vec', g_line, 'Sledovanie línie'),
-    ('qSlamVector/images/pipe.png', 'vec', g_pipe, 'Potrubia / stĺpy'),
+    ('qSlamVector/images/pipe.png', 'vec', g_pipe_elbow, 'Potrubia / stĺpy'),
     ('qSlamVector/images/dev.png', 'check', g_dev, 'Odchýlky od roviny'),
     ('qSlamVector/images/clip.png', 'view', g_clip, 'Orez výšky'),
     ('qSlamVector/images/dxf.png', 'vec', g_dxf, 'Export DXF'),
@@ -310,8 +310,8 @@ ICONS = [  # path, group, glyph, label
     ('qTreeSeg/images/export.png', 'tree', g_tree_export, 'Export stromov'),
     ('qTreeSeg/images/edit.png', 'tree', g_tree_edit, 'Editor stromov'),
     ('qTreeSeg/images/batch.png', 'tree', g_batch, 'Dávkové spracovanie'),
-    ('qXRay/images/icon.png', 'view', g_xray, 'X-ray'),
-    ('qXRay/images/export.png', 'view', g_xray_export, 'Export obrazu X-ray'),
+    ('qXRay/images/icon.png', 'view', g_xray_film, 'X-ray'),
+    ('qXRay/images/export.png', 'view', g_xray_export_pin, 'Export obrazu X-ray'),
     ('qSlamCheck/images/icon.png', 'check', g_gcp, 'Kontrola na GCP'),
 ]
 STYLES = [('tile', 'A – farebná dlaždica'), ('line', 'B – priehľadné, farebná kresba'),
@@ -422,9 +422,11 @@ if __name__ == '__main__':
     elif len(sys.argv) > 2 and sys.argv[2] == '--alt':
         print(preview(target, ALT, 'icons_preview_alt.png'))
     else:
-        style = sys.argv[2] if len(sys.argv) > 2 else 'tile'
+        style = sys.argv[2] if len(sys.argv) > 2 else 'line'  # chosen 2. 12. 2026: B
         for path, group, glyph, _ in ICONS:
             p = os.path.join(target, path)
             os.makedirs(os.path.dirname(p), exist_ok=True)
             small(render(style, group, glyph), N).save(p)
+        # the plugin icon of qSlamVector = its main tool
+        small(render(style, 'vec', g_edge), N).save(os.path.join(target, 'qSlamVector/images/icon.png'))
         print(len(ICONS), 'icons,', style)
