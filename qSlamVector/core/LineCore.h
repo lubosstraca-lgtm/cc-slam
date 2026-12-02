@@ -285,4 +285,10 @@ inline int templateFeature(const LineTemplate& t)
 {
 	return t.features.empty() ? FEAT_NONE : t.features[0].kind;
 }
+
+//! height of the step (kerb, stair, wall foot) at every vertex of a traced line: median height of
+//! the surface on the higher side minus the lower side, 5 to `reach` metres across (NaN = not
+//! measurable). Idea from LiDAR curb detection (height jump across the edge).
+std::vector<double> stepHeights(const PointSource& src, const std::vector<Vertex>& line, double reach = 0.35);
+
 } // namespace edgecore

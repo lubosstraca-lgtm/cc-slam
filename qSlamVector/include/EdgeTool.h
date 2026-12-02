@@ -185,6 +185,9 @@ private:
 	void traceShow();
 	void traceInfo(const QString& head);
 	void joinToExisting(std::vector<edgecore::ArcVertex>& A, bool& closed, double tol, std::vector<unsigned>& hidden, QStringList& joined);
+	//! all lines of the layer LINIE: pieces whose ends face each other across a gap (same direction,
+	//! small offset) are joined into one polyline; the pieces are hidden (Backspace = back)
+	void joinFragments();
 	QString traceStopText(int end) const;
 	// sections, floor plan, spot heights
 	void sectionClick(const float click[3]);
@@ -352,6 +355,7 @@ private:
 	QRadioButton* m_trPickCloud = nullptr;
 	QRadioButton* m_trPickSection = nullptr;
 	QComboBox* m_secMode = nullptr;    //!< section: box between the clicks / plane through the whole cloud
+	QString m_lastMarkingType; //!< type of the marking of the line being saved (name of its holder)
 	QComboBox* m_trVec = nullptr;      //!< drawn profile from the library (what == 5)
 	QWidget* m_trVecRow = nullptr;
 	edgecore::Vertex m_lastClickA{{0, 0, 0}}, m_lastClickB{{0, 0, 0}}; //!< last two trace clicks (section for the editor)
@@ -365,6 +369,8 @@ private:
 	QDoubleSpinBox* m_trUp = nullptr;
 	QDoubleSpinBox* m_trDown = nullptr;
 	QComboBox* m_trChannels = nullptr;
+	QCheckBox* m_trSharp = nullptr; //!< surface edge: also the edge sharpness field (SN Curvature) as a channel
+	bool traceSharpOn() const;
 	QComboBox* m_trDir = nullptr;
 	QComboBox* m_trShape = nullptr;    //!< output: polyline / straight segments + arcs
 	QCheckBox* m_trJoinOn = nullptr;   //!< join the ends to existing lines

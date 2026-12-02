@@ -31,6 +31,11 @@ struct Params
 	//! levels: a separate terrain surface (terrace, yard behind a retaining wall) is terrain when it
 	//! is at least this large (m^2), or when the scanner was carried over it
 	double minLevelArea = 25.0;
+	//! second chance (idea: Patchwork++ temporal ground revert): cells rejected by the window filter
+	//! become terrain again when they connect to accepted terrain through a smooth surface (no step
+	//! between neighbours above stepTol) - ramps, steep driveways, edges of slopes
+	bool secondChance = true;
+	double stepTol = 0.0;      //!< (m) between neighbouring cells; 0 = automatic (35 % of the cell, min 4 cm)
 	//! scanner positions (trajectory, local coordinates of the cloud); optional
 	const std::vector<std::array<double, 3>>* trajectory = nullptr;
 	//! points to leave out (e.g. noise: reflections / ghosts of Classification 7 or 18): they do not

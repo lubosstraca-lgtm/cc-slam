@@ -137,6 +137,11 @@ bool groundDialog(QWidget* parent, ccMainAppInterface* app, ccPointCloud* pc, Gr
 	auto* minArea = spin(1, 10000, st.value("minLevelArea", 25.0).toDouble(), 0, 5, QString::fromUtf8(" m²"),
 	                     "Terén môže mať viac úrovní (oporné múry, terasy, kaskády): súvislá plocha terénu sa ponechá,\n"
 	                     "ak je aspoň takto veľká alebo leží pod trajektóriou. Menšie vyvýšené plochy (strechy áut, stánky) nie sú terén.");
+	auto* second = new QCheckBox(QString::fromUtf8("Druhá šanca: rampy a svahy napojené plynulo na terén"));
+	second->setToolTip(QString::fromUtf8("Bunky, ktoré filter vyradil, ale na prijatý terén nadväzujú plynulo (bez schodu medzi susednými\n"
+	                                     "bunkami) – rampa do garáže, strmý vjazd, okraj svahu – sa vrátia do terénu. Autá, sokle a lavice nie\n"
+	                                     "(majú na okraji schod)."));
+	second->setChecked(st.value("secondChance", true).toBool());
 	auto* useN = new QCheckBox("Použiť normály (vylúčiť strmé plochy)");
 	useN->setChecked(pc->hasNormals() && st.value("useNormals", true).toBool());
 	useN->setEnabled(pc->hasNormals());
@@ -189,6 +194,7 @@ bool groundDialog(QWidget* parent, ccMainAppInterface* app, ccPointCloud* pc, Gr
 	form->addRow("Max. sklon terénu:", slope);
 	form->addRow("Min. plocha úrovne:", minArea);
 	form->addRow(useN);
+	form->addRow(second);
 	form->addRow(skipNoise);
 	form->addRow(legacy);
 	v->addLayout(form);
@@ -257,6 +263,8 @@ bool groundDialog(QWidget* parent, ccMainAppInterface* app, ccPointCloud* pc, Gr
 	s.p.maxSlopeDeg = slope->value();
 	s.p.useNormals = useN->isChecked();
 	s.p.minLevelArea = minArea->value();
+	s.p.secondChance = second->isChecked();
+	st.setValue("secondChance", s.p.secondChance);
 	s.trajectory = trajCombo->currentIndex() > 0 ? others[size_t(trajCombo->currentIndex() - 1)] : nullptr;
 	st.setValue("minLevelArea", s.p.minLevelArea);
 	st.setValue("trajectory", s.trajectory ? s.trajectory->getName() : QString());

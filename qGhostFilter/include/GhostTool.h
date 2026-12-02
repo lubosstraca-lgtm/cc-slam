@@ -96,6 +96,10 @@ private:
 	                 const ghost::FilterResult& res);
 	ccPolyline* makeOutline(const ghost::Plane& plane, const ghost::Region& region, const ghost::FilterParams& fp, int id, size_t count);
 	void undoLast();
+	//! reflections under the terrain (wet road, puddle, glass): points deeper than a limit under the
+	//! ground (HeightAboveGround from the terrain plugin), optionally only the dark ones; no
+	//! trajectory needed (idea: Patchwork++ reflected-noise removal)
+	void belowGround();
 	void splitClouds();
 	void applySavedOutlines();
 	void updateVisibility();
@@ -150,6 +154,7 @@ private:
 	QLabel* m_status = nullptr;
 	QPushButton* m_btnUndo = nullptr;
 	QPushButton* m_btnSplit = nullptr;
+	QPushButton* m_btnBelow = nullptr;
 	QPushButton* m_btnApplySaved = nullptr;
 	QPushButton* m_btnEstimate = nullptr;
 	QPushButton* m_btnClearRays = nullptr;

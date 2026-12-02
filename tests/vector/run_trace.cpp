@@ -414,6 +414,16 @@ int main()
 		printf("curb foot + top: traced %.2f m (%s), worst foot %.4f m, worst top %.4f m (lowered from 14 to 3 cm)\n", F.length, F.stop.c_str(), wFoot, wTop);
 		if (F.length < 15.0 || wFoot > 0.02 || wTop > 0.025)
 			++fails;
+		// kerb height along the foot line
+		const std::vector<double> hs = edgecore::stepHeights(src, F.lines[0]);
+		double worstH = 0;
+		int nH = 0;
+		for (size_t k = 0; k < hs.size(); ++k)
+			if (!std::isnan(hs[k]) && F.lines[0][k][0] > 1 && F.lines[0][k][0] < 16)
+				worstH = std::max(worstH, std::fabs(hs[k] - curbH(F.lines[0][k][0]))), ++nH;
+		printf("kerb height along the line: %d stations, worst %.4f m\n", nH, worstH);
+		if (nH < 100 || worstH > 0.02)
+			++fails;
 	}
 	// ------------------------------------------------------------------ pipe with an elbow
 	{

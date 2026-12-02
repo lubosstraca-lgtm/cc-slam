@@ -101,8 +101,9 @@ void fillNearestLabel(std::vector<float>& g, std::vector<int32_t>& lab, int nx, 
 	}
 }
 
-//! Gaussian smoothing that only mixes cells of the same level
-void gaussSmoothLabel(std::vector<float>& g, const std::vector<int32_t>& lab, int nx, int ny)
+//! Gaussian smoothing that only mixes cells of the same level and of similar height (a level may
+//! wrap around a drop, e.g. the side of a ramp connected to the street at its head)
+void gaussSmoothLabel(std::vector<float>& g, const std::vector<int32_t>& lab, int nx, int ny, float maxDiff = 1e30f)
 {
 	const float k5[5] = {0.0545f, 0.2442f, 0.4026f, 0.2442f, 0.0545f};
 	std::vector<float> tmp(g.size());
@@ -121,7 +122,7 @@ void gaussSmoothLabel(std::vector<float>& g, const std::vector<int32_t>& lab, in
 					const int xx = pass == 0 ? std::min(nx - 1, std::max(0, x + t)) : x;
 					const int yy = pass == 1 ? std::min(ny - 1, std::max(0, y + t)) : y;
 					const size_t k = size_t(yy) * size_t(nx) + size_t(xx);
-					if (lab[k] != lab[k0])
+					if (lab[k] != lab[k0] || std::fabs(copy[k] - copy[k0]) > maxDiff)
 						continue;
 					s += k5[t + 2] * copy[k];
 					w += k5[t + 2];
@@ -364,6 +365,8 @@ Result classify(const float* xyz, size_t n, const NormalZ& normalZ, const Params
 		    << " cells of objects removed\n";
 	}
 
+	const std::vector<float> gAll = g;      // lowest surface before the filter (for the second chance)
+	const std::vector<int32_t> labAll = lab; // and its levels
 	// ---- window filter: cells high above (objects) or deep below (noise) their surroundings go away
 	const int half = std::max(1, int(std::round(p.window / D.cell / 2.0)));
 	// the window is sampled sparsely when it is large (the 20th percentile does not need every cell)
@@ -464,6 +467,42 @@ Result classify(const float* xyz, size_t n, const NormalZ& normalZ, const Params
 		if (!changed)
 			break;
 	}
+	// ---- second chance: rejected cells reachable from the terrain through a smooth surface
+	if (p.secondChance)
+	{
+		const float tol = float(p.stepTol > 0 ? p.stepTol : std::max(0.04, 0.35 * D.cell));
+		std::vector<size_t> queue;
+		for (size_t c = 0; c < cells; ++c)
+			if (!std::isnan(g[c]))
+				queue.push_back(c);
+		size_t reverted = 0;
+		for (size_t qi = 0; qi < queue.size(); ++qi)
+		{
+			const size_t c = queue[qi];
+			const int x = int(c % size_t(D.nx)), y = int(c / size_t(D.nx));
+			for (int dy = -1; dy <= 1; ++dy)
+				for (int dx = -1; dx <= 1; ++dx)
+				{
+					if (!dx && !dy)
+						continue;
+					const int i = x + dx, j = y + dy;
+					if (i < 0 || j < 0 || i >= D.nx || j >= D.ny)
+						continue;
+					const size_t e = size_t(j) * size_t(D.nx) + size_t(i);
+					if (!std::isnan(g[e]) || std::isnan(gAll[e]))
+						continue;
+					// smooth continuation (diagonals are a little longer)
+					if (std::fabs(gAll[e] - g[c]) > tol * ((dx && dy) ? 1.4142f : 1.f))
+						continue;
+					g[e] = gAll[e];
+					lab[e] = labAll[e] >= 0 ? labAll[e] : lab[c]; // its own level (smoothing stays within it)
+					queue.push_back(e);
+					++reverted;
+				}
+		}
+		if (reverted)
+			log << "Second chance: " << reverted << " cells reconnected to the terrain (smooth surface, step up to " << tol << " m)\n";
+	}
 	D.mask.assign(cells, 0);
 	size_t observed = 0;
 	for (size_t c = 0; c < cells; ++c)
@@ -479,7 +518,7 @@ Result classify(const float* xyz, size_t n, const NormalZ& normalZ, const Params
 	// fill the gaps from the nearest terrain (the level travels with the value) and smooth within
 	// each level only, so the step at a retaining wall stays sharp
 	fillNearestLabel(g, lab, D.nx, D.ny);
-	gaussSmoothLabel(g, lab, D.nx, D.ny);
+	gaussSmoothLabel(g, lab, D.nx, D.ny, float(p.maxStep));
 	D.z = g;
 	D.level = lab;
 	log << "Terrain model: " << D.nx << " x " << D.ny << " cells of " << D.cell << " m, terrain seen in " << observed << " cells\n";

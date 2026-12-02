@@ -1068,7 +1068,30 @@ bool fitStripe(const std::vector<LP>& all, double ga, double gb, int channel, co
 		const double contrast = std::min(pol * (c - l), pol * (c - r));
 		if (contrast <= 0)
 			continue;
-		const double thr = 0.5 * (c + bg);
+		// threshold: Otsu on the bin levels around (best split paint / surface), if it lies between
+		// the two levels; else halfway (worn paint makes the centre level unreliable)
+		double thr = 0.5 * (c + bg);
+		{
+			std::vector<double> v;
+			for (int k = 0; k < nb; ++k)
+				if (!std::isnan(m[k]))
+					v.push_back(m[k]);
+			std::sort(v.begin(), v.end());
+			double best = -1, sum = 0, sumAll = 0;
+			for (double x : v)
+				sumAll += x;
+			for (size_t k = 0; k + 1 < v.size(); ++k)
+			{
+				sum += v[k];
+				const double w0 = double(k + 1), w1 = double(v.size() - k - 1);
+				const double m0 = sum / w0, m1 = (sumAll - sum) / w1;
+				const double between = w0 * w1 * (m0 - m1) * (m0 - m1);
+				if (between > best && v[k + 1] > v[k])
+					best = between, thr = 0.5 * (v[k] + v[k + 1]);
+			}
+			if (pol * (thr - bg) <= 0.15 * contrast || pol * (c - thr) <= 0.15 * contrast)
+				thr = 0.5 * (c + bg);
+		}
 		double eL = 0, eR = 0;
 		if (!walk(-1, thr, pol, eL) || !walk(+1, thr, pol, eR))
 			continue;
@@ -1463,6 +1486,32 @@ LineTraceResult traceLine(const PointSource& src, LineTemplate& tpl, const Verte
 	double gap = 0, forced = 0;
 	size_t lastGood = 0;
 	std::vector<std::array<double, 2>> curOff = tpl.anchors;
+	// statistics of the line so far (ideas from LiDAR curb detection: a new station must agree with
+	// what the line has been doing - Gaussian-process style gating, self-adaptive thresholds)
+	//  - confidence: the threshold adapts to how well this line matches (noisy cloud lower, clean higher)
+	//  - residual: distance of a station from the predicted path; a lone jump is rejected
+	//  - density: points per section relative to the start (SLAM: sparser away from the trajectory)
+	std::vector<float> confHist;
+	std::vector<double> resHist, ptsHist;
+	int outlierRun = 0;
+	double basePts = 0, dens = 1.0;
+	auto medianOfCopy = [](std::vector<double> v) {
+		if (v.empty())
+			return 0.0;
+		std::nth_element(v.begin(), v.begin() + std::ptrdiff_t(v.size() / 2), v.end());
+		return v[v.size() / 2];
+	};
+	auto minScoreNow = [&]() {
+		if (confHist.size() < 10)
+			return double(p.minScore);
+		std::vector<double> c(confHist.end() - std::ptrdiff_t(std::min<size_t>(confHist.size(), 30)), confHist.end());
+		const double med = medianOfCopy(c);
+		std::vector<double> dv;
+		for (double v : c)
+			dv.push_back(std::fabs(v - med));
+		const double sig = 1.4826 * medianOfCopy(dv);
+		return std::clamp(med - 4 * sig - 0.1, 0.8 * double(p.minScore), double(p.minScore) + 0.15);
+	};
 	// dashed line: a painted stripe may stop and go on after a gap (the path is predicted with the
 	// curvature of the line so far)
 	const bool dashed = p.dashGap > 0 && templateFeature(tpl) == FEAT_STRIPE;
@@ -1558,10 +1607,24 @@ LineTraceResult traceLine(const PointSource& src, LineTemplate& tpl, const Verte
 		const Vertex pred = inDash ? gapPoint(gs + step, gapTan) : add(c, mul(t, step));
 		const Frame F(inDash ? gapTan : t);
 		// across a gap the prediction gets less sure with the distance: wider search
-		StationFit S = fitStation(src, tpl, pred, F, p, inDash ? std::max(std::min(0.35, 0.12 + 0.015 * gap), double(p.search)) : double(p.search), &curOff);
+		const double searchNow = std::min(0.35, double(p.search) * std::min(dens, 2.0));
+		StationFit S = fitStation(src, tpl, pred, F, p, inDash ? std::max(std::min(0.35, 0.12 + 0.015 * gap), searchNow) : searchNow, &curOff);
 		float width = 0;
 		const bool forcing = forced < forceLength;
-		bool accept = S.ok && ((S.conf >= p.minScore && S.score >= 0.4f) || (forcing && S.score > 0.1f));
+		bool accept = S.ok && ((S.conf >= minScoreNow() && S.score >= 0.4f) || (forcing && S.score > 0.1f));
+		// local density (for the next station; the first stations give the reference)
+		if (S.S.points > 0)
+		{
+			if (basePts == 0)
+			{
+				ptsHist.push_back(double(S.S.points));
+				if (ptsHist.size() >= 5)
+					basePts = medianOfCopy(ptsHist);
+			}
+			else
+				dens = std::clamp(std::sqrt(basePts / double(S.S.points)), 1.0, 3.0);
+		}
+		const double snapTol = 0.03 * dens;
 		// the line sits on the feature: every followed point is re-measured in the section
 		// (corner of the two surfaces / step of intensity or colour) - no drift of the template
 		if (accept)
@@ -1574,7 +1637,7 @@ LineTraceResult traceLine(const PointSource& src, LineTemplate& tpl, const Verte
 				++withFeature;
 				Vertex q = S.anchors[an];
 				FeatureModel f;
-				if (measureFeature(src, q, F, tpl.channels, &tpl.features[an], f, 0.06) && dist(q, S.anchors[an]) <= (inDash ? 0.06 : 0.03))
+				if (measureFeature(src, q, F, tpl.channels, &tpl.features[an], f, 0.06 * dens) && dist(q, S.anchors[an]) <= (inDash ? 0.06 : snapTol))
 				{
 					if (tpl.anchors.size() == 1)
 						S.origin = add(S.origin, sub(q, S.anchors[an]));
@@ -1589,7 +1652,7 @@ LineTraceResult traceLine(const PointSource& src, LineTemplate& tpl, const Verte
 			// (several lines at once: one of them may fade out, e.g. a curb lowered at a driveway)
 			// (single line from clicks in the cloud only: with lines picked in the section the user
 			//  defined the profile, it is followed by the match of the whole profile)
-			if (tpl.anchors.size() == 1 && withFeature && lost == withFeature && !forcing && S.conf < 0.85f)
+			if (tpl.anchors.size() == 1 && withFeature && lost == withFeature && !forcing && S.conf < 0.72f)
 				accept = false;
 			// across a dash gap only the paint itself is taken
 			if (inDash && lost)
@@ -1605,6 +1668,26 @@ LineTraceResult traceLine(const PointSource& src, LineTemplate& tpl, const Verte
 			// a sharp turn with a weakening match is a corner (or another feature): not rounded off
 			if (!forcing && (turn > maxTurn || (turn > cornerTurn && S.conf < 0.8f)))
 				accept = false;
+		}
+		// a lone jump off the path (the neighbouring edge, a car, a shadow) is not taken; three
+		// consistent ones in a row are a real shift of the line
+		if (accept && !forcing && !inDash && hist.size() >= 6)
+		{
+			const Vertex d = sub(S.origin, c);
+			const Vertex perp = sub(d, mul(t, dot(d, t)));
+			const double r = std::sqrt(dot(perp, perp));
+			std::vector<double> recent(resHist.end() - std::ptrdiff_t(std::min<size_t>(resHist.size(), 30)), resHist.end());
+			const double lim = std::max(0.015 * dens, 4.0 * medianOfCopy(recent));
+			if (resHist.size() >= 5 && r > lim && ++outlierRun < 3)
+				accept = false;
+			else
+			{
+				if (r <= lim)
+					outlierRun = 0;
+				else
+					outlierRun = 0, resHist.clear(); // the line moved: start the statistics again
+				resHist.push_back(r);
+			}
 		}
 		if (accept)
 		{
@@ -1646,6 +1729,8 @@ LineTraceResult traceLine(const PointSource& src, LineTemplate& tpl, const Verte
 			}
 			R.score.push_back(S.conf);
 			R.width.push_back(width);
+			if (!forcing)
+				confHist.push_back(S.conf);
 			lastGood = R.pts.size();
 			hist.push_back(q);
 			t = nd;
@@ -2179,6 +2264,41 @@ std::array<double, 2> sectionCorner(const std::vector<SectionPt>& pts, double a,
 			bestD = d, knee = q;
 	}
 	return bestD > 0.005 ? knee : nearest;
+}
+
+
+std::vector<double> stepHeights(const PointSource& src, const std::vector<Vertex>& line, double reach)
+{
+	std::vector<double> out(line.size(), std::nan(""));
+	for (size_t k = 0; k < line.size(); ++k)
+	{
+		const size_t ka = k ? k - 1 : 0, kb = std::min(line.size() - 1, k + 1);
+		if (ka == kb)
+			continue;
+		Vertex d = sub(line[kb], line[ka]);
+		d[2] = 0;
+		if (std::sqrt(dot(d, d)) < 1e-6)
+			continue;
+		const std::vector<SectionPt> P = sectionPoints(src, line[k], unit(d), reach + 0.05, 0.05);
+		std::vector<double> L, R;
+		for (const SectionPt& q : P)
+		{
+			if (std::fabs(q.b) > 1.0)
+				continue;
+			if (q.a < -0.05 && q.a > -reach)
+				L.push_back(q.b);
+			else if (q.a > 0.05 && q.a < reach)
+				R.push_back(q.b);
+		}
+		if (L.size() < 5 || R.size() < 5)
+			continue;
+		auto med = [](std::vector<double>& v) {
+			std::nth_element(v.begin(), v.begin() + std::ptrdiff_t(v.size() / 2), v.end());
+			return v[v.size() / 2];
+		};
+		out[k] = std::fabs(med(R) - med(L));
+	}
+	return out;
 }
 
 } // namespace edgecore

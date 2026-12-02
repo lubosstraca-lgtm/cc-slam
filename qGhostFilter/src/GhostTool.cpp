@@ -20,6 +20,9 @@
 // Qt
 #include <QAbstractSpinBox>
 #include <QApplication>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <limits>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -170,6 +173,12 @@ GhostTool::GhostTool(ccMainAppInterface* app, QWidget* parent)
 	rowCls->addWidget(m_class);
 	rowCls->addStretch(1);
 	lRes->addLayout(rowCls);
+	m_btnBelow = new QPushButton(QString::fromUtf8("Odrazy pod terénom…"));
+	m_btnBelow->setToolTip(QString::fromUtf8("Body hlbšie pod terénom (odraz v mokrej vozovke, v kaluži, v skle pri zemi) – bez trajektórie.\n"
+	                                         "Treba pole HeightAboveGround z Klasifikácie terénu. Voliteľne len tmavé body\n"
+	                                         "(odrazy majú nižšiu intenzitu). Výsledok je ako jedno „zrkadlo“ v zozname (dá sa vrátiť)."));
+	lRes->addWidget(m_btnBelow);
+	connect(m_btnBelow, &QPushButton::clicked, this, &GhostTool::belowGround);
 	main->addWidget(gRes);
 
 	auto* gList = new QGroupBox("Zrkadlá tohto mračna");
@@ -1173,6 +1182,136 @@ void GhostTool::applyGhosts(const ghost::Plane& plane, const std::vector<ghost::
 	m_app->redrawAll();
 }
 
+void GhostTool::belowGround()
+{
+	if (!m_cloud || m_mapOpen)
+		return;
+	CCCoreLib::ScalarField* hag = cccompat::sfByName(m_cloud, "HeightAboveGround");
+	if (!hag)
+	{
+		QMessageBox::information(m_app->getMainWindow(), "Ghosty",
+		                         QString::fromUtf8("Mračno nemá pole HeightAboveGround – najprv spusti SLAM → Klasifikácia terénu."));
+		return;
+	}
+	CCCoreLib::ScalarField* inten = cccompat::sfByName(m_cloud, "Intensity");
+	// parameters
+	QDialog dlg(m_app->getMainWindow());
+	dlg.setWindowTitle(QString::fromUtf8("Odrazy pod terénom"));
+	auto* f = new QFormLayout(&dlg);
+	auto* depth = new QDoubleSpinBox;
+	depth->setRange(0.02, 5.0), depth->setDecimals(2), depth->setSingleStep(0.05), depth->setSuffix(" m");
+	QSettings st;
+	st.beginGroup("qGhostFilter/below");
+	depth->setValue(st.value("depth", 0.15).toDouble());
+	depth->setToolTip(QString::fromUtf8("Body hlbšie pod povrchom terénu sú odrazy (šachty a schody dole majú vlastný terén)"));
+	f->addRow(QString::fromUtf8("Hĺbka pod terénom viac ako:"), depth);
+	auto* dark = new QCheckBox(QString::fromUtf8("len tmavé body – intenzita pod"));
+	auto* factor = new QSpinBox;
+	factor->setRange(5, 100), factor->setSuffix(QString::fromUtf8(" % mediánu terénu"));
+	factor->setValue(st.value("factor", 60).toInt());
+	dark->setChecked(inten && st.value("dark", true).toBool());
+	dark->setEnabled(inten != nullptr);
+	factor->setEnabled(dark->isChecked());
+	connect(dark, &QCheckBox::toggled, factor, &QWidget::setEnabled);
+	auto* rd = new QHBoxLayout;
+	rd->addWidget(dark), rd->addWidget(factor);
+	f->addRow(rd);
+	auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+	connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+	connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+	f->addRow(bb);
+	if (dlg.exec() != QDialog::Accepted)
+		return;
+	st.setValue("depth", depth->value());
+	st.setValue("factor", factor->value());
+	st.setValue("dark", dark->isChecked());
+	const size_t n = m_cloud->size();
+	// reference intensity: median of the terrain (Classification 2, else points near the ground)
+	double limitI = std::numeric_limits<double>::max();
+	if (dark->isChecked() && inten)
+	{
+		CCCoreLib::ScalarField* cl = cccompat::sfByName(m_cloud, kClassField);
+		std::vector<float> v;
+		const size_t stride = std::max<size_t>(1, n / 2000000);
+		for (size_t i = 0; i < n; i += stride)
+		{
+			const double h = hag->getValue(i);
+			const bool ground = cl ? std::lround(cl->getValue(i)) == 2 : (std::isfinite(h) && std::fabs(h) < 0.05);
+			if (ground)
+				v.push_back(float(inten->getValue(i)));
+		}
+		if (v.size() < 100)
+		{
+			QMessageBox::information(m_app->getMainWindow(), "Ghosty", QString::fromUtf8("Málo bodov terénu na určenie intenzity – vypni „len tmavé body“."));
+			return;
+		}
+		std::nth_element(v.begin(), v.begin() + std::ptrdiff_t(v.size() / 2), v.end());
+		limitI = double(v[v.size() / 2]) * factor->value() / 100.0;
+	}
+	int idx = m_cloud->getScalarFieldIndexByName(kGhostField);
+	if (idx < 0)
+		idx = cccompat::addScalarFieldFn(m_cloud, kGhostField, n, [](size_t) { return 0.0; });
+	CCCoreLib::ScalarField* sf = idx >= 0 ? cccompat::rawPtr(m_cloud->getScalarField(idx)) : nullptr;
+	if (!sf)
+		return;
+	CCCoreLib::ScalarField *cls = nullptr, *prev = nullptr;
+	if (m_classify->isChecked())
+	{
+		int ci = m_cloud->getScalarFieldIndexByName(kClassField);
+		if (ci < 0)
+			ci = cccompat::addScalarFieldFn(m_cloud, kClassField, n, [](size_t) { return 1.0; });
+		cls = ci >= 0 ? cccompat::rawPtr(m_cloud->getScalarField(ci)) : nullptr;
+		int pi = m_cloud->getScalarFieldIndexByName(kPrevClassField);
+		if (pi < 0)
+			pi = cccompat::addScalarFieldFn(m_cloud, kPrevClassField, n, [](size_t) { return double(CCCoreLib::NAN_VALUE); });
+		prev = pi >= 0 ? cccompat::rawPtr(m_cloud->getScalarField(pi)) : nullptr;
+		if (!prev)
+			cls = nullptr;
+	}
+	Mirror m;
+	m.id = nextMirrorId();
+	const double lim = -depth->value(), classValue = m_class->value();
+	for (size_t i = 0; i < n; ++i)
+	{
+		const double h = hag->getValue(i);
+		if (!std::isfinite(h) || h >= lim)
+			continue;
+		if (inten && limitI < std::numeric_limits<double>::max() && inten->getValue(i) >= limitI)
+			continue;
+		const double old = sf->getValue(i);
+		if (std::isfinite(old) && std::lround(old) != 0)
+			continue;
+		sf->setValue(i, double(m.id));
+		++m.count;
+		if (cls)
+			prev->setValue(i, cls->getValue(i)), cls->setValue(i, classValue);
+	}
+	if (m.count == 0)
+	{
+		QMessageBox::information(m_app->getMainWindow(), "Ghosty", QString::fromUtf8("Pod terénom (hlbšie ako %1 m) sa nenašli žiadne body.").arg(depth->value(), 0, 'f', 2));
+		return;
+	}
+	sf->computeMinAndMax();
+	if (cls)
+		cls->computeMinAndMax(), prev->computeMinAndMax();
+	// remembered as reflections under the terrain (label in the list)
+	QStringList below = m_cloud->getMetaData("ghost_below_ids").toString().split(',', Qt::SkipEmptyParts);
+	below << QString::number(m.id);
+	m_cloud->setMetaData("ghost_below_ids", below.join(','));
+	m_cloud->setCurrentDisplayedScalarField(idx);
+	m_cloud->showSF(true);
+	m_cloud->prepareDisplayForRefresh();
+	m_app->dispToConsole(tag() + QString::fromUtf8("Odrazy pod terénom: %1 bodov (hlbšie ako %2 m%3)%4")
+	                                 .arg(fmtCount(m.count))
+	                                 .arg(depth->value(), 0, 'f', 2)
+	                                 .arg(limitI < std::numeric_limits<double>::max() ? QString::fromUtf8(", intenzita pod %1").arg(limitI, 0, 'f', 0) : QString())
+	                                 .arg(cls ? QString(", trieda %1").arg(int(classValue)) : QString()));
+	m_mirrors.push_back(m);
+	updateVisibility();
+	refreshMirrorList();
+	m_app->redrawAll();
+}
+
 void GhostTool::undoLast()
 {
 	if (m_mirrors.empty() || !m_cloud || m_mapOpen)
@@ -1678,12 +1817,14 @@ void GhostTool::refreshMirrorList()
 				size = QString("%1 × %2 m").arg(horiz, 0, 'f', 2).arg(double(d.z), 0, 'f', 2);
 		}
 		const auto c = counts.find(id);
-		QString txt = QString("Zrkadlo %1 · %2 b.").arg(id).arg(fmtCount(c == counts.end() ? 0 : c->second));
+		const bool below = m_cloud->getMetaData("ghost_below_ids").toString().split(',').contains(QString::number(id));
+		QString txt = below ? QString::fromUtf8("Odrazy pod terénom %1 · %2 b.").arg(id).arg(fmtCount(c == counts.end() ? 0 : c->second))
+		                    : QString("Zrkadlo %1 · %2 b.").arg(id).arg(fmtCount(c == counts.end() ? 0 : c->second));
 		if (!size.isEmpty())
 			txt += " · " + size;
 		if (!type.isEmpty())
 			txt += " · " + type;
-		if (it == outline.end())
+		if (it == outline.end() && !below)
 			txt += " · bez obrysu";
 		auto* item = new QListWidgetItem(txt);
 		item->setData(Qt::UserRole, id);
