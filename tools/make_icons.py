@@ -110,6 +110,16 @@ def g_line(d, c):
     d.line(P([(8, 8), (8, 20), (15, 20), (15, 13), (27, 13)]), fill=c.F, width=LW(3))
 
 
+def g_line_v2(d, c):
+    # the traced kerb with the step points along it and a "V2" mark
+    d.polygon(P([(4, 50), (40, 14), (50, 18), (16, 56)]), fill=c.S)
+    d.line(P([(4, 50), (40, 14)]), fill=c.F, width=LW(2.5))
+    d.line(P([(16, 56), (50, 18)]), fill=c.A, width=LW(4))
+    dots(d, [(16, 56), (27, 44), (35, 35), (40, 29.5), (43, 26)], c.F, 3.0)
+    arrow(d, 44, 25, 57, 11, c.A, 3.5, 7)
+    text(d, 14, 11, 'V2', 20, c.F)
+
+
 def g_pipe(d, c):
     d.polygon(P([(18, 14), (46, 14), (42, 52), (22, 52)]), fill=c.S)
     d.line(P([(18, 14), (22, 52)]), fill=c.F, width=LW(3))
@@ -315,6 +325,7 @@ ICONS = [  # path, group, glyph, label
     ('qSlamVector/images/dev.png', 'check', g_dev, 'Odchýlky od roviny'),
     ('qSlamVector/images/clip.png', 'view', g_clip, 'Orez výšky'),
     ('qSlamVector/images/dxf.png', 'vec', g_dxf, 'Export DXF'),
+    ('qSlamTraceV2/images/icon.png', 'vec', g_line_v2, 'Sledovanie línií V2'),
     ('qTreeSeg/images/icon.png', 'tree', g_treeseg, 'Segmentácia stromov'),
     ('qTreeSeg/images/export.png', 'tree', g_tree_export, 'Export stromov'),
     ('qTreeSeg/images/edit.png', 'tree', g_tree_edit, 'Editor stromov'),

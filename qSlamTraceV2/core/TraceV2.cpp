@@ -1,0 +1,1736 @@
+#include "TraceV2.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <limits>
+
+namespace v2
+{
+namespace
+{
+//! V2_DEBUG=1: every probe on stderr (development)
+bool debugOn()
+{
+	static const bool on = std::getenv("V2_DEBUG") != nullptr;
+	return on;
+}
+constexpr double kPi = 3.14159265358979323846;
+const float NaNf = std::numeric_limits<float>::quiet_NaN();
+
+inline Vertex add(const Vertex& a, const Vertex& b) { return {a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
+inline Vertex sub(const Vertex& a, const Vertex& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
+inline Vertex mul(const Vertex& a, double s) { return {a[0] * s, a[1] * s, a[2] * s}; }
+inline double dot(const Vertex& a, const Vertex& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+inline double norm(const Vertex& a) { return std::sqrt(dot(a, a)); }
+inline Vertex unit(const Vertex& a)
+{
+	const double n = norm(a);
+	return n > 1e-12 ? mul(a, 1.0 / n) : Vertex{1, 0, 0};
+}
+
+//! cues the mode may use
+int modeCues(Mode m)
+{
+	switch (m)
+	{
+	case MODE_EDGE:
+		return (1 << CUE_SHAPE) | (1 << CUE_SLOPE);
+	case MODE_MARKING:
+	case MODE_BOUNDARY:
+		return (1 << CUE_INTENSITY) | (1 << CUE_COLOR);
+	default:
+		return 0xF;
+	}
+}
+
+// ------------------------------------------------------------------------------------- section
+
+struct Geometry
+{
+	double half, up, down; //!< template window
+	double cell, cellB;
+	int extraA = 0, extraB = 0; //!< search margin (bins)
+	double slab = 0.05;
+	int na() const { return 2 * int(std::ceil(half / cell)) + 1; }
+	int nbT() const { return int(std::ceil((up + down) / cellB)) + 1; }
+};
+
+struct Section
+{
+	int na = 0, nb = 0, ca = 0; //!< bins across (with the margin), up/down, centre bin
+	std::array<std::vector<float>, CH_COUNT> ch, mask;
+	std::vector<float> surf;
+	size_t points = 0;
+};
+
+Section measure(const PointSource& src, const Vertex& c, const Vertex& dir, const Geometry& G)
+{
+	Section S;
+	Vertex h, v;
+	edgecore::sectionFrame(dir, h, v);
+	const Vertex t = unit(dir);
+	const int naT = G.na();
+	S.na = naT + 2 * G.extraA;
+	S.ca = S.na / 2;
+	S.nb = G.nbT() + 2 * G.extraB;
+	const double halfA = (S.na / 2) * G.cell + 0.5 * G.cell;
+	const double b0 = -G.down - G.extraB * G.cellB; // bottom of the shape raster
+	const double b1 = G.up + G.extraB * G.cellB;
+	std::vector<edgecore::TracePt> pts;
+	src.query(c, std::sqrt(G.slab * G.slab + halfA * halfA + std::max(b1 * b1, b0 * b0)) + G.cell, pts);
+	// per across bin: the points (b, attributes)
+	struct P
+	{
+		float b, i, L, rg, yb;
+	};
+	std::vector<std::vector<P>> bins(size_t(S.na));
+	S.ch[CH_SHAPE].assign(size_t(S.na) * size_t(S.nb), 0.f);
+	for (const auto& q : pts)
+	{
+		const Vertex d = {q.x - c[0], q.y - c[1], q.z - c[2]};
+		if (std::fabs(dot(d, t)) > G.slab)
+			continue;
+		const double a = dot(d, h), b = dot(d, v);
+		if (b < b0 || b > b1)
+			continue;
+		const int ia = int(std::lround(a / G.cell)) + S.ca;
+		if (ia < 0 || ia >= S.na)
+			continue;
+		const int ib = std::min(S.nb - 1, std::max(0, int((b - b0) / G.cellB)));
+		S.ch[CH_SHAPE][size_t(ia) * size_t(S.nb) + size_t(ib)] += 1.f;
+		const float L = (float(q.r) + q.g + q.b) / 3.f;
+		bins[size_t(ia)].push_back({float(b), q.i, L, float(q.r) - float(q.g), float(q.b) - 0.5f * (float(q.r) + float(q.g))});
+		++S.points;
+	}
+	// shape: soft occupancy (sqrt of the count, so dense surfaces do not drown thin ones)
+	for (float& x : S.ch[CH_SHAPE])
+		x = std::sqrt(x);
+	S.mask[CH_SHAPE].assign(S.ch[CH_SHAPE].size(), 1.f);
+	for (int k = CH_SLOPE; k < CH_COUNT; ++k)
+		S.ch[size_t(k)].assign(size_t(S.na), NaNf), S.mask[size_t(k)].assign(size_t(S.na), 0.f);
+	S.surf.assign(size_t(S.na), NaNf);
+	// surface attributes: the lowest layer of every bin (a car or a branch above does not count)
+	for (int ia = 0; ia < S.na; ++ia)
+	{
+		auto& B = bins[size_t(ia)];
+		if (B.size() < 2)
+			continue;
+		std::vector<float> bs;
+		for (const P& q : B)
+			bs.push_back(q.b);
+		std::nth_element(bs.begin(), bs.begin() + std::ptrdiff_t(bs.size() / 5), bs.end());
+		const float low = bs[bs.size() / 5];
+		double si = 0, sL = 0, srg = 0, syb = 0, sb = 0;
+		int n = 0;
+		for (const P& q : B)
+			if (q.b <= low + 0.04f)
+				si += q.i, sL += q.L, srg += q.rg, syb += q.yb, sb += q.b, ++n;
+		if (!n)
+			continue;
+		S.surf[size_t(ia)] = float(sb / n);
+		S.ch[CH_INT][size_t(ia)] = float(si / n);
+		S.ch[CH_L][size_t(ia)] = float(sL / n);
+		S.ch[CH_RG][size_t(ia)] = float(srg / n);
+		S.ch[CH_YB][size_t(ia)] = float(syb / n);
+		for (int k = CH_INT; k < CH_COUNT; ++k)
+			S.mask[size_t(k)][size_t(ia)] = 1.f;
+	}
+	// slope of the surface across the line (what the normals show in the section), -1 .. 1
+	const int w = std::max(1, int(std::lround(0.02 / G.cell)));
+	for (int ia = w; ia + w < S.na; ++ia)
+	{
+		const float s0 = S.surf[size_t(ia - w)], s1 = S.surf[size_t(ia + w)];
+		if (std::isnan(s0) || std::isnan(s1))
+			continue;
+		S.ch[CH_SLOPE][size_t(ia)] = float(std::atan2(double(s1 - s0), 2 * w * G.cell) / (0.5 * kPi));
+		S.mask[CH_SLOPE][size_t(ia)] = 1.f;
+	}
+	return S;
+}
+
+// ------------------------------------------------------------------------------------- matching
+
+//! normalised cross-correlation of the template (1D) with the section shifted by d bins
+float ncc1(const std::vector<float>& T, const std::vector<float>& Tm, const Section& S, int ch, int d, int caT)
+{
+	const auto& X = S.ch[size_t(ch)];
+	const auto& Xm = S.mask[size_t(ch)];
+	double st = 0, ss = 0, stt = 0, sss = 0, sts = 0;
+	int n = 0, nT = 0;
+	for (int k = 0; k < int(T.size()); ++k)
+	{
+		if (Tm[size_t(k)] < 0.5f)
+			continue;
+		++nT;
+		const int j = k - caT + S.ca + d;
+		if (j < 0 || j >= S.na || Xm[size_t(j)] < 0.5f)
+			continue;
+		const double a = T[size_t(k)], b = X[size_t(j)];
+		st += a, ss += b, stt += a * a, sss += b * b, sts += a * b, ++n;
+	}
+	if (n < 8 || n < nT / 2)
+		return NaNf;
+	const double va = stt - st * st / n, vb = sss - ss * ss / n;
+	if (va <= 1e-12 || vb <= 1e-12)
+		return NaNf;
+	return float((sts - st * ss / n) / std::sqrt(va * vb));
+}
+
+//! 2D shape: NCC over (da, db); the best db for every da
+float ncc2(const Template& T, const Section& S, int da, int db)
+{
+	const auto& X = S.ch[CH_SHAPE];
+	const auto& A = T.ch[CH_SHAPE];
+	const int caT = T.na / 2;
+	const int offB = (S.nb - T.nb) / 2 + db;
+	double st = 0, ss = 0, stt = 0, sss = 0, sts = 0;
+	int n = 0;
+	for (int i = 0; i < T.na; ++i)
+	{
+		const int j = i - caT + S.ca + da;
+		if (j < 0 || j >= S.na)
+			continue;
+		for (int k = 0; k < T.nb; ++k)
+		{
+			const int kk = k + offB;
+			if (kk < 0 || kk >= S.nb)
+				continue;
+			const double a = A[size_t(i) * size_t(T.nb) + size_t(k)], b = X[size_t(j) * size_t(S.nb) + size_t(kk)];
+			st += a, ss += b, stt += a * a, sss += b * b, sts += a * b, ++n;
+		}
+	}
+	if (n < 20)
+		return NaNf;
+	const double va = stt - st * st / n, vb = sss - ss * ss / n;
+	if (va <= 1e-12 || vb <= 1e-12)
+		return NaNf;
+	return float((sts - st * ss / n) / std::sqrt(va * vb));
+}
+
+struct Match
+{
+	bool good = false;
+	float conf = 0, sharp = 0;
+	double da = 0, db = 0; //!< metres
+	std::array<float, CUE_COUNT> w{}, peak{};
+	std::array<double, CUE_COUNT> cueDa{};
+	size_t points = 0;
+	bool noPoints = false;
+	std::vector<double> extra; //!< profile: group offsets (dx..., dy...)
+};
+
+//! matches the template at a station: the combined best shift within +-gate bins
+Match matchAt(const PointSource& src, const Template& T, const Vertex& c, const Vertex& dir, double gate, const Params& p, const Geometry& Gbase)
+{
+	Match M;
+	Geometry G = Gbase;
+	G.extraA = std::max(1, int(std::ceil(gate / G.cell)));
+	G.extraB = std::max(2, int(std::ceil(std::max(0.03, 0.5 * gate) / G.cellB)));
+	const Section S = measure(src, c, dir, G);
+	M.points = S.points;
+	if (S.points < 15)
+	{
+		M.noPoints = true;
+		return M;
+	}
+	const int ns = G.extraA, nsb = G.extraB;
+	const int nd = 2 * ns + 1;
+	std::array<std::vector<float>, CUE_COUNT> curve;
+	std::vector<int> bestDb(size_t(nd), 0);
+	const int caT = T.na / 2;
+	// cues
+	for (int cue = 0; cue < CUE_COUNT; ++cue)
+	{
+		if (!T.usable[size_t(cue)])
+			continue;
+		curve[size_t(cue)].assign(size_t(nd), NaNf);
+		for (int d = -ns; d <= ns; ++d)
+		{
+			float v = NaNf;
+			if (cue == CUE_SHAPE)
+			{
+				float best = -2.f;
+				int bb = 0;
+				for (int db = -nsb; db <= nsb; ++db)
+				{
+					const float x = ncc2(T, S, d, db);
+					if (!std::isnan(x) && x > best)
+						best = x, bb = db;
+				}
+				if (best > -2.f)
+					v = best, bestDb[size_t(d + ns)] = bb;
+			}
+			else if (cue == CUE_COLOR)
+			{
+				// lightness and the two colour opponents, each by its structure in the template
+				double s = 0, w = 0;
+				for (int ch : {CH_L, CH_RG, CH_YB})
+				{
+					const float x = ncc1(T.ch[size_t(ch)], T.mask[size_t(ch)], S, ch, d, caT);
+					if (std::isnan(x))
+						continue;
+					const double wc = ch == CH_L ? 1.0 : 0.5;
+					s += wc * x, w += wc;
+				}
+				if (w > 0)
+					v = float(s / w);
+			}
+			else
+			{
+				const int ch = cue == CUE_SLOPE ? CH_SLOPE : CH_INT;
+				v = ncc1(T.ch[size_t(ch)], T.mask[size_t(ch)], S, ch, d, caT);
+			}
+			curve[size_t(cue)][size_t(d + ns)] = v;
+		}
+	}
+	// weights: peak height, sharpness (best against the best elsewhere), reliability, structure
+	std::array<float, CUE_COUNT> w{};
+	double wsum = 0;
+	for (int cue = 0; cue < CUE_COUNT; ++cue)
+	{
+		const auto& C = curve[size_t(cue)];
+		if (C.empty())
+			continue;
+		int k1 = -1;
+		float p1 = -2.f;
+		for (int k = 0; k < nd; ++k)
+			if (!std::isnan(C[size_t(k)]) && C[size_t(k)] > p1)
+				p1 = C[size_t(k)], k1 = k;
+		if (k1 < 0 || p1 < 0.25f)
+			continue;
+		float p2 = -1.f;
+		const int excl = std::max(2, int(std::lround(0.025 / G.cell)));
+		for (int k = 0; k < nd; ++k)
+			if (std::abs(k - k1) > excl && !std::isnan(C[size_t(k)]))
+				p2 = std::max(p2, C[size_t(k)]);
+		const float sharp = p2 < -0.5f ? 0.5f : std::clamp((p1 - p2) / std::max(0.05f, 1.f - p2), 0.f, 1.f);
+		M.peak[size_t(cue)] = p1;
+		M.cueDa[size_t(cue)] = (k1 - ns) * G.cell;
+		if (sharp < 0.05f)
+			continue;
+		w[size_t(cue)] = p1 * p1 * sharp * std::max(0.15f, T.rel[size_t(cue)]) * std::min(1.f, T.snr[size_t(cue)] / 3.f);
+		wsum += w[size_t(cue)];
+	}
+	if (wsum <= 1e-9)
+		return M;
+	// combined curve
+	std::vector<double> F(size_t(nd), -2.0);
+	for (int k = 0; k < nd; ++k)
+	{
+		double s = 0, ww = 0;
+		for (int cue = 0; cue < CUE_COUNT; ++cue)
+		{
+			if (w[size_t(cue)] <= 0)
+				continue;
+			const float x = curve[size_t(cue)][size_t(k)];
+			if (std::isnan(x))
+				continue;
+			s += w[size_t(cue)] * x, ww += w[size_t(cue)];
+		}
+		if (ww > 0.5 * wsum)
+			F[size_t(k)] = s / ww;
+	}
+	int kb = -1;
+	for (int k = 0; k < nd; ++k)
+		if (F[size_t(k)] > -1.5 && (kb < 0 || F[size_t(k)] > F[size_t(kb)]))
+			kb = k;
+	if (kb < 0)
+		return M;
+	double off = 0;
+	if (kb > 0 && kb + 1 < nd && F[size_t(kb - 1)] > -1.5 && F[size_t(kb + 1)] > -1.5)
+	{
+		const double y0 = F[size_t(kb - 1)], y1 = F[size_t(kb)], y2 = F[size_t(kb + 1)], den = y0 - 2 * y1 + y2;
+		if (den < -1e-9)
+			off = std::clamp(0.5 * (y0 - y2) / den, -0.5, 0.5);
+	}
+	float p2 = -1.f;
+	const int excl = std::max(2, int(std::lround(0.025 / G.cell)));
+	for (int k = 0; k < nd; ++k)
+		if (std::abs(k - kb) > excl && F[size_t(k)] > -1.5)
+			p2 = std::max(p2, float(F[size_t(k)]));
+	M.conf = float(F[size_t(kb)]);
+	M.sharp = p2 < -0.5f ? 0.5f : std::clamp((M.conf - p2) / std::max(0.05f, 1.f - p2), 0.f, 1.f);
+	M.da = (kb - ns + off) * G.cell;
+	for (int cue = 0; cue < CUE_COUNT; ++cue)
+		M.w[size_t(cue)] = float(w[size_t(cue)] / wsum);
+	// vertical: the surface the line lies on (the bins whose template height is the line's height) -
+	// a lowered kerb at a driveway keeps its foot on the road; the shape decides only where there is
+	// no such surface (a wall, an overhang)
+	{
+		const int j0 = int(std::lround(M.da / G.cell)) + S.ca;
+		const int caT2 = T.na / 2;
+		float hT = NaNf;
+		for (int k = -3; k <= 3; ++k)
+		{
+			const int it = caT2 + k;
+			if (it >= 0 && it < T.na && !T.surf.empty() && !std::isnan(T.surf[size_t(it)]) && (std::isnan(hT) || std::fabs(T.surf[size_t(it)]) < std::fabs(hT)))
+				hT = T.surf[size_t(it)];
+		}
+		std::vector<float> dz;
+		const int r = std::max(2, int(std::lround(0.10 / G.cell)));
+		if (!std::isnan(hT))
+			for (int k = -r; k <= r; ++k)
+			{
+				const int it = caT2 + k, is = j0 + k;
+				if (it < 0 || it >= T.na || is < 0 || is >= S.na)
+					continue;
+				const float a = T.surf[size_t(it)], b = S.surf[size_t(is)];
+				if (std::isnan(a) || std::isnan(b) || std::fabs(a - hT) > 0.02f)
+					continue;
+				dz.push_back(b - a);
+			}
+		if (dz.size() >= 3)
+		{
+			std::nth_element(dz.begin(), dz.begin() + std::ptrdiff_t(dz.size() / 2), dz.end());
+			M.db = dz[dz.size() / 2];
+		}
+		else if (T.usable[CUE_SHAPE] && M.w[CUE_SHAPE] > 0.2f)
+			M.db = bestDb[size_t(kb)] * G.cellB;
+	}
+	M.good = M.conf >= float(p.minConf) && M.sharp >= 0.2f;
+	return M;
+}
+
+Geometry geometryOf(const Template& T)
+{
+	Geometry G;
+	G.half = T.half, G.up = T.up, G.down = T.down, G.cell = T.cell, G.cellB = T.cellB, G.slab = T.slab;
+	return G;
+}
+
+//! the agreement of every cue with the result (cues that keep disagreeing lose weight)
+void updateReliability(Template& T, const Match& M)
+{
+	for (int cue = 0; cue < CUE_COUNT; ++cue)
+	{
+		if (!T.usable[size_t(cue)] || M.peak[size_t(cue)] <= 0)
+			continue;
+		const bool agree = std::fabs(M.cueDa[size_t(cue)] - M.da) <= 2.5 * T.cell;
+		T.rel[size_t(cue)] = std::clamp(0.85f * T.rel[size_t(cue)] + 0.15f * (agree ? 1.f : 0.f), 0.1f, 1.f);
+	}
+}
+
+// ------------------------------------------------------------------------------------- following
+
+struct Follow
+{
+	std::vector<Station> st;
+	std::string stop;
+	size_t probes = 0;
+	int gaps = 0;
+};
+
+//! heading (plan angle) and grade of a direction
+void headingOf(const Vertex& d, double& theta, double& grade)
+{
+	theta = std::atan2(d[1], d[0]);
+	const double hz = std::hypot(d[0], d[1]);
+	grade = hz > 1e-9 ? d[2] / hz : 0.0;
+}
+
+Vertex dirOf(double theta, double grade)
+{
+	return unit({std::cos(theta), std::sin(theta), grade});
+}
+
+//! measures at a predicted point: (centre, direction, lateral window, confidence needed)
+using Prober = std::function<Match(const Vertex&, const Vertex&, double, double)>;
+
+Follow follow(const Vertex& start, const Vertex& dirIn, const Params& p, int piece0, const std::vector<Vertex>& history, const Prober& probe,
+              const std::function<void(const Match&)>& onAccept)
+{
+	Follow R;
+	Vertex pos = start;
+	double theta, grade, kappa = 0;
+	headingOf(unit(dirIn), theta, grade);
+	double s = std::min(p.stepMax, std::max(p.stepMin, 0.25));
+	double len = 0;
+	int piece = piece0;
+	std::vector<Vertex> recent(history); // accepted positions in travel order (the known line first)
+	if (recent.empty() || norm(sub(recent.back(), pos)) > 1e-6)
+		recent.push_back(pos);
+	const double maxTurn = p.maxTurnDeg * kPi / 180.0;
+	auto predict = [&](double step) {
+		const double thMid = theta + 0.5 * kappa * step;
+		const Vertex d = dirOf(thMid, grade);
+		return std::make_pair(add(pos, mul(d, step)), dirOf(theta + kappa * step, grade));
+	};
+	// accepts a measured station at predicted point c (direction dir)
+	// a weak match (a section only partly on the line, at an end or by an obstacle) moves the point
+	// across only partly: the along-line position stays, the rest comes from the line so far
+	auto place = [&](const Vertex& c, const Vertex& dir, const Match& M) {
+		Vertex h, v;
+		edgecore::sectionFrame(dir, h, v);
+		const double w = std::clamp((M.conf - p.minConf) / 0.15, 0.0, 1.0);
+		return add(c, add(mul(h, w * M.da), mul(v, w * M.db)));
+	};
+	auto turnTooSharp = [&](const Vertex& q) {
+		// heading of the last ~0.3 m against the new piece
+		Vertex ref = recent.front();
+		double acc = 0;
+		for (size_t k = recent.size(); k-- > 1;)
+		{
+			acc += norm(sub(recent[k], recent[k - 1]));
+			if (acc >= 0.3)
+			{
+				ref = recent[k - 1];
+				break;
+			}
+		}
+		const Vertex last = recent.back();
+		if (norm(sub(last, ref)) < 0.1 || norm(sub(q, last)) < 0.05)
+			return false;
+		double t0, g0, t1, g1;
+		headingOf(unit(sub(last, ref)), t0, g0);
+		headingOf(unit(sub(q, last)), t1, g1);
+		// a short step is noisy in direction: allow more
+		const double allow = maxTurn + std::atan2(0.006, norm(sub(q, last)));
+		return std::fabs(std::remainder(t1 - t0, 2 * kPi)) > allow;
+	};
+	auto accept = [&](const Vertex& q, const Match& M, double step) {
+		const Vertex d = sub(q, pos);
+		double th, gr;
+		headingOf(unit(d), th, gr);
+		const double dTh = std::remainder(th - theta, 2 * kPi);
+		if (step >= 0.15)
+			kappa = std::clamp(0.7 * kappa + 0.3 * dTh / step, -0.6, 0.6);
+		// heading follows the measured one, weighted by the step (short steps are noisy)
+		const double wgt = std::clamp(step / 0.3, 0.1, 0.8);
+		theta = theta + wgt * dTh;
+		grade = (1 - wgt) * grade + wgt * gr;
+		len += norm(d);
+		pos = q;
+		recent.push_back(q);
+		if (recent.size() > 400)
+			recent.erase(recent.begin());
+		Station S;
+		S.pos = q;
+		S.dir = dirOf(theta, grade);
+		S.conf = M.conf;
+		S.w = M.w;
+		S.piece = piece;
+		S.extra = M.extra;
+		R.st.push_back(S);
+		onAccept(M);
+	};
+	while (len < p.maxLength)
+	{
+		const auto [c, dir] = predict(s);
+		const double gate = p.search * (1.0 + s / 0.5);
+		const Match M = probe(c, dir, gate, p.minConf);
+		++R.probes;
+		if (debugOn())
+			fprintf(stderr, "  probe s %.3f at %.2f %.2f %.2f conf %.2f sharp %.2f da %.3f db %.3f good %d pts %zu\n", s, c[0], c[1], c[2], M.conf, M.sharp, M.da, M.db, int(M.good), M.points);
+		bool ok = M.good;
+		Vertex q{0, 0, 0};
+		if (ok)
+		{
+			// a short step cannot move the line far across: a little more is clipped, much more is wrong
+			const double lim = std::max(0.006, 0.5 * s * std::tan(maxTurn));
+			const double mv = std::hypot(M.da, M.db);
+			Match Mc = M;
+			if (mv > 3 * lim)
+				ok = false;
+			else if (mv > lim)
+				Mc.da *= lim / mv, Mc.db *= lim / mv;
+			if (ok)
+			{
+				q = place(c, dir, Mc);
+				ok = !turnTooSharp(q);
+			}
+		}
+		if (ok)
+		{
+			accept(q, M, s);
+			// longer again when the line is clear and straight
+			if (M.conf > p.minConf + 0.15 && std::fabs(kappa) * s < 0.05)
+				s = std::min(p.stepMax, s * 1.6);
+			continue;
+		}
+		if (s > p.stepMin * 1.01)
+		{
+			s = std::max(p.stepMin, 0.5 * s); // closer: the end (or the bad spot) is found by halving
+			continue;
+		}
+		// here the line ends within stepMin - or an obstacle / gap starts: look ahead
+		if (M.noPoints && p.maxGap <= 0)
+		{
+			R.stop = "no points";
+			break;
+		}
+		// heading and curvature for the jump: a parabola through the trace behind the end (up to 8 m);
+		// the curvature counts only when it is clearly above the noise of the stations
+		{
+			std::vector<Vertex> back;
+			double acc = 0;
+			back.push_back(pos);
+			for (size_t k = recent.size(); k-- > 1 && acc < 8.0;)
+			{
+				acc += norm(sub(recent[k], recent[k - 1]));
+				back.push_back(recent[k - 1]);
+			}
+			if (acc > 0.3)
+			{
+				const Vertex chord = sub(pos, back.back());
+				double t0, g0;
+				headingOf(unit(chord), t0, g0);
+				const double ux = std::cos(t0), uy = std::sin(t0);
+				// least squares y = a + b s + c s^2
+				double S[5] = {0, 0, 0, 0, 0}, Y[3] = {0, 0, 0};
+				for (const Vertex& q : back)
+				{
+					const double dx = q[0] - pos[0], dy = q[1] - pos[1];
+					const double ss = dx * ux + dy * uy, yy = -dx * uy + dy * ux;
+					double sp = 1;
+					for (int e = 0; e < 5; ++e)
+						S[e] += sp, sp *= ss;
+					Y[0] += yy, Y[1] += yy * ss, Y[2] += yy * ss * ss;
+				}
+				double bq = 0, cq = 0;
+				const int n = int(back.size());
+				bool curved = false;
+				if (n >= 6 && acc >= 1.5)
+				{
+					// 3x3 normal equations (Cramer)
+					const double A[3][3] = {{S[0], S[1], S[2]}, {S[1], S[2], S[3]}, {S[2], S[3], S[4]}};
+					auto det3 = [](const double M[3][3]) {
+						return M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+					};
+					const double D = det3(A);
+					if (std::fabs(D) > 1e-12)
+					{
+						double sol[3];
+						for (int c = 0; c < 3; ++c)
+						{
+							double M[3][3];
+							for (int r = 0; r < 3; ++r)
+								for (int q = 0; q < 3; ++q)
+									M[r][q] = q == c ? Y[r] : A[r][q];
+							sol[c] = det3(M) / D;
+						}
+						double res = 0;
+						for (const Vertex& q : back)
+						{
+							const double dx = q[0] - pos[0], dy = q[1] - pos[1];
+							const double ss = dx * ux + dy * uy, yy = -dx * uy + dy * ux;
+							const double e = yy - (sol[0] + sol[1] * ss + sol[2] * ss * ss);
+							res += e * e;
+						}
+						const double sigma = std::sqrt(res / std::max(1, n - 3)) + 0.003;
+						// the bow the curvature makes over the stretch against the noise
+						if (std::fabs(sol[2]) * 0.25 * acc * acc > 4 * sigma)
+							bq = sol[1], cq = sol[2], curved = true;
+						else
+						{
+							bq = 0;
+							// straight: the line through the stations
+							double s1 = 0, s2 = 0, sy = 0, ssy = 0;
+							for (const Vertex& q : back)
+							{
+								const double dx = q[0] - pos[0], dy = q[1] - pos[1];
+								const double ss = dx * ux + dy * uy, yy = -dx * uy + dy * ux;
+								s1 += ss, s2 += ss * ss, sy += yy, ssy += ss * yy;
+							}
+							const double dd = n * s2 - s1 * s1;
+							if (dd > 1e-12)
+								bq = (n * ssy - s1 * sy) / dd;
+						}
+					}
+				}
+				theta = t0 + std::atan(bq);
+				grade = g0;
+				kappa = curved ? std::clamp(2 * cq, -0.3, 0.3) : 0.0;
+			}
+			else
+				kappa = 0;
+		}
+		const double probeStep = std::clamp(0.5 * p.stepMax, 0.1, 0.5);
+		double found = -1;
+		Match MF;
+		Vertex cF{0, 0, 0}, dF{1, 0, 0};
+		double lastBad = s;
+		for (double d = std::max(2 * p.stepMin, probeStep); d <= p.maxGap + 1e-9; d += probeStep)
+		{
+			const auto [cc, dd] = predict(d);
+			const Match X = probe(cc, dd, p.search + 0.03 * d, std::min(0.95, p.minConf + 0.1));
+			++R.probes;
+			if (debugOn())
+				fprintf(stderr, "   ahead %.2f at %.2f %.2f conf %.2f sharp %.2f good %d\n", d, cc[0], cc[1], X.conf, X.sharp, int(X.good));
+			if (X.good && !turnTooSharp(place(cc, dd, X)))
+			{
+				found = d, MF = X, cF = cc, dF = dd;
+				break;
+			}
+			lastBad = d;
+		}
+		if (found < 0)
+		{
+			R.stop = M.noPoints ? "no points" : "end";
+			break;
+		}
+		// the start of the next good stretch: halve between the last bad and the good probe, along the
+		// chord to the found point (its lateral position is measured) with a narrow window
+		const Vertex qF = place(cF, dF, MF);
+		const Vertex u = unit(sub(qF, pos));
+		const double dF2 = norm(sub(qF, pos));
+		double lo = std::min(lastBad, dF2 - p.stepMin), hi = dF2;
+		Vertex qBest = qF;
+		while (hi - lo > p.stepMin)
+		{
+			const double mid = 0.5 * (lo + hi);
+			const Vertex cc = add(pos, mul(u, mid));
+			const Match X = probe(cc, u, p.search, std::min(0.95, p.minConf + 0.1));
+			++R.probes;
+			if (X.good)
+				hi = mid, MF = X, qBest = place(cc, u, X);
+			// (the chord is measured at both of its ends, so a weak start point can lean on it)
+			else
+				lo = mid;
+		}
+		++R.gaps;
+		if (p.keepGaps)
+			++piece;
+		accept(qBest, MF, hi);
+		if (!R.st.empty())
+			R.st.back().bridged = !p.keepGaps; // the stretch before it was not measured
+		s = std::min(p.stepMax, std::max(p.stepMin, 0.25));
+	}
+	if (R.stop.empty())
+		R.stop = "max length";
+	return R;
+}
+
+//! the line's prober: the template matched at the point, the reliabilities updated on acceptance
+Follow followLine(const PointSource& src, Template& T, const Vertex& start, const Vertex& dir, const Params& p, int piece0, const std::vector<Vertex>& history)
+{
+	const Geometry G = geometryOf(T);
+	return follow(
+	    start, dir, p, piece0, history,
+	    [&](const Vertex& c, const Vertex& d, double gate, double minConf) {
+		    Params q = p;
+		    q.minConf = minConf;
+		    return matchAt(src, T, c, d, gate, q, G);
+	    },
+	    [&](const Match& M) { updateReliability(T, M); });
+}
+
+void finish(Result& R, const Template& T)
+{
+	R.ok = R.st.size() >= 2;
+	if (!R.ok && R.error.empty())
+		R.error = "too short";
+	R.length = 0;
+	for (size_t k = 1; k < R.st.size(); ++k)
+		R.length += norm(sub(R.st[k].pos, R.st[k - 1].pos));
+	R.meanW = {};
+	size_t n = 0;
+	for (const Station& s : R.st)
+		if (!s.bridged && s.conf > 0)
+		{
+			for (int c = 0; c < CUE_COUNT; ++c)
+				R.meanW[size_t(c)] += s.w[size_t(c)];
+			++n;
+		}
+	if (n)
+		for (float& w : R.meanW)
+			w /= float(n);
+	int maxPiece = 0;
+	for (const Station& s : R.st)
+		maxPiece = std::max(maxPiece, s.piece);
+	R.pieces = maxPiece + 1;
+	(void)T;
+}
+} // namespace
+
+const char* cueName(int c)
+{
+	switch (c)
+	{
+	case CUE_SHAPE:
+		return "tvar";
+	case CUE_SLOPE:
+		return "sklon (normály)";
+	case CUE_INTENSITY:
+		return "intenzita";
+	case CUE_COLOR:
+		return "farba";
+	default:
+		return "?";
+	}
+}
+
+Template Template::mirrored() const
+{
+	Template M = *this;
+	for (int c = 0; c < CH_COUNT; ++c)
+	{
+		if (c == CH_SHAPE)
+		{
+			for (int i = 0; i < na; ++i)
+				for (int k = 0; k < nb; ++k)
+					M.ch[CH_SHAPE][size_t(i) * size_t(nb) + size_t(k)] = ch[CH_SHAPE][size_t(na - 1 - i) * size_t(nb) + size_t(k)];
+			continue;
+		}
+		const int ch = c;
+		std::reverse(M.ch[size_t(ch)].begin(), M.ch[size_t(ch)].end());
+		std::reverse(M.mask[size_t(ch)].begin(), M.mask[size_t(ch)].end());
+	}
+	std::reverse(M.surf.begin(), M.surf.end());
+	// the slope changes its sign when seen from the other side
+	for (float& x : M.ch[CH_SLOPE])
+		x = -x;
+	M.dir0 = mul(dir0, -1);
+	return M;
+}
+
+// ------------------------------------------------------------------------------------- learning
+
+Template learn(const PointSource& src, const Vertex& a, const Vertex& b, const Params& p)
+{
+	Template T;
+	const Vertex ab = sub(b, a);
+	const double L = norm(ab);
+	if (L < 0.08)
+	{
+		T.error = "clicks too close";
+		return T;
+	}
+	const Vertex dir = unit(ab);
+	T.dir0 = dir;
+	T.cell = std::max(0.005, p.cell);
+	T.half = std::max(0.05, p.halfWidth);
+	T.up = p.up > 0 ? p.up : T.half;
+	T.down = p.down > 0 ? p.down : T.half;
+	// a tall section gets coarser vertical bins (speed)
+	T.cellB = std::max(T.cell, (T.up + T.down) / 60.0);
+	T.slab = p.slab > 0 ? p.slab : std::max(0.02, 2.5 * T.cell);
+	const Geometry G = geometryOf(T);
+	T.na = G.na();
+	T.nb = G.nbT();
+	Vertex h, v;
+	edgecore::sectionFrame(dir, h, v);
+	const int nSt = std::clamp(int(L / 0.05), 3, 15);
+	auto collect = [&](const Vertex& shift, std::vector<Section>& out) {
+		out.clear();
+		for (int k = 0; k < nSt; ++k)
+		{
+			const double t = (k + 0.5) / nSt;
+			out.push_back(measure(src, add(add(a, mul(ab, t)), shift), dir, G));
+		}
+	};
+	std::vector<Section> S;
+	collect({0, 0, 0}, S);
+	auto average = [&]() {
+		for (int ch = 0; ch < CH_COUNT; ++ch)
+		{
+			const size_t n = S[0].ch[size_t(ch)].size();
+			T.ch[size_t(ch)].assign(n, 0.f);
+			T.mask[size_t(ch)].assign(n, 0.f);
+			std::vector<int> cnt(n, 0);
+			for (const Section& X : S)
+				for (size_t k = 0; k < n; ++k)
+					if (X.mask[size_t(ch)][k] > 0.5f)
+						T.ch[size_t(ch)][k] += X.ch[size_t(ch)][k], ++cnt[k];
+			for (size_t k = 0; k < n; ++k)
+				if (cnt[k] >= std::max<int>(1, int(S.size()) / 2))
+					T.ch[size_t(ch)][k] /= float(cnt[k]), T.mask[size_t(ch)][k] = 1.f;
+				else
+					T.ch[size_t(ch)][k] = 0.f;
+		}
+		T.surf.assign(size_t(T.na), NaNf);
+		for (int k = 0; k < T.na; ++k)
+		{
+			std::vector<float> v;
+			for (const Section& X : S)
+				if (!std::isnan(X.surf[size_t(k)]))
+					v.push_back(X.surf[size_t(k)]);
+			if (v.size() * 2 >= S.size())
+			{
+				std::nth_element(v.begin(), v.begin() + std::ptrdiff_t(v.size() / 2), v.end());
+				T.surf[size_t(k)] = v[v.size() / 2];
+			}
+		}
+	};
+	average();
+	size_t pts = 0;
+	for (const Section& X : S)
+		pts += X.points;
+	if (pts < 50)
+	{
+		T.error = "no points";
+		return T;
+	}
+	// mode: where exactly the line is in the section (the clicks are only roughly on it)
+	const int c0 = T.na / 2;
+	const int reach = std::max(2, int(std::lround(0.06 / T.cell)));
+	double shiftA = 0, shiftB = 0;
+	// auto: a height step near the click means an edge, otherwise the contrast (marking / boundary)
+	Mode mode = p.mode;
+	double stepH = 0;
+	int kStep = -1;
+	{
+		for (int k = std::max(1, c0 - reach); k <= std::min(T.na - 2, c0 + reach); ++k)
+		{
+			const float s0 = T.surf[size_t(k - 1)], s1 = T.surf[size_t(k + 1)];
+			if (!std::isnan(s0) && !std::isnan(s1) && std::fabs(s1 - s0) > stepH)
+				stepH = std::fabs(s1 - s0), kStep = k;
+		}
+		// the full height of the step (a sloped face spreads it over several bins)
+		if (kStep >= 0)
+		{
+			const int r = std::max(2, int(std::lround(0.05 / T.cell)));
+			float lo = std::numeric_limits<float>::max(), hi = -lo;
+			for (int k = kStep - r; k <= kStep + r; ++k)
+				if (k >= 0 && k < T.na && !std::isnan(T.surf[size_t(k)]))
+					lo = std::min(lo, T.surf[size_t(k)]), hi = std::max(hi, T.surf[size_t(k)]);
+			stepH = hi - lo;
+		}
+	}
+	if (mode == MODE_AUTO)
+		mode = stepH >= 0.03 ? MODE_EDGE : MODE_MARKING;
+	T.mode = mode;
+	if (mode == MODE_EDGE && kStep >= 0 && stepH >= 0.02)
+	{
+		// the foot: the low surface level meets the face. A sloped face: a line through the face bins;
+		// a vertical one sits in one bin, so the half-height crossing marks it
+		const float sl = T.surf[size_t(std::max(0, kStep - 1))], sh = T.surf[size_t(std::min(T.na - 1, kStep + 1))];
+		const int toLow = sl < sh ? -1 : 1;
+		const int r0 = std::max(2, int(std::lround(0.03 / T.cell))), r1 = std::max(r0 + 2, int(std::lround(0.10 / T.cell)));
+		auto level = [&](int side) {
+			std::vector<float> v;
+			for (int d = r0; d <= r1; ++d)
+			{
+				const int k = kStep + side * d;
+				if (k >= 0 && k < T.na && !std::isnan(T.surf[size_t(k)]))
+					v.push_back(T.surf[size_t(k)]);
+			}
+			if (v.empty())
+				return NaNf;
+			std::nth_element(v.begin(), v.begin() + std::ptrdiff_t(v.size() / 2), v.end());
+			return v[v.size() / 2];
+		};
+		const float low = level(toLow), high = level(-toLow);
+		if (!std::isnan(low) && !std::isnan(high) && high - low >= 0.02f)
+		{
+			const float H = high - low;
+			double sy = 0, sz = 0, syy = 0, syz = 0;
+			int n = 0;
+			for (int k = kStep - r1; k <= kStep + r1; ++k)
+				if (k >= 0 && k < T.na && !std::isnan(T.surf[size_t(k)]) && T.surf[size_t(k)] > low + 0.2f * H && T.surf[size_t(k)] < low + 0.8f * H)
+				{
+					const double y = (k - c0) * T.cell, z = T.surf[size_t(k)];
+					sy += y, sz += z, syy += y * y, syz += y * z, ++n;
+				}
+			double footY = NaNf;
+			const double den = n * syy - sy * sy;
+			if (n >= 3 && den > 1e-12)
+			{
+				const double bb = (n * syz - sy * sz) / den, aa = (sz - bb * sy) / n;
+				if (std::fabs(bb) > 0.2)
+					footY = (low - aa) / bb;
+			}
+			if (std::isnan(footY))
+			{
+				// a vertical face: the centroid of the points at mid-height of the face (the shape raster)
+				const double b0 = -T.down;
+				double sw = 0, swy = 0;
+				for (int k = kStep - r0; k <= kStep + r0; ++k)
+				{
+					if (k < 0 || k >= T.na)
+						continue;
+					for (int ib = 0; ib < T.nb; ++ib)
+					{
+						const double bz = b0 + (ib + 0.5) * T.cellB;
+						if (bz < low + 0.3 * H || bz > low + 0.7 * H)
+							continue;
+						const double c = double(T.ch[CH_SHAPE][size_t(k) * size_t(T.nb) + size_t(ib)]);
+						sw += c * c, swy += c * c * (k - c0) * T.cell;
+					}
+				}
+				if (sw > 3)
+					footY = swy / sw;
+			}
+			if (std::isnan(footY))
+			{
+				// half-height crossing between neighbouring bins, walking from the low side up
+				const float mid = low + 0.5f * H;
+				for (int k = kStep + toLow * r1; k != kStep - toLow * r1; k -= toLow)
+				{
+					const int n2 = k - toLow;
+					if (k < 0 || k >= T.na || n2 < 0 || n2 >= T.na)
+						continue;
+					const float z0 = T.surf[size_t(k)], z1 = T.surf[size_t(n2)];
+					if (std::isnan(z0) || std::isnan(z1) || !(z0 < mid && z1 >= mid))
+						continue;
+					const double f = (mid - z0) / std::max(1e-6f, z1 - z0);
+					footY = ((k - c0) + f * (n2 - k)) * T.cell;
+					break;
+				}
+			}
+			if (!std::isnan(footY))
+			{
+				shiftA = footY;
+				shiftB = low;
+			}
+		}
+	}
+	else if (mode == MODE_MARKING || mode == MODE_BOUNDARY)
+	{
+		// the stronger of intensity / lightness
+		auto contrastOf = [&](int ch) {
+			std::vector<float> v;
+			for (int k = 0; k < T.na; ++k)
+				if (T.mask[size_t(ch)][size_t(k)] > 0.5f)
+					v.push_back(T.ch[size_t(ch)][size_t(k)]);
+			if (v.size() < 10)
+				return 0.0;
+			std::vector<float> dd;
+			for (int k = 1; k < T.na; ++k)
+				if (T.mask[size_t(ch)][size_t(k)] > 0.5f && T.mask[size_t(ch)][size_t(k - 1)] > 0.5f)
+					dd.push_back(std::fabs(T.ch[size_t(ch)][size_t(k)] - T.ch[size_t(ch)][size_t(k - 1)]));
+			std::sort(v.begin(), v.end());
+			const double lo = v[v.size() / 10], hi = v[v.size() * 9 / 10];
+			double noise = 1e-6;
+			if (!dd.empty())
+			{
+				std::nth_element(dd.begin(), dd.begin() + std::ptrdiff_t(dd.size() / 2), dd.end());
+				noise = std::max(1e-6, double(dd[dd.size() / 2]));
+			}
+			return (hi - lo) / noise;
+		};
+		const int ch = src.hasIntensity() && (!src.hasColor() || contrastOf(CH_INT) >= contrastOf(CH_L)) ? CH_INT : CH_L;
+		const auto& X = T.ch[size_t(ch)];
+		const auto& Xm = T.mask[size_t(ch)];
+		std::vector<float> v;
+		for (int k = 0; k < T.na; ++k)
+			if (Xm[size_t(k)] > 0.5f)
+				v.push_back(X[size_t(k)]);
+		if (v.size() >= 10)
+		{
+			std::sort(v.begin(), v.end());
+			const float bg = v[v.size() / 2];
+			if (mode == MODE_MARKING)
+			{
+				// the paint is the extreme run that contains the click (or is nearest to it)
+				int kc = -1;
+				float best = 0;
+				for (int k = c0 - reach; k <= c0 + reach; ++k)
+					if (k >= 0 && k < T.na && Xm[size_t(k)] > 0.5f && std::fabs(X[size_t(k)] - bg) > best)
+						best = std::fabs(X[size_t(k)] - bg), kc = k;
+				if (kc >= 0)
+				{
+					const float pol = X[size_t(kc)] > bg ? 1.f : -1.f;
+					const float thr = bg + 0.5f * (X[size_t(kc)] - bg);
+					int l = kc, r = kc;
+					while (l > 0 && Xm[size_t(l - 1)] > 0.5f && pol * (X[size_t(l - 1)] - thr) > 0)
+						--l;
+					while (r + 1 < T.na && Xm[size_t(r + 1)] > 0.5f && pol * (X[size_t(r + 1)] - thr) > 0)
+						++r;
+					// the edges between bins: where the profile crosses the threshold
+					auto cross = [&](int in, int out) {
+						if (out < 0 || out >= T.na || Xm[size_t(out)] < 0.5f)
+							return double(in) + 0.5 * (out - in);
+						const double a = X[size_t(in)] - thr, b = X[size_t(out)] - thr;
+						const double f = std::fabs(a - b) > 1e-9 ? a / (a - b) : 0.5;
+						return in + std::clamp(f, 0.0, 1.0) * (out - in);
+					};
+					const double el = cross(l, l - 1), er = cross(r, r + 1);
+					shiftA = (0.5 * (el + er) - c0) * T.cell;
+					T.width = (er - el) * T.cell;
+				}
+			}
+			else
+			{
+				int kb = -1;
+				float best = 0;
+				for (int k = std::max(1, c0 - reach); k <= std::min(T.na - 2, c0 + reach); ++k)
+					if (Xm[size_t(k - 1)] > 0.5f && Xm[size_t(k + 1)] > 0.5f && std::fabs(X[size_t(k + 1)] - X[size_t(k - 1)]) > best)
+						best = std::fabs(X[size_t(k + 1)] - X[size_t(k - 1)]), kb = k;
+				if (kb >= 0)
+					shiftA = (kb - c0) * T.cell;
+			}
+		}
+		}
+	if (std::fabs(shiftA) > 1e-9 || std::fabs(shiftB) > 1e-9)
+	{
+		collect(add(mul(h, shiftA), mul(v, shiftB)), S);
+		average();
+	}
+	// how usable every cue is: structure of the template against the noise between the stations
+	const int allowed = modeCues(p.mode) & p.useCues; // auto keeps all cues: the weights decide
+	for (int cue = 0; cue < CUE_COUNT; ++cue)
+	{
+		T.usable[size_t(cue)] = false;
+		T.snr[size_t(cue)] = 0;
+		T.rel[size_t(cue)] = 1.f;
+		if (!(allowed & (1 << cue)))
+			continue;
+		if (cue == CUE_INTENSITY && !src.hasIntensity())
+			continue;
+		if (cue == CUE_COLOR && !src.hasColor())
+			continue;
+		const int ch = cue == CUE_SHAPE ? CH_SHAPE : cue == CUE_SLOPE ? CH_SLOPE : cue == CUE_INTENSITY ? CH_INT : CH_L;
+		const auto& X = T.ch[size_t(ch)];
+		const auto& Xm = T.mask[size_t(ch)];
+		double m = 0, m2 = 0;
+		int n = 0;
+		for (size_t k = 0; k < X.size(); ++k)
+			if (Xm[k] > 0.5f)
+				m += X[k], m2 += double(X[k]) * X[k], ++n;
+		if (n < 8)
+			continue;
+		const double sd = std::sqrt(std::max(0.0, m2 / n - (m / n) * (m / n)));
+		// noise: spread of the same bin over the learn stations
+		double nz = 0;
+		int nn = 0;
+		for (size_t k = 0; k < X.size(); ++k)
+		{
+			if (Xm[k] < 0.5f)
+				continue;
+			double s = 0, s2 = 0;
+			int c = 0;
+			for (const Section& Sx : S)
+				if (Sx.mask[size_t(ch)][k] > 0.5f)
+					s += Sx.ch[size_t(ch)][k], s2 += double(Sx.ch[size_t(ch)][k]) * Sx.ch[size_t(ch)][k], ++c;
+			if (c >= 2)
+				nz += std::sqrt(std::max(0.0, s2 / c - (s / c) * (s / c))), ++nn;
+		}
+		const double noise = nn ? nz / nn : 0.0;
+		T.snr[size_t(cue)] = float(sd / std::max(noise / std::sqrt(double(std::max<size_t>(1, S.size()))), 1e-6 + 0.02 * sd));
+		T.usable[size_t(cue)] = T.snr[size_t(cue)] >= 1.5f;
+		// the cue must tell positions across the line apart: compare the template with itself shifted
+		// (flat ground has the same shape everywhere, a uniform colour has no edge)
+		if (T.usable[size_t(cue)])
+		{
+			Section self;
+			self.na = T.na, self.nb = T.nb, self.ca = T.na / 2;
+			self.ch = T.ch, self.mask = T.mask;
+			const int s0 = std::max(2, int(std::lround(0.03 / T.cell))), s1 = std::max(s0 + 1, int(std::lround(std::max(0.06, p.search) / T.cell)));
+			float worst = -1.f;
+			for (int d = s0; d <= s1; ++d)
+				for (int sg : {-1, 1})
+				{
+					float x = NaNf;
+					if (cue == CUE_SHAPE)
+					{
+						for (int db = -2; db <= 2; ++db)
+						{
+							const float y = ncc2(T, self, sg * d, db);
+							if (!std::isnan(y))
+								x = std::isnan(x) ? y : std::max(x, y);
+						}
+					}
+					else if (cue == CUE_COLOR)
+						x = ncc1(T.ch[CH_L], T.mask[CH_L], self, CH_L, sg * d, T.na / 2);
+					else
+						x = ncc1(T.ch[size_t(ch)], T.mask[size_t(ch)], self, ch, sg * d, T.na / 2);
+					if (!std::isnan(x))
+						worst = std::max(worst, x);
+				}
+			T.distinct[size_t(cue)] = 1.f - std::max(0.f, worst);
+			if (worst > 0.85f)
+				T.usable[size_t(cue)] = false;
+		}
+	}
+	bool any = false;
+	for (bool u : T.usable)
+		any = any || u;
+	if (!any)
+	{
+		T.error = "no usable property";
+		return T;
+	}
+	T.ok = true;
+	return T;
+}
+
+// ------------------------------------------------------------------------------------- tracing
+
+Result trace(const PointSource& src, Template& tpl, const Vertex& a, const Vertex& b, const Params& p)
+{
+	Result R;
+	if (!tpl.ok)
+	{
+		R.error = tpl.error.empty() ? "no template" : tpl.error;
+		return R;
+	}
+	const Geometry G = geometryOf(tpl);
+	const Vertex dir = unit(sub(b, a));
+	// the clicked stretch: stations from a to b
+	std::vector<Station> mid;
+	const double L = norm(sub(b, a));
+	const int n = std::max(2, int(std::ceil(L / std::min(p.stepMax, 0.25))) + 1);
+	for (int k = 0; k < n; ++k)
+	{
+		const Vertex c = add(a, mul(sub(b, a), double(k) / (n - 1)));
+		const Match M = matchAt(src, tpl, c, dir, p.search, p, G);
+		++R.probes;
+		if (!M.good)
+			continue;
+		Vertex h, v;
+		edgecore::sectionFrame(dir, h, v);
+		Station S;
+		S.pos = add(c, add(mul(h, M.da), mul(v, M.db)));
+		S.dir = dir;
+		S.conf = M.conf;
+		S.w = M.w;
+		mid.push_back(S);
+	}
+	if (mid.empty())
+	{
+		R.error = "line not found at the clicks";
+		return R;
+	}
+	// forward from the last good station
+	std::vector<Vertex> histF, histB;
+	for (const Station& m : mid)
+		histF.push_back(m.pos);
+	histB.assign(histF.rbegin(), histF.rend());
+	Follow F = followLine(src, tpl, mid.back().pos, dir, p, 0, histF);
+	R.probes += F.probes;
+	R.stopFront = F.stop;
+	// back from the first one (seen from the other side)
+	Follow B;
+	if (p.both)
+	{
+		Template M = tpl.mirrored();
+		B = followLine(src, M, mid.front().pos, mul(dir, -1), p, 0, histB);
+		R.probes += B.probes;
+		R.stopBack = B.stop;
+		for (int c = 0; c < CUE_COUNT; ++c)
+			tpl.rel[size_t(c)] = 0.5f * (tpl.rel[size_t(c)] + M.rel[size_t(c)]);
+	}
+	else
+		R.stopBack = "start";
+	// pieces: back ones get negative numbers first, then renumbered
+	int backPieces = 0;
+	for (const Station& s : B.st)
+		backPieces = std::max(backPieces, s.piece);
+	// the back part reversed; a "bridged" flag means a gap before the station in travel order, so it
+	// moves to the next station
+	bool gapBefore = false;
+	for (auto it = B.st.rbegin(); it != B.st.rend(); ++it)
+	{
+		Station s = *it;
+		const bool g = s.bridged;
+		s.dir = mul(s.dir, -1);
+		s.piece = backPieces - s.piece;
+		s.bridged = gapBefore;
+		gapBefore = g;
+		R.st.push_back(s);
+	}
+	for (size_t k = 0; k < mid.size(); ++k)
+	{
+		Station s = mid[k];
+		s.piece = backPieces;
+		s.bridged = k == 0 && gapBefore;
+		R.st.push_back(s);
+	}
+	for (Station s : F.st)
+	{
+		s.piece += backPieces;
+		R.st.push_back(s);
+	}
+	R.measured = R.st.size();
+	finish(R, tpl);
+	return R;
+}
+
+ClickCheck checkClick(const PointSource& src, const Template& tpl, const Vertex& end, const Vertex& endDir, const Vertex& click, bool atFront, const Params& p)
+{
+	ClickCheck C;
+	const Template T = atFront ? tpl : tpl.mirrored();
+	const Vertex d = sub(click, end);
+	const double dist = norm(d);
+	Vertex dir = unit(endDir);
+	if (dist > 0.3)
+	{
+		// the continuation goes towards the click; a click far to the side is not a continuation
+		const Vertex dc = unit(d);
+		double t0, g0, t1, g1;
+		headingOf(dir, t0, g0);
+		headingOf(dc, t1, g1);
+		if (std::fabs(std::remainder(t1 - t0, 2 * kPi)) > 75.0 * kPi / 180.0)
+		{
+			C.why = "the click is not ahead of the end";
+			return C;
+		}
+		dir = dc;
+	}
+	const Match M = matchAt(src, T, click, dir, std::max(0.05, 2 * p.search), p, geometryOf(T));
+	C.conf = M.conf;
+	if (!M.good)
+	{
+		C.why = M.noPoints ? "no points at the click" : "the click does not match the line";
+		return C;
+	}
+	Vertex h, v;
+	edgecore::sectionFrame(dir, h, v);
+	C.snapped = add(click, add(mul(h, M.da), mul(v, M.db)));
+	C.ok = true;
+	return C;
+}
+
+Result extend(const PointSource& src, Template& tpl, const Vertex& end, const Vertex& snapped, bool atFront, const Params& p, const std::vector<Vertex>& history)
+{
+	Result R;
+	Template T = atFront ? tpl : tpl.mirrored();
+	const Vertex dir = unit(sub(snapped, end));
+	// back from the click towards the old end (no jumps): the next piece from its real start, not
+	// from the click
+	{
+		Template Tb = T.mirrored();
+		Params pb = p;
+		pb.maxGap = 0;
+		pb.maxLength = std::max(0.0, norm(sub(snapped, end)) - 2 * p.stepMin);
+		if (pb.maxLength > p.stepMin)
+		{
+			Follow Bk = followLine(src, Tb, snapped, mul(dir, -1), pb, 0, {});
+			R.probes += Bk.probes;
+			for (auto it = Bk.st.rbegin(); it != Bk.st.rend(); ++it)
+			{
+				Station s = *it;
+				s.dir = mul(s.dir, -1);
+				s.bridged = R.st.empty();
+				s.piece = 0;
+				R.st.push_back(s);
+			}
+		}
+	}
+	Station s0;
+	s0.pos = snapped;
+	s0.dir = dir;
+	s0.conf = 1;
+	s0.bridged = R.st.empty(); // the stretch from the old end to the first new station was not measured
+	R.st.push_back(s0);
+	std::vector<Vertex> hist(history);
+	hist.push_back(end);
+	Follow F = followLine(src, T, snapped, dir, p, 0, hist);
+	R.probes += F.probes;
+	R.stopFront = F.stop;
+	for (const Station& s : F.st)
+		R.st.push_back(s);
+	for (int c = 0; c < CUE_COUNT; ++c)
+		tpl.rel[size_t(c)] = T.rel[size_t(c)];
+	R.measured = R.st.size();
+	finish(R, T);
+	R.ok = R.st.size() >= 1;
+	return R;
+}
+
+// ------------------------------------------------------------------------------------- profile
+
+namespace
+{
+using edgecore::VecFit;
+using edgecore::VecProfile;
+
+std::vector<double> packGroups(const VecFit& f)
+{
+	std::vector<double> e(f.gx);
+	e.insert(e.end(), f.gy.begin(), f.gy.end());
+	return e;
+}
+VecFit unpackGroups(const std::vector<double>& e, size_t nG)
+{
+	VecFit f;
+	f.ok = true;
+	if (e.size() == 2 * nG)
+	{
+		f.gx.assign(e.begin(), e.begin() + std::ptrdiff_t(nG));
+		f.gy.assign(e.begin() + std::ptrdiff_t(nG), e.end());
+	}
+	else
+		f.gx.assign(nG, 0.0), f.gy.assign(nG, 0.0);
+	return f;
+}
+
+//! how much better the fit is at its place than shifted across (height and groups free): flat
+//! ground fits a profile with a lowered group anywhere, a kerb only where its face is
+double profileSharpness(const std::vector<edgecore::SectionPt>& pts, const VecProfile& P, const VecFit& f, double tol)
+{
+	const double d = std::max(0.05, 0.15 * P.extent());
+	// the same shape (groups held at the fitted offsets): only its height may adapt when shifted
+	VecProfile Pl = P;
+	for (size_t k = 0; k < Pl.groups.size(); ++k)
+	{
+		const double gx = k < f.gx.size() ? f.gx[k] : 0.0, gy = k < f.gy.size() ? f.gy[k] : 0.0;
+		Pl.groups[k].dxMin = Pl.groups[k].dxMax = gx;
+		Pl.groups[k].dyMin = Pl.groups[k].dyMax = gy;
+	}
+	double other = 0;
+	for (int sg : {-1, 1})
+	{
+		VecFit g = f;
+		g.da = f.da + sg * d;
+		const VecFit h = edgecore::fitVecProfile(pts, Pl, g, 0.0, 0.03, tol, false);
+		if (h.ok)
+			other = std::max(other, h.coverage);
+	}
+	const double rmsOk = std::clamp(1.5 - f.rms / tol, 0.0, 1.0); // a loose fit is less sure
+	return rmsOk * std::clamp((f.coverage - other) / std::max(0.05, 1.0 - other), 0.0, 1.0);
+}
+
+Match fitAt(const PointSource& src, const VecProfile& P, const VecFit& prev, const Vertex& c, const Vertex& dir, double gate, double minCov, double slab, double tol)
+{
+	Match M;
+	const double half = P.extent() + gate + 0.08;
+	const std::vector<edgecore::SectionPt> pts = edgecore::sectionPoints(src, c, dir, half, slab);
+	M.points = pts.size();
+	if (pts.size() < 10)
+	{
+		M.noPoints = true;
+		return M;
+	}
+	VecFit init = prev;
+	init.da = 0, init.db = 0;
+	const VecFit f = edgecore::fitVecProfile(pts, P, init, gate, gate, tol, gate > 0.08);
+	if (!f.ok)
+		return M;
+	M.conf = float(f.coverage);
+	M.sharp = float(profileSharpness(pts, P, f, tol));
+	M.da = f.da, M.db = f.db;
+	M.extra = packGroups(f);
+	M.good = M.conf >= float(minCov) && M.sharp >= 0.2f;
+	M.w = {};
+	M.w[CUE_SHAPE] = 1.f;
+	return M;
+}
+//! every vertex of the profile at every station; the direction from the neighbours (smooth)
+void buildSections(ProfileResult& R, const VecProfile& P)
+{
+	const size_t nG = P.groups.size();
+	R.section.clear();
+	R.length = 0;
+	for (size_t k = 0; k < R.st.size(); ++k)
+	{
+		const size_t k0 = k == 0 ? 0 : k - 1, k1 = std::min(R.st.size() - 1, k + 1);
+		Vertex d = R.st.size() > 1 && R.st[k0].piece == R.st[k1].piece ? sub(R.st[k1].pos, R.st[k0].pos) : R.st[k].dir;
+		if (norm(d) < 1e-6)
+			d = R.st[k].dir;
+		Vertex h, v;
+		edgecore::sectionFrame(unit(d), h, v);
+		VecFit shape = unpackGroups(R.st[k].extra, nG);
+		shape.da = 0, shape.db = 0;
+		const auto V = edgecore::vecApply(P, shape);
+		std::vector<Vertex> sec;
+		for (const auto& q : V)
+			sec.push_back(add(R.st[k].pos, add(mul(h, q[0]), mul(v, q[1]))));
+		R.section.push_back(sec);
+		if (k)
+			R.length += norm(sub(R.st[k].pos, R.st[k - 1].pos));
+	}
+	int maxPiece = 0;
+	for (const Station& s : R.st)
+		maxPiece = std::max(maxPiece, s.piece);
+	R.pieces = maxPiece + 1;
+}
+} // namespace
+
+ProfileResult traceProfile(const PointSource& src, const VecProfile& Pin, const Vertex& a, const Vertex& b, const Params& p, double tol)
+{
+	ProfileResult R;
+	if (Pin.v.size() < 2)
+	{
+		R.error = "profile has fewer than 2 vertices";
+		return R;
+	}
+	const Vertex ab = sub(b, a);
+	if (norm(ab) < 0.08)
+	{
+		R.error = "clicks too close";
+		return R;
+	}
+	const Vertex dir = unit(ab);
+	const double slab = p.slab > 0 ? p.slab : 0.03;
+	const size_t nG = Pin.groups.size();
+	// placement at b: as drawn or mirrored, whichever fits better
+	VecProfile P = Pin;
+	VecFit best;
+	{
+		const double half = Pin.extent() + 0.3 + 0.1;
+		const auto pts = edgecore::sectionPoints(src, b, dir, half, 0.06);
+		if (pts.size() < 20)
+		{
+			R.error = "no points";
+			return R;
+		}
+		double bestScore = -1;
+		for (int m = 0; m < 2; ++m)
+		{
+			const VecProfile Q = m ? Pin.mirrored() : Pin;
+			const VecFit f = edgecore::fitVecProfile(pts, Q, VecFit{}, 0.3, 0.3, tol, true);
+			if (!f.ok)
+				continue;
+			const double sh = profileSharpness(pts, Q, f, tol);
+			const double score = f.coverage * (0.3 + sh);
+			if (sh >= 0.2 && score > bestScore)
+				bestScore = score, best = f, P = Q, R.mirrored = m == 1;
+		}
+		R.placeCoverage = best.coverage;
+		if (bestScore < 0 || !best.ok || best.coverage < p.minConf)
+		{
+			R.error = "not found";
+			return R;
+		}
+	}
+	const VecProfile Mp = P.mirrored();
+	auto toForward = [](VecFit f) {
+		f.da = -f.da;
+		for (double& g : f.gx)
+			g = -g;
+		return f;
+	};
+	// the clicked stretch: stations from a to b
+	std::vector<Station> mid;
+	{
+		Vertex h, v;
+		edgecore::sectionFrame(dir, h, v);
+		const Vertex ob = add(b, add(mul(h, best.da), mul(v, best.db)));
+		const Vertex oa0 = add(a, add(mul(h, best.da), mul(v, best.db)));
+		const double L = norm(ab);
+		const int n = std::max(2, int(std::ceil(L / std::min(p.stepMax, 0.25))) + 1);
+		VecFit prev = best;
+		for (int k = 0; k < n; ++k)
+		{
+			const Vertex c = add(oa0, mul(sub(ob, oa0), double(k) / (n - 1)));
+			const Match M = fitAt(src, P, prev, c, dir, p.search, p.minConf, slab, tol);
+			++R.probes;
+			if (!M.good)
+				continue;
+			Station S;
+			S.pos = add(c, add(mul(h, M.da), mul(v, M.db)));
+			S.dir = dir;
+			S.conf = M.conf;
+			S.w = M.w;
+			S.extra = M.extra;
+			prev = unpackGroups(M.extra, nG);
+			mid.push_back(S);
+		}
+	}
+	if (mid.empty())
+	{
+		R.error = "not found";
+		return R;
+	}
+	std::vector<Vertex> histF, histB;
+	for (const Station& m : mid)
+		histF.push_back(m.pos);
+	histB.assign(histF.rbegin(), histF.rend());
+	// forward
+	VecFit prevF = unpackGroups(mid.back().extra, nG);
+	Follow F = follow(
+	    mid.back().pos, dir, p, 0, histF,
+	    [&](const Vertex& c, const Vertex& d, double gate, double minCov) { return fitAt(src, P, prevF, c, d, gate, minCov, slab, tol); },
+	    [&](const Match& M) { prevF = unpackGroups(M.extra, nG); });
+	R.probes += F.probes;
+	R.stopFront = F.stop;
+	// back, seen from the other side (mirrored profile, mirrored group offsets)
+	Follow B;
+	if (p.both)
+	{
+		VecFit prevB = toForward(unpackGroups(mid.front().extra, nG));
+		B = follow(
+		    mid.front().pos, mul(dir, -1), p, 0, histB,
+		    [&](const Vertex& c, const Vertex& d, double gate, double minCov) { return fitAt(src, Mp, prevB, c, d, gate, minCov, slab, tol); },
+		    [&](const Match& M) { prevB = unpackGroups(M.extra, nG); });
+		R.probes += B.probes;
+		R.stopBack = B.stop;
+		for (Station& s : B.st)
+		{
+			VecFit f = unpackGroups(s.extra, nG);
+			f = toForward(f);
+			s.extra = packGroups(f);
+		}
+	}
+	else
+		R.stopBack = "start";
+	// stations in travel order (as for a line)
+	int backPieces = 0;
+	for (const Station& s : B.st)
+		backPieces = std::max(backPieces, s.piece);
+	bool gapBefore = false;
+	for (auto it = B.st.rbegin(); it != B.st.rend(); ++it)
+	{
+		Station s = *it;
+		const bool g = s.bridged;
+		s.dir = mul(s.dir, -1);
+		s.piece = backPieces - s.piece;
+		s.bridged = gapBefore;
+		gapBefore = g;
+		R.st.push_back(s);
+	}
+	for (size_t k = 0; k < mid.size(); ++k)
+	{
+		Station s = mid[k];
+		s.piece = backPieces;
+		s.bridged = k == 0 && gapBefore;
+		R.st.push_back(s);
+	}
+	for (Station s : F.st)
+	{
+		s.piece += backPieces;
+		R.st.push_back(s);
+	}
+	R.followed = P.followed();
+	R.used = P;
+	buildSections(R, P);
+	int maxPiece = 0;
+	for (const Station& s : R.st)
+		maxPiece = std::max(maxPiece, s.piece);
+	R.pieces = maxPiece + 1;
+	R.ok = R.st.size() >= 2;
+	if (!R.ok)
+		R.error = "too short";
+	return R;
+}
+
+ProfileResult extendProfile(const PointSource& src, const ProfileResult& cur, const Vertex& click, bool atFront, const Params& p, double tol, std::string& why)
+{
+	ProfileResult R = cur;
+	R.ok = false;
+	if (cur.st.size() < 2)
+	{
+		why = "no profile";
+		return R;
+	}
+	const VecProfile& P = cur.used;
+	const size_t nG = P.groups.size();
+	const Station& E = atFront ? cur.st.back() : cur.st.front();
+	const Vertex endDir = atFront ? E.dir : mul(E.dir, -1);
+	const Vertex d = sub(click, E.pos);
+	Vertex dir = unit(endDir);
+	if (norm(d) > 0.3)
+	{
+		double t0, g0, t1, g1;
+		headingOf(dir, t0, g0);
+		headingOf(unit(d), t1, g1);
+		if (std::fabs(std::remainder(t1 - t0, 2 * kPi)) > 75.0 * kPi / 180.0)
+		{
+			why = "the click is not ahead of the end";
+			return R;
+		}
+		dir = unit(d);
+	}
+	// seen from the end looking outwards: at the back the profile is mirrored
+	const VecProfile Q = atFront ? P : P.mirrored();
+	auto flip = [](VecFit f) {
+		f.da = -f.da;
+		for (double& g : f.gx)
+			g = -g;
+		return f;
+	};
+	VecFit prev = unpackGroups(E.extra, nG);
+	if (!atFront)
+		prev = flip(prev);
+	const double slab = p.slab > 0 ? p.slab : 0.03;
+	const Match M = fitAt(src, Q, prev, click, dir, std::max(0.05, 2 * p.search), p.minConf, slab, tol);
+	if (!M.good)
+	{
+		why = M.noPoints ? "no points at the click" : "the profile does not fit at the click";
+		return R;
+	}
+	Vertex h, v;
+	edgecore::sectionFrame(dir, h, v);
+	const Vertex snapped = add(click, add(mul(h, M.da), mul(v, M.db)));
+	std::vector<Vertex> hist;
+	if (atFront)
+		for (const Station& s : cur.st)
+			hist.push_back(s.pos);
+	else
+		for (auto it = cur.st.rbegin(); it != cur.st.rend(); ++it)
+			hist.push_back(it->pos);
+	prev = unpackGroups(M.extra, nG);
+	Follow F = follow(
+	    snapped, dir, p, 0, hist,
+	    [&](const Vertex& c, const Vertex& dd, double gate, double minCov) { return fitAt(src, Q, prev, c, dd, gate, minCov, slab, tol); },
+	    [&](const Match& X) { prev = unpackGroups(X.extra, nG); });
+	// back from the click towards the old end (no jumps): the object from where it starts again
+	std::vector<Station> add2;
+	{
+		const VecProfile Qb = Q.mirrored();
+		VecFit pb = flip(unpackGroups(M.extra, nG));
+		Params q = p;
+		q.maxGap = 0;
+		q.maxLength = std::max(0.0, norm(sub(snapped, E.pos)) - 2 * p.stepMin);
+		if (q.maxLength > p.stepMin)
+		{
+			Follow Bk = follow(
+			    snapped, mul(dir, -1), q, 0, {},
+			    [&](const Vertex& c, const Vertex& dd, double gate, double minCov) { return fitAt(src, Qb, pb, c, dd, gate, minCov, slab, tol); },
+			    [&](const Match& X) { pb = unpackGroups(X.extra, nG); });
+			R.probes += Bk.probes;
+			for (auto it = Bk.st.rbegin(); it != Bk.st.rend(); ++it)
+			{
+				Station s = *it;
+				s.dir = mul(s.dir, -1);
+				s.extra = packGroups(flip(unpackGroups(s.extra, nG)));
+				s.piece = 0;
+				s.bridged = add2.empty();
+				add2.push_back(s);
+			}
+		}
+	}
+	Station s0;
+	s0.pos = snapped;
+	s0.dir = dir;
+	s0.conf = M.conf;
+	s0.w = M.w;
+	s0.extra = M.extra;
+	s0.bridged = add2.empty(); // the stretch from the old end to the first new station was not measured
+	add2.push_back(s0);
+	for (const Station& s : F.st)
+		add2.push_back(s);
+	int lastPiece = 0;
+	for (const Station& s : cur.st)
+		lastPiece = std::max(lastPiece, s.piece);
+	if (atFront)
+	{
+		for (Station s : add2)
+		{
+			s.piece += lastPiece;
+			R.st.push_back(s);
+		}
+		R.stopFront = F.stop;
+	}
+	else
+	{
+		// new stations go before the old ones; old pieces move up by the new ones
+		int newPieces = 0;
+		for (const Station& s : add2)
+			newPieces = std::max(newPieces, s.piece);
+		std::vector<Station> st;
+		bool gapBefore = false;
+		for (auto it = add2.rbegin(); it != add2.rend(); ++it)
+		{
+			Station s = *it;
+			const bool g = s.bridged;
+			s.dir = mul(s.dir, -1);
+			s.piece = newPieces - s.piece;
+			s.bridged = gapBefore;
+			gapBefore = g;
+			VecFit f = flip(unpackGroups(s.extra, nG));
+			s.extra = packGroups(f);
+			st.push_back(s);
+		}
+		for (size_t k = 0; k < cur.st.size(); ++k)
+		{
+			Station s = cur.st[k];
+			s.piece += newPieces;
+			if (k == 0)
+				s.bridged = gapBefore; // the unmeasured stretch from the click back to the old end
+			st.push_back(s);
+		}
+		R.st = st;
+		R.stopBack = F.stop;
+	}
+	R.probes += F.probes;
+	buildSections(R, P);
+	R.ok = true;
+	return R;
+}
+
+} // namespace v2

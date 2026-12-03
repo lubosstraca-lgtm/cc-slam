@@ -1,0 +1,83 @@
+# Sledovanie línií V2 – plugin pre CloudCompare
+
+Prerobené sledovanie línií (obrubníky, päty stien, vodorovné značenie, rozhrania) a nakreslených profilov
+(obrubník, zvodidlo, betónová zábrana… ako celý objekt). Je to **samostatný DLL** `QSLAMTRACEV2_PLUGIN.dll`;
+pôvodné *Sledovanie línie* v [SLAM vektorizácii](vector.md) ostáva bez zmeny, takže sa dajú porovnať vedľa seba.
+Výsledky idú do tej istej skupiny „SLAM – mračno“ a vrstiev (LINIE, ZNACENIE, PROFILY), takže ich vidí panel
+vrstiev aj *Export do DXF*.
+
+Mračno nemusí mať normály – sklon povrchu sa počíta z bodov rezu. Intenzita a farby sa použijú, ak ich mračno má.
+
+## Čo je inak oproti pôvodnému sledovaniu
+
+| Problém v pôvodnom | V2 |
+|---|---|
+| Pri kroku 1 m sa čiara usekla pred koncom | **Adaptívny krok**: na rovnej čistej línii sa predlžuje až po *Krok (max)*, pri strate sa polovičkuje až po *Presnosť konca* (2 cm) – koniec čiary sa nájde na ~1–2 cm aj pri kroku 1 m |
+| Kanál (tvar / intenzita / farba) sa zvolil raz na začiatku | **V každom bode sa vážia všetky vlastnosti**: tvar rezu, sklon povrchu (ako normály), intenzita, farba. Váha = výška zhody × jej jednoznačnosť (výrazné maximum) × spoľahlivosť (či sa vlastnosť doteraz zhodovala s výsledkom) × kontrast pri učení. Vlastnosť, ktorá prestane sedieť (šev intenzity medzi prejazdmi), stratí váhu |
+| Po zastavení a kliknutí línia odbočila inam | **Pokračovanie len tam, kde klik sedí**: klik musí byť pred koncom (nie bokom) a v mieste kliku musí byť tá istá línia, inak sa nič nepridá a zobrazí sa prečo. Úsek pred klikom sa dosleduje odzadu (ďalšia čiarka sa vezme od jej začiatku) |
+| Občas zastavenie uprostred | Prekážky a medzery do *Preklenúť medzery do* sa preskočia (auto pri obrubníku, medzera prerušovanej čiary); za medzerou sa pokračuje len pri prísnejšej zhode a začiatok ďalšieho kusu sa dohľadá polovičkovaním |
+| Profil sledoval len označené body | **Profil sa sleduje celý** – v každom bode sa napasuje celá lomená čiara (s premenlivými rozmermi), výstup na výber: len označené body / všetky vrcholy / všetky vrcholy + plocha (mesh) |
+| Krok v centimetroch | Všetky parametre v **metroch** |
+
+Ďalšie poistky: rovina (napr. asfalt) sa nepovažuje za tvar, lebo vyzerá rovnako pri posune do strany – takýto
+„tvar“ sa nepoužije; krátky krok nesmie líniu posunúť ďaleko do strany (polovičný rez na konci); slabá zhoda na
+konci posunie bod len čiastočne. Pri profile sa porovnáva napasovaný profil s tým istým profilom posunutým do
+strany, takže znížený obrubník pri vjazde sa sleduje ďalej, ale rovina za koncom obrubníka už nie.
+
+## Postup
+
+1. Vyber mračno, *SLAM → Vektorizácia → Sledovanie línií V2*.
+2. **Sledovať**: *Automaticky* (schod povrchu = hrana, inak kontrast = značenie), *Hrana povrchov*,
+   *Vodorovné značenie*, *Rozhranie*, alebo *Nakreslený profil* (vyber profil z knižnice, *Editor…* – spoločná
+   knižnica s pôvodnou vektorizáciou).
+3. Klikni **2 body na línii** (smer sledovania = od 1. k 2., 20 cm až pár metrov). Línia sa sleduje oboma smermi.
+   Náhľad: oranžová línia, body staníc zafarbené podľa vlastnosti, ktorá tam viedla
+   (oranžová tvar, zelená sklon, fialová intenzita, modrá farba, sivá preskočená medzera).
+4. Klik **za koncom** = pokračovať (len ak tam línia sedí). **Backspace** vráti posledné pokračovanie,
+   **Enter** uloží, **Esc** zahodí. Backspace bez rozpracovanej línie odstráni poslednú uloženú.
+
+V paneli sa po sledovaní ukáže dĺžka, počet kusov, podiel vlastností a prečo sa ktorý koniec zastavil
+(*koniec línie*, *koniec mračna*, *max. dĺžka*).
+
+## Parametre (v metroch)
+
+| Parameter | Predvolené | Význam |
+|---|---|---|
+| Krok (max) | 0,50 m | najdlhší krok na čistej rovnej línii |
+| Presnosť konca | 0,02 m | najkratší krok – presnosť nájdenia konca |
+| Šírka okolia ± | 0,30 m | polovičná šírka porovnávaného rezu naprieč líniou |
+| Posun do strany | 0,06 m | o koľko sa línia môže posunúť do strany na krok (po dlhom kroku / medzere viac) |
+| Preklenúť medzery do | 3,0 m | prekážky / medzery, ktoré sa preskočia |
+| Min. zhoda | 0,55 | vyššia = opatrnejšie, skôr zastaví |
+| Max. zalomenie | 30° | ostrejší uhol = roh / iný prvok, línia končí |
+| Tolerancia profilu | 0,015 m | body bližšie k profilu naň sedia |
+| Zjednodušenie | 0,005 m | zjednodušenie uloženej línie (0 = každá stanica) |
+| Oba smery | áno | sledovať aj pred prvý klik |
+| Medzery = samostatné kusy | nie | prerušovaná čiara: každá čiarka zvlášť (inak sa medzera premostí) |
+| Vlastnosti mračna | všetky | ktoré vlastnosti sa môžu použiť; pole intenzity |
+
+## Výstup
+
+- **Línia**: skupina „Línia V2 n (dĺžka)“ s polyčiarou na každý kus vo vrstve **LINIE**.
+- **Značenie**: os (LINIE), obrys (ZNACENIE, šírka zmeraná pri učení) alebo oboje – podľa voľby *Značenie*.
+- **Profil**: skupina „Profil V2 n“ vo vrstve **PROFILY**: polyčiara pre každý vrchol (alebo len označené) a voliteľne
+  plocha (mesh) natiahnutá po profile.
+
+## Overenie
+
+Jadro je testované na umelých scénach (`tests/v2/run_v2.cpp`, `tests/v2/run_profile_v2.cpp`, súčasť
+`tests/run_all.sh`), s porovnaním s pôvodným sledovaním pri rovnakom kroku:
+
+| Scéna | Pôvodné | V2 |
+|---|---|---|
+| Plná čiara 2,00 – 17,37 m, krok 1 m | 2,00 – 17,00 (koniec o 37 cm skôr) | 1,99 – 17,38 |
+| Prerušovaná 3/6 m, ošúchaná, šev intenzity v 30 m | len prvá čiarka | 7 z 7 čiarok, konce ±2 cm |
+| Značenie len vo farbe (intenzita rovnaká), zakrivené | – | celé, do 1,3 cm, farba 100 % |
+| Obrubník, vjazd 12–17 m (3 cm), auto 22–25,5 m | stop pri vjazde (12,3 m) | celý −1 – 36 m, päta do 1,3 cm |
+| Obrubník v oblúku R 6 m | – | do 0,7 cm |
+| Obrubník, intenzita sa v 10 m otočí | – | celý, váha prejde na tvar a sklon |
+| Profil obrubníka, krok 1 m, koniec 17,30 m, zakryté 5–6,5 m | 0 – 4,6 m | −0,5 – 17,32 m, všetky vrcholy |
+| Klik bokom od línie / na ďalšiu čiarku | – | odmietnutý / ďalšia čiarka 17,99 – 21,02 (18 – 21) |
+
+Každá scéna beží s 16 rôznymi šumami. V reálnom CloudCompare (Linux) overené: plná čiara, obrubník s vjazdom a autom
+(automaticky rozpoznaná hrana), prerušovaná čiara s pokračovaním klikom aj odmietnutým klikom, profil s plochou.

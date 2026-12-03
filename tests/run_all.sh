@@ -9,10 +9,10 @@ P=qSlamPano/core
 mkdir -p "$OUT"
 CXX="${CXX:-g++} -O2 -std=c++17 -pthread -Wall -Wextra -Werror -Islamkit/core"
 SK=slamkit/core
-N=qSlamNormals/core V=qSlamVector/core G=qSlamGround/core H=qGhostFilter/core T=qTreeSeg/core
+N=qSlamNormals/core V=qSlamVector/core G=qSlamGround/core H=qGhostFilter/core T=qTreeSeg/core W=qSlamTraceV2/core
 
 # the shared engine sources are compiled once (objects), the tests only link them
-obj() { local o="$OUT/$(echo "$1" | tr '/' '_').o"; [ "$o" -nt "$1" ] || $CXX -c "$1" -I$V -I$N -I$G -I$H -I$T -I$C -I$P -o "$o"; echo "$o"; }
+obj() { local o="$OUT/$(echo "$1" | tr '/' '_').o"; [ "$o" -nt "$1" ] || $CXX -c "$1" -I$V -I$N -I$G -I$H -I$T -I$C -I$P -I$W -o "$o"; echo "$o"; }
 build() {
 	local name=$1; shift; echo "--- $name"
 	local args=()
@@ -37,6 +37,9 @@ run vector_arms -I$V tests/vector/run_arms.cpp $V/TraceCore.cpp $V/WireCore.cpp 
 run vector_profile -I$V tests/vector/run_profile.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run vector_wire -I$V tests/vector/run_wire.cpp $V/WireCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run vector_shape2 -I$V tests/vector/run_shape2.cpp $V/EdgeCore.cpp
+# Line tracing V2 (lines and drawn profiles; V1 numbers printed for comparison)
+run tracev2_lines -I$V -I$W tests/v2/run_v2.cpp $W/TraceV2.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
+run tracev2_profile -I$V -I$W tests/v2/run_profile_v2.cpp $W/TraceV2.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 # SLAM ground (terrain levels; the terrain edge tool of the vectorization)
 run ground -I$V -I$G tests/ground/run_ground.cpp $V/EdgeCore.cpp $G/GroundCore.cpp
 run ground_ramp -I$G tests/ground/run_ramp.cpp $G/GroundCore.cpp

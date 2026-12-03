@@ -1,0 +1,8 @@
+{
+	"type": "Standard",
+	"name": "SLAM line tracing V2",
+	"icon": ":/CC/plugin/qSlamTraceV2/images/icon.png",
+	"description": "Reworked line tracing (kerbs, wall feet, markings, boundaries) and drawn profiles followed as a whole: adaptive step with exact line ends, every property of the cloud (shape, surface slope, intensity, colour) weighed at every station, gaps bridged, continuation only where a click matches the line. The original tracing of 'SLAM vectorization' stays unchanged.",
+	"authors": [ { "name": "lubosstraca-lgtm" } ],
+	"maintainers": [ { "name": "lubosstraca-lgtm" } ]
+}

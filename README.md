@@ -9,6 +9,7 @@ zdieľajú kód (knižnica `slamkit`) a jeden spôsob zápisu výsledkov do mra�
 | **SLAM normály** (`QSLAMNORMALS_PLUGIN`) | Plugins → SLAM normály | normály ostré na hranách, orientované k skeneru | [docs/normals.md](docs/normals.md) |
 | **SLAM terén** (`QSLAMGROUND_PLUGIN`) | Plugins → SLAM terén | klasifikácia terénu (trieda 2, výška nad terénom) | [docs/ground.md](docs/ground.md) |
 | **SLAM vektorizácia** (`QSLAMVECTOR_PLUGIN`) | Plugins → SLAM vektorizácia | hrany, útvary, miestnosti, otvory, pôdorys, línie, rezy, kóty, potrubia, odchýlky, orez výšky, DXF | [docs/vector.md](docs/vector.md) |
+| **Sledovanie línií V2** (`QSLAMTRACEV2_PLUGIN`) | SLAM → Vektorizácia | prerobené sledovanie línií a celých profilov: adaptívny krok, presné konce, všetky vlastnosti mračna v každom bode (pôvodné sledovanie ostáva) | [docs/tracev2.md](docs/tracev2.md) |
 | **Ghosty** (`QGHOSTFILTER_PLUGIN`) | Plugins → Ghosty | odrazy zo zrkadiel, vody a skla | [docs/ghosts.md](docs/ghosts.md) |
 | **X-ray** (`QXRAY_PLUGIN`) | Display → Shaders → X-ray | röntgenový pohľad, export obrazu s world súborom | [docs/xray.md](docs/xray.md) |
 | **TreeSeg** (`QTREESEG_PLUGIN`) | Plugins → TreeSeg | segmentácia stromov, DXF, PDF | [docs/treeseg.md](docs/treeseg.md) |
@@ -75,7 +76,7 @@ nástrojov nemaže mračno, trajektória a GPS čas sa hľadajú rovnako (pole `
 
 ```
 slamkit/          spoločný kód (core = čisté C++, cc = CloudCompare / Qt), slamkit.cmake
-qSlamNormals/  qSlamGround/  qSlamVector/  qGhostFilter/  qXRay/  qTreeSeg/  qSlamCheck/  qSlamPano/    pluginy
+qSlamNormals/  qSlamGround/  qSlamVector/  qSlamTraceV2/  qGhostFilter/  qXRay/  qTreeSeg/  qSlamCheck/  qSlamPano/    pluginy
 tests/            testy jadier bez CloudCompare: tests/run_all.sh
 docs/             návody k pluginom
 ```

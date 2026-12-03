@@ -1,0 +1,176 @@
+#pragma once
+// Line tracing V2 - every property of the cloud at every station.
+//
+// A station is a cross-section of the cloud across the line. Four cues are measured in it:
+//   shape      2D occupancy of the section (kerb, wall foot, step, rail)
+//   slope      inclination of the surface across the line (what the normals say, measured in the section)
+//   intensity  intensity of the surface across the line (road marking, asphalt / paving)
+//   colour     lightness and colour of the surface across the line
+// Each cue is matched against the line's template (learnt between the two clicks) and gives a score
+// curve over the shift across the line. The curves are combined with weights from how sharp the cue's
+// peak is and how often the cue has agreed with the result so far: a cue that stops working (an
+// intensity seam between two passes, a shadow in the colours) loses its weight instead of stopping or
+// derailing the line.
+//
+// The step adapts: the given step is the longest one; the step is halved where the match gets worse
+// or fails, so the end of a line (of a painted dash) is found within the shortest step even with a
+// 1 m step. Over an obstacle the line is not drawn blindly: the template is searched ahead and the
+// start of the next good stretch is refined the same way.
+//
+// The prediction carries position, heading and curvature; the search window follows its uncertainty.
+
+#include "LineCore.h"
+#include "ProfileCore.h"
+
+#include <array>
+#include <string>
+#include <vector>
+
+namespace v2
+{
+using edgecore::PointSource;
+using edgecore::Vertex;
+
+enum Cue
+{
+	CUE_SHAPE = 0,
+	CUE_SLOPE,
+	CUE_INTENSITY,
+	CUE_COLOR,
+	CUE_COUNT
+};
+const char* cueName(int c); //!< Slovak name for the panel
+
+enum Mode
+{
+	MODE_AUTO = 0, //!< all cues, weighted by the cloud
+	MODE_EDGE,     //!< surface edge: shape + slope (kerb, wall foot, step)
+	MODE_MARKING,  //!< painted stripe: intensity + colour, the centre of the stripe
+	MODE_BOUNDARY  //!< intensity / colour step on a flat surface
+};
+
+struct Params
+{
+	Mode mode = MODE_AUTO;
+	double stepMax = 0.5;    //!< (m) longest step
+	double stepMin = 0.02;   //!< (m) ends are found within this
+	double halfWidth = 0.30; //!< (m) section across the line
+	double up = 0.0;         //!< (m) section above the line, 0 = halfWidth
+	double down = 0.0;       //!< (m) section below the line, 0 = halfWidth
+	double slab = 0.0;       //!< (m) half thickness along the line, 0 = automatic (2.5 cm; profile 3 cm)
+	double cell = 0.01;      //!< (m) bins across the line
+	double search = 0.06;    //!< (m) shift searched at a station (more after a long step or a gap)
+	double maxGap = 3.0;     //!< (m) obstacles / gaps bridged (the template is searched ahead)
+	double maxLength = 3000; //!< (m) per direction
+	double minConf = 0.55;   //!< combined match needed for a station
+	double maxTurnDeg = 30;  //!< sharper turn between stations = corner / another feature: the line ends
+	bool both = true;        //!< both ways from the clicks (else only beyond the second click)
+	bool keepGaps = false;   //!< gaps split the line into pieces (dashed marking)
+	int useCues = 0xF;       //!< bit mask of the cues that may be used (with the mode)
+};
+
+//! channels behind the cues: shape (2D), slope, intensity, lightness + 2 colour opponents
+enum Channel
+{
+	CH_SHAPE = 0,
+	CH_SLOPE,
+	CH_INT,
+	CH_L,
+	CH_RG,
+	CH_YB,
+	CH_COUNT
+};
+
+struct Template
+{
+	bool ok = false;
+	std::string error;
+	int na = 0, nb = 0;  //!< bins across, bins up/down (shape)
+	double cell = 0.01;  //!< across
+	double cellB = 0.01; //!< up / down
+	double half = 0.3, up = 0.3, down = 0.3, slab = 0.05;
+	Vertex dir0{1, 0, 0};                         //!< travel direction of the template (first -> second click)
+	std::array<std::vector<float>, CH_COUNT> ch;   //!< across (shape: na x nb, row = across bin)
+	std::array<std::vector<float>, CH_COUNT> mask; //!< 1 = measured
+	std::vector<float> surf;                       //!< surface height across (for the vertical position)
+	std::array<float, CUE_COUNT> snr{};            //!< structure against the noise between the learn stations
+	std::array<bool, CUE_COUNT> usable{};
+	Mode mode = MODE_AUTO;                          //!< the mode the learning settled on
+	std::array<float, CUE_COUNT> distinct{};       //!< 1 - self-similarity when shifted across (0 = no lateral information)
+	std::array<float, CUE_COUNT> rel{};            //!< running agreement with the result
+	double width = 0;                              //!< stripe width (marking)
+	Template mirrored() const;                     //!< seen from the other side (tracing back)
+};
+
+struct Station
+{
+	Vertex pos{0, 0, 0};
+	Vertex dir{1, 0, 0};
+	float conf = 0;
+	std::array<float, CUE_COUNT> w{}; //!< weights used (sum 1)
+	bool bridged = false;             //!< reached over a gap (not measured)
+	int piece = 0;                    //!< pieces of a dashed line
+	std::vector<double> extra;        //!< profile: offsets of the vertex groups (dx..., dy...)
+};
+
+struct Result
+{
+	bool ok = false;
+	std::string error;
+	std::vector<Station> st; //!< in travel order (from the back end to the front end)
+	std::string stopBack, stopFront;
+	double length = 0;
+	int pieces = 1;
+	std::array<float, CUE_COUNT> meanW{}; //!< share of every cue over the line
+	size_t measured = 0, probes = 0;      //!< stations accepted, sections measured
+};
+
+//! learns the line between two clicks (both on the line)
+Template learn(const PointSource& src, const Vertex& a, const Vertex& b, const Params& p);
+//! traces the learnt line: the stretch a -> b, then on beyond b (and back beyond a when p.both)
+Result trace(const PointSource& src, Template& tpl, const Vertex& a, const Vertex& b, const Params& p);
+
+//! continuation: does a click beyond an end belong to the line? (the click is checked against the
+//! template; the line is never continued from a click that does not match it)
+struct ClickCheck
+{
+	bool ok = false;
+	float conf = 0;
+	Vertex snapped{0, 0, 0};
+	std::string why;
+};
+//! `atFront`: the click is beyond the front end (travel direction of the template), else beyond the back one
+ClickCheck checkClick(const PointSource& src, const Template& tpl, const Vertex& end, const Vertex& endDir, const Vertex& click, bool atFront, const Params& p);
+//! traces on from a matching click (the stretch end -> click is bridged straight); stations in travel
+//! order away from the end
+Result extend(const PointSource& src, Template& tpl, const Vertex& end, const Vertex& snapped, bool atFront, const Params& p,
+              const std::vector<Vertex>& history = {});
+
+// ------------------------------------------------------------------------------------------------
+// A drawn profile (kerb, jersey barrier, guardrail...) followed as one object: the whole polyline is
+// fitted at every station, with the same adaptive step, exact ends, gaps and history as a line.
+
+struct ProfileResult
+{
+	bool ok = false;
+	std::string error;
+	bool mirrored = false;                     //!< the profile was found the other way round
+	std::vector<Station> st;                   //!< the profile origin per station (travel order)
+	std::vector<std::vector<Vertex>> section;  //!< per station: every profile vertex in 3D
+	std::vector<size_t> followed;              //!< vertices marked to be followed
+	std::string stopBack, stopFront;
+	double length = 0;
+	int pieces = 1;
+	size_t probes = 0;
+	double placeCoverage = 0;
+	edgecore::VecProfile used;                 //!< the profile as followed (mirrored when found so)
+};
+//! the profile placed at the clicks a, b (section across a -> b) and followed; p.minConf is the
+//! share of the profile that must be seen (coverage), tol how near the points must be to it
+ProfileResult traceProfile(const PointSource& src, const edgecore::VecProfile& P, const Vertex& a, const Vertex& b, const Params& p, double tol = 0.015);
+//! continues a traced profile from one of its ends through a click beyond it: the click must lie
+//! ahead of the end and the profile must fit there (otherwise `why` says what is wrong and `cur`
+//! is returned unchanged with ok = false)
+ProfileResult extendProfile(const PointSource& src, const ProfileResult& cur, const Vertex& click, bool atFront, const Params& p, double tol, std::string& why);
+
+} // namespace v2
