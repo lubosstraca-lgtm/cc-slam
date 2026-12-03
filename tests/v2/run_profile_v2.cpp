@@ -3,6 +3,11 @@
 // Checked: both ends, the whole profile at every station, the lowered top, the hidden stretch.
 #include "TraceV2.h"
 
+#include <algorithm>
+#include <array>
+#include <string>
+#include <vector>
+
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>

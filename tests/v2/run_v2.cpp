@@ -5,6 +5,11 @@
 //  7 kerb crossed by an intensity seam (auto: the weight moves to the shape)
 #include "TraceV2.h"
 
+#include <algorithm>
+#include <array>
+#include <string>
+#include <vector>
+
 #include <cmath>
 #include <cstdio>
 #include <functional>

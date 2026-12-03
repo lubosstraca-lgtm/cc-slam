@@ -19,6 +19,15 @@
 //
 // The prediction carries position, heading and curvature; the search window follows its uncertainty.
 
+// Windows headers (pulled in by Qt / CloudCompare before this file) define near / far as empty
+// macros; ProfileCore.h has a member called near
+#ifdef near
+#undef near
+#endif
+#ifdef far
+#undef far
+#endif
+
 #include "LineCore.h"
 #include "ProfileCore.h"
 
