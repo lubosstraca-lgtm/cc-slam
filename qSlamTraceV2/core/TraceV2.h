@@ -75,7 +75,9 @@ struct Params
 	double maxTurnDeg = 30;  //!< sharper turn between stations = corner / another feature: the line ends
 	bool both = true;        //!< both ways from the clicks (else only beyond the second click)
 	bool keepGaps = false;   //!< gaps split the line into pieces (dashed marking)
+	bool smooth = true;       //!< stations smoothed across the line by their neighbours (noise of sparse clouds)
 	int useCues = 0xF;       //!< bit mask of the cues that may be used (with the mode)
+	double minSupport = 0.3; //!< share of what defined the line (cue weights at the clicks) that must agree at a station
 };
 
 //! channels behind the cues: shape (2D), slope, intensity, lightness + 2 colour opponents
@@ -98,6 +100,10 @@ struct Template
 	double cell = 0.01;  //!< across
 	double cellB = 0.01; //!< up / down
 	double half = 0.3, up = 0.3, down = 0.3, slab = 0.05;
+	double slabMax = 0.05;   //!< sparse sections grow up to this half thickness
+	double spacing = 0;      //!< point spacing measured at the clicks (m)
+	double anchorA = 0, anchorB = 0; //!< where the line is relative to the clicks (across, up) in the learn frame
+	std::array<float, CUE_COUNT> wref{}; //!< weights of the cues on the clicked stretch (what defines this line)
 	Vertex dir0{1, 0, 0};                         //!< travel direction of the template (first -> second click)
 	std::array<std::vector<float>, CH_COUNT> ch;   //!< across (shape: na x nb, row = across bin)
 	std::array<std::vector<float>, CH_COUNT> mask; //!< 1 = measured
@@ -135,6 +141,10 @@ struct Result
 };
 
 //! learns the line between two clicks (both on the line)
+//! smooths the stations across the line: a local parabola (by match quality) through the neighbours of
+//! the same piece within about +-1 m; the position along the line, gaps and pieces stay
+void smoothStations(std::vector<Station>& st);
+
 Template learn(const PointSource& src, const Vertex& a, const Vertex& b, const Params& p);
 //! traces the learnt line: the stretch a -> b, then on beyond b (and back beyond a when p.both)
 Result trace(const PointSource& src, Template& tpl, const Vertex& a, const Vertex& b, const Params& p);

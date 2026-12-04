@@ -54,6 +54,7 @@ struct Geometry
 	double cell, cellB;
 	int extraA = 0, extraB = 0; //!< search margin (bins)
 	double slab = 0.05;
+	double slabMax = 0.05; //!< a sparse section grows up to this (half thickness)
 	int na() const { return 2 * int(std::ceil(half / cell)) + 1; }
 	int nbT() const { return int(std::ceil((up + down) / cellB)) + 1; }
 };
@@ -64,6 +65,8 @@ struct Section
 	std::array<std::vector<float>, CH_COUNT> ch, mask;
 	std::vector<float> surf;
 	size_t points = 0;
+	double slab = 0;  //!< the half thickness used
+	float balance = 1; //!< points ahead / behind along the line (min / max): low = the section hangs over an end
 };
 
 Section measure(const PointSource& src, const Vertex& c, const Vertex& dir, const Geometry& G)
@@ -79,19 +82,23 @@ Section measure(const PointSource& src, const Vertex& c, const Vertex& dir, cons
 	const double halfA = (S.na / 2) * G.cell + 0.5 * G.cell;
 	const double b0 = -G.down - G.extraB * G.cellB; // bottom of the shape raster
 	const double b1 = G.up + G.extraB * G.cellB;
+	const double slabMax = std::max(G.slab, G.slabMax);
 	std::vector<edgecore::TracePt> pts;
-	src.query(c, std::sqrt(G.slab * G.slab + halfA * halfA + std::max(b1 * b1, b0 * b0)) + G.cell, pts);
+	src.query(c, std::sqrt(slabMax * slabMax + halfA * halfA + std::max(b1 * b1, b0 * b0)) + G.cell, pts);
 	// per across bin: the points (b, attributes)
 	struct P
 	{
-		float b, i, L, rg, yb;
+		float t, b, i, L, rg, yb;
+		int ia;
+		bool ahead;
 	};
-	std::vector<std::vector<P>> bins(size_t(S.na));
-	S.ch[CH_SHAPE].assign(size_t(S.na) * size_t(S.nb), 0.f);
+	std::vector<P> cand;
+	cand.reserve(pts.size());
 	for (const auto& q : pts)
 	{
 		const Vertex d = {q.x - c[0], q.y - c[1], q.z - c[2]};
-		if (std::fabs(dot(d, t)) > G.slab)
+		const double tt = std::fabs(dot(d, t));
+		if (tt > slabMax)
 			continue;
 		const double a = dot(d, h), b = dot(d, v);
 		if (b < b0 || b > b1)
@@ -99,15 +106,68 @@ Section measure(const PointSource& src, const Vertex& c, const Vertex& dir, cons
 		const int ia = int(std::lround(a / G.cell)) + S.ca;
 		if (ia < 0 || ia >= S.na)
 			continue;
-		const int ib = std::min(S.nb - 1, std::max(0, int((b - b0) / G.cellB)));
-		S.ch[CH_SHAPE][size_t(ia) * size_t(S.nb) + size_t(ib)] += 1.f;
 		const float L = (float(q.r) + q.g + q.b) / 3.f;
-		bins[size_t(ia)].push_back({float(b), q.i, L, float(q.r) - float(q.g), float(q.b) - 0.5f * (float(q.r) + float(q.g))});
+		cand.push_back({float(tt), float(b), q.i, L, float(q.r) - float(q.g), float(q.b) - 0.5f * (float(q.r) + float(q.g)), ia, dot(d, t) > 0});
+	}
+	// a sparse cloud (far from the trajectory): a thicker slice until most bins of the window have points
+	double slab = G.slab;
+	for (;;)
+	{
+		std::vector<char> filled(size_t(S.na), 0);
+		for (const P& q : cand)
+			if (q.t <= slab)
+				filled[size_t(q.ia)] = 1;
+		int nf = 0, nw = 0;
+		for (int ia = S.ca - naT / 2; ia <= S.ca + naT / 2; ++ia)
+			if (ia >= 0 && ia < S.na)
+				nf += filled[size_t(ia)], ++nw;
+		if (nf >= 0.8 * nw || slab >= slabMax - 1e-9)
+			break;
+		slab = std::min(slabMax, 2 * slab);
+	}
+	S.slab = slab;
+	{
+		size_t na = 0, nb = 0;
+		for (const P& q : cand)
+			if (q.t <= slab)
+				(q.ahead ? na : nb)++;
+		S.balance = float(std::min(na, nb)) / float(std::max<size_t>(1, std::max(na, nb)));
+	}
+	std::vector<std::vector<P>> bins(size_t(S.na));
+	S.ch[CH_SHAPE].assign(size_t(S.na) * size_t(S.nb), 0.f);
+	for (const P& q : cand)
+	{
+		if (q.t > slab)
+			continue;
+		const int ib = std::min(S.nb - 1, std::max(0, int((q.b - b0) / G.cellB)));
+		S.ch[CH_SHAPE][size_t(q.ia) * size_t(S.nb) + size_t(ib)] += 1.f;
+		bins[size_t(q.ia)].push_back(q);
 		++S.points;
 	}
 	// shape: soft occupancy (sqrt of the count, so dense surfaces do not drown thin ones)
 	for (float& x : S.ch[CH_SHAPE])
 		x = std::sqrt(x);
+	// a light [1 2 1] blur both ways: sparse points still give a continuous shape
+	{
+		auto& A = S.ch[CH_SHAPE];
+		std::vector<float> B(A.size(), 0.f);
+		for (int i = 0; i < S.na; ++i)
+			for (int k = 0; k < S.nb; ++k)
+			{
+				float sum = 0, w = 0;
+				for (int di = -1; di <= 1; ++di)
+					for (int dk = -1; dk <= 1; ++dk)
+					{
+						const int ii = i + di, kk = k + dk;
+						if (ii < 0 || ii >= S.na || kk < 0 || kk >= S.nb)
+							continue;
+						const float ww = float((2 - std::abs(di)) * (2 - std::abs(dk)));
+						sum += ww * A[size_t(ii) * size_t(S.nb) + size_t(kk)], w += ww;
+					}
+				B[size_t(i) * size_t(S.nb) + size_t(k)] = sum / w;
+			}
+		A.swap(B);
+	}
 	S.mask[CH_SHAPE].assign(S.ch[CH_SHAPE].size(), 1.f);
 	for (int k = CH_SLOPE; k < CH_COUNT; ++k)
 		S.ch[size_t(k)].assign(size_t(S.na), NaNf), S.mask[size_t(k)].assign(size_t(S.na), 0.f);
@@ -116,7 +176,7 @@ Section measure(const PointSource& src, const Vertex& c, const Vertex& dir, cons
 	for (int ia = 0; ia < S.na; ++ia)
 	{
 		auto& B = bins[size_t(ia)];
-		if (B.size() < 2)
+		if (B.empty())
 			continue;
 		std::vector<float> bs;
 		for (const P& q : B)
@@ -137,6 +197,30 @@ Section measure(const PointSource& src, const Vertex& c, const Vertex& dir, cons
 		S.ch[CH_YB][size_t(ia)] = float(syb / n);
 		for (int k = CH_INT; k < CH_COUNT; ++k)
 			S.mask[size_t(k)][size_t(ia)] = 1.f;
+	}
+	// short gaps between bins (sparse points) interpolated from the neighbours
+	{
+		const int maxGap = std::max(2, int(std::lround(0.04 / G.cell)));
+		auto fill = [&](std::vector<float>& X, std::vector<float>* M) {
+			int last = -1;
+			for (int ia = 0; ia < S.na; ++ia)
+			{
+				if (std::isnan(X[size_t(ia)]))
+					continue;
+				if (last >= 0 && ia - last > 1 && ia - last - 1 <= maxGap)
+					for (int k = last + 1; k < ia; ++k)
+					{
+						const float f = float(k - last) / float(ia - last);
+						X[size_t(k)] = X[size_t(last)] + f * (X[size_t(ia)] - X[size_t(last)]);
+						if (M)
+							(*M)[size_t(k)] = 1.f;
+					}
+				last = ia;
+			}
+		};
+		fill(S.surf, nullptr);
+		for (int k = CH_INT; k < CH_COUNT; ++k)
+			fill(S.ch[size_t(k)], &S.mask[size_t(k)]);
 	}
 	// slope of the surface across the line (what the normals show in the section), -1 .. 1
 	const int w = std::max(1, int(std::lround(0.02 / G.cell)));
@@ -176,7 +260,12 @@ float ncc1(const std::vector<float>& T, const std::vector<float>& Tm, const Sect
 	const double va = stt - st * st / n, vb = sss - ss * ss / n;
 	if (va <= 1e-12 || vb <= 1e-12)
 		return NaNf;
-	return float((sts - st * ss / n) / std::sqrt(va * vb));
+	// the contrast must be alike too: a 1 cm dip in the road is not a 1 m wall, though the correlation
+	// alone cannot tell (a seam between scanner passes changes intensity by less than 3x)
+	const double r = std::sqrt(vb / va), rr = std::min(r, 1.0 / r);
+	if (rr < 0.3)
+		return NaNf;
+	return float((sts - st * ss / n) / std::sqrt(va * vb) * std::min(1.0, rr / 0.5));
 }
 
 //! 2D shape: NCC over (da, db); the best db for every da
@@ -236,6 +325,9 @@ Match matchAt(const PointSource& src, const Template& T, const Vertex& c, const 
 		M.noPoints = true;
 		return M;
 	}
+	// a section made thicker for a sparse cloud that has points only on one side hangs over the end
+	if (S.slab > G.slab * 1.01 && S.balance < 0.35f)
+		return M;
 	const int ns = G.extraA, nsb = G.extraB;
 	const int nd = 2 * ns + 1;
 	std::array<std::vector<float>, CUE_COUNT> curve;
@@ -391,13 +483,26 @@ Match matchAt(const PointSource& src, const Template& T, const Vertex& c, const 
 			M.db = bestDb[size_t(kb)] * G.cellB;
 	}
 	M.good = M.conf >= float(p.minConf) && M.sharp >= 0.2f;
+	// the cues that agree here must stand for enough of what defined the line at the clicks: a colour
+	// pattern in the road alone is not a 1 m wall that was found by its shape and slope
+	double wr = 0;
+	for (float x : T.wref)
+		wr += x;
+	if (M.good && wr > 0.5)
+	{
+		double support = 0;
+		for (int cue = 0; cue < CUE_COUNT; ++cue)
+			if (M.peak[size_t(cue)] >= 0.4f && std::fabs(M.cueDa[size_t(cue)] - M.da) <= 2.5 * G.cell)
+				support += T.wref[size_t(cue)] / wr;
+		M.good = support >= p.minSupport;
+	}
 	return M;
 }
 
 Geometry geometryOf(const Template& T)
 {
 	Geometry G;
-	G.half = T.half, G.up = T.up, G.down = T.down, G.cell = T.cell, G.cellB = T.cellB, G.slab = T.slab;
+	G.half = T.half, G.up = T.up, G.down = T.down, G.cell = T.cell, G.cellB = T.cellB, G.slab = T.slab, G.slabMax = T.slabMax;
 	return G;
 }
 
@@ -712,6 +817,8 @@ Follow followLine(const PointSource& src, Template& T, const Vertex& start, cons
 	    [&](const Vertex& c, const Vertex& d, double gate, double minConf) {
 		    Params q = p;
 		    q.minConf = minConf;
+		    if (minConf > p.minConf + 1e-6) // a jump over a gap: most of what defines the line must be there
+			    q.minSupport = std::max(p.minSupport, 0.5);
 		    return matchAt(src, T, c, d, gate, q, G);
 	    },
 	    [&](const Match& M) { updateReliability(T, M); });
@@ -786,6 +893,114 @@ Template Template::mirrored() const
 	return M;
 }
 
+// ------------------------------------------------------------------------------------- smoothing
+
+void smoothStations(std::vector<Station>& st)
+{
+	const size_t n = st.size();
+	if (n < 4)
+		return;
+	std::vector<Vertex> out(n);
+	for (size_t k = 0; k < n; ++k)
+		out[k] = st[k].pos;
+	// a run: stations of one piece without a bridged gap inside
+	auto sameRun = [&](size_t a, size_t b) {
+		const size_t lo = std::min(a, b), hi = std::max(a, b);
+		for (size_t k = lo + 1; k <= hi; ++k)
+			if (st[k].piece != st[lo].piece || st[k].bridged)
+				return false;
+		return true;
+	};
+	for (size_t k = 0; k < n; ++k)
+	{
+		if (st[k].bridged && k + 1 < n && !sameRun(k, k + 1))
+			continue;
+		// neighbours within 1 m along the run (at most 4 each side)
+		std::vector<size_t> nb{k};
+		double acc = 0;
+		for (size_t j = k; j-- > 0 && nb.size() < 5;)
+		{
+			if (!sameRun(j, k))
+				break;
+			acc += norm(sub(st[j + 1].pos, st[j].pos));
+			if (acc > 1.0)
+				break;
+			nb.push_back(j);
+		}
+		const size_t left = nb.size() - 1;
+		acc = 0;
+		for (size_t j = k + 1; j < n && nb.size() < left + 5; ++j)
+		{
+			if (!sameRun(k, j))
+				break;
+			acc += norm(sub(st[j].pos, st[j - 1].pos));
+			if (acc > 1.0)
+				break;
+			nb.push_back(j);
+		}
+		if (nb.size() < 3)
+			continue;
+		// local frame: along the direction of the neighbours, across in plan, up
+		const size_t first = *std::min_element(nb.begin(), nb.end()), last = *std::max_element(nb.begin(), nb.end());
+		Vertex u = sub(st[last].pos, st[first].pos);
+		u[2] = 0;
+		if (norm(u) < 1e-6)
+			continue;
+		u = unit(u);
+		const Vertex w = {-u[1], u[0], 0};
+		// a parabola (also at an end: evaluated at the edge of its window, not beyond); with only 3 points
+		// it would pass through them, so nothing to smooth
+		if (nb.size() < 4)
+			continue;
+		const bool quad = true;
+		double S[5] = {0, 0, 0, 0, 0}, Yy[3] = {0, 0, 0}, Yz[3] = {0, 0, 0};
+		for (size_t j : nb)
+		{
+			const Vertex d = sub(st[j].pos, st[k].pos);
+			const double ss = dot(d, u), yy = dot(d, w), zz = d[2];
+			const double wt = std::max(0.05, double(st[j].conf)) * (j == k ? 1.0 : 1.0);
+			double sp = wt;
+			for (int e = 0; e < 5; ++e)
+				S[e] += sp, sp *= ss;
+			Yy[0] += wt * yy, Yy[1] += wt * yy * ss, Yy[2] += wt * yy * ss * ss;
+			Yz[0] += wt * zz, Yz[1] += wt * zz * ss, Yz[2] += wt * zz * ss * ss;
+		}
+		double ay = 0, az = 0; // the fitted value at s = 0 (the station itself)
+		if (quad)
+		{
+			const double A[3][3] = {{S[0], S[1], S[2]}, {S[1], S[2], S[3]}, {S[2], S[3], S[4]}};
+			auto det3 = [](const double M[3][3]) {
+				return M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+			};
+			const double D = det3(A);
+			if (std::fabs(D) < 1e-14)
+				continue;
+			auto solve0 = [&](const double Y[3]) {
+				double M[3][3];
+				for (int r = 0; r < 3; ++r)
+					for (int q = 0; q < 3; ++q)
+						M[r][q] = q == 0 ? Y[r] : A[r][q];
+				return det3(M) / D;
+			};
+			ay = solve0(Yy), az = solve0(Yz);
+		}
+		else
+		{
+			const double D = S[0] * S[2] - S[1] * S[1];
+			if (std::fabs(D) < 1e-14)
+				continue;
+			ay = (Yy[0] * S[2] - S[1] * Yy[1]) / D;
+			az = (Yz[0] * S[2] - S[1] * Yz[1]) / D;
+		}
+		// only noise is removed: a larger move would be a real bend the window cannot follow
+		if (std::hypot(ay, az) > 0.05)
+			continue;
+		out[k] = add(st[k].pos, add(mul(w, ay), Vertex{0, 0, az}));
+	}
+	for (size_t k = 0; k < n; ++k)
+		st[k].pos = out[k];
+}
+
 // ------------------------------------------------------------------------------------- learning
 
 Template learn(const PointSource& src, const Vertex& a, const Vertex& b, const Params& p)
@@ -800,13 +1015,32 @@ Template learn(const PointSource& src, const Vertex& a, const Vertex& b, const P
 	}
 	const Vertex dir = unit(ab);
 	T.dir0 = dir;
-	T.cell = std::max(0.005, p.cell);
+	// point spacing at the clicks (points within 25 cm, as if on a surface): sparse clouds get coarser bins
+	{
+		std::vector<double> sp;
+		std::vector<edgecore::TracePt> q;
+		for (double f : {0.0, 0.5, 1.0})
+		{
+			const double r = 0.25;
+			src.query(add(a, mul(ab, f)), r, q);
+			if (q.size() >= 5)
+				sp.push_back(std::sqrt(kPi * r * r / double(q.size())));
+		}
+		if (!sp.empty())
+		{
+			std::sort(sp.begin(), sp.end());
+			T.spacing = sp[sp.size() / 2];
+		}
+	}
+	T.cell = std::clamp(0.7 * T.spacing, std::max(0.005, p.cell), 0.03);
 	T.half = std::max(0.05, p.halfWidth);
 	T.up = p.up > 0 ? p.up : T.half;
 	T.down = p.down > 0 ? p.down : T.half;
 	// a tall section gets coarser vertical bins (speed)
 	T.cellB = std::max(T.cell, (T.up + T.down) / 60.0);
 	T.slab = p.slab > 0 ? p.slab : std::max(0.02, 2.5 * T.cell);
+	// sparse parts further along (away from the trajectory) let a section grow along the line
+	T.slabMax = p.slab > 0 ? p.slab : std::clamp(std::max(4 * T.slab, 0.10), T.slab, 0.15);
 	const Geometry G = geometryOf(T);
 	T.na = G.na();
 	T.nb = G.nbT();
@@ -865,7 +1099,10 @@ Template learn(const PointSource& src, const Vertex& a, const Vertex& b, const P
 	}
 	// mode: where exactly the line is in the section (the clicks are only roughly on it)
 	const int c0 = T.na / 2;
-	const int reach = std::max(2, int(std::lround(0.06 / T.cell)));
+	// the click may be off the line by some centimetres (on the kerb top, beside the paint): look up to 12 cm
+	// away, nearer candidates preferred
+	const int reach = std::max(2, int(std::lround(0.12 / T.cell)));
+	auto nearW = [&](int k) { return 1.0f - 0.5f * float(std::abs(k - c0)) / float(reach); };
 	double shiftA = 0, shiftB = 0;
 	// auto: a height step near the click means an edge, otherwise the contrast (marking / boundary)
 	Mode mode = p.mode;
@@ -875,8 +1112,8 @@ Template learn(const PointSource& src, const Vertex& a, const Vertex& b, const P
 		for (int k = std::max(1, c0 - reach); k <= std::min(T.na - 2, c0 + reach); ++k)
 		{
 			const float s0 = T.surf[size_t(k - 1)], s1 = T.surf[size_t(k + 1)];
-			if (!std::isnan(s0) && !std::isnan(s1) && std::fabs(s1 - s0) > stepH)
-				stepH = std::fabs(s1 - s0), kStep = k;
+			if (!std::isnan(s0) && !std::isnan(s1) && std::fabs(s1 - s0) * nearW(k) > stepH)
+				stepH = std::fabs(s1 - s0) * nearW(k), kStep = k;
 		}
 		// the full height of the step (a sloped face spreads it over several bins)
 		if (kStep >= 0)
@@ -889,8 +1126,36 @@ Template learn(const PointSource& src, const Vertex& a, const Vertex& b, const P
 			stepH = hi - lo;
 		}
 	}
+	// a vertical face near the click (a wall whose top is above the window has no step in the surface,
+	// but its points stand on top of each other)
+	double faceH = 0;
+	{
+		const double b0 = -T.down;
+		for (int k = std::max(0, c0 - reach); k <= std::min(T.na - 1, c0 + reach); ++k)
+		{
+			const float sk = T.surf[size_t(k)];
+			if (std::isnan(sk))
+				continue;
+			float colMax = 0;
+			for (int ib = 0; ib < T.nb; ++ib)
+				colMax = std::max(colMax, T.ch[CH_SHAPE][size_t(k) * size_t(T.nb) + size_t(ib)]);
+			if (colMax <= 0)
+				continue;
+			int top = -1;
+			for (int ib = 0; ib < T.nb; ++ib)
+				if (T.ch[CH_SHAPE][size_t(k) * size_t(T.nb) + size_t(ib)] > 0.3f * colMax)
+					top = ib;
+			// occupied all the way up from the surface: count the continuous run
+			const int ib0 = std::clamp(int((sk - b0) / T.cellB), 0, T.nb - 1);
+			int ib = ib0;
+			while (ib + 1 < T.nb && T.ch[CH_SHAPE][size_t(k) * size_t(T.nb) + size_t(ib + 1)] > 0.15f * colMax)
+				++ib;
+			if (top >= 0)
+				faceH = std::max(faceH, (ib - ib0) * T.cellB);
+		}
+	}
 	if (mode == MODE_AUTO)
-		mode = stepH >= 0.03 ? MODE_EDGE : MODE_MARKING;
+		mode = stepH >= 0.03 || faceH >= 0.10 ? MODE_EDGE : MODE_MARKING;
 	T.mode = mode;
 	if (mode == MODE_EDGE && kStep >= 0 && stepH >= 0.02)
 	{
@@ -1018,8 +1283,8 @@ Template learn(const PointSource& src, const Vertex& a, const Vertex& b, const P
 				int kc = -1;
 				float best = 0;
 				for (int k = c0 - reach; k <= c0 + reach; ++k)
-					if (k >= 0 && k < T.na && Xm[size_t(k)] > 0.5f && std::fabs(X[size_t(k)] - bg) > best)
-						best = std::fabs(X[size_t(k)] - bg), kc = k;
+					if (k >= 0 && k < T.na && Xm[size_t(k)] > 0.5f && std::fabs(X[size_t(k)] - bg) * nearW(k) > best)
+						best = std::fabs(X[size_t(k)] - bg) * nearW(k), kc = k;
 				if (kc >= 0)
 				{
 					const float pol = X[size_t(kc)] > bg ? 1.f : -1.f;
@@ -1054,6 +1319,9 @@ Template learn(const PointSource& src, const Vertex& a, const Vertex& b, const P
 			}
 		}
 		}
+	if (debugOn())
+		fprintf(stderr, "learn: spacing %.4f cell %.4f slab %.3f mode %d kStep %d stepH %.3f faceH %.3f shiftA %.4f shiftB %.4f\n", T.spacing, T.cell, T.slab, int(mode), kStep, stepH, faceH, shiftA, shiftB);
+	T.anchorA = shiftA, T.anchorB = shiftB;
 	if (std::fabs(shiftA) > 1e-9 || std::fabs(shiftB) > 1e-9)
 	{
 		collect(add(mul(h, shiftA), mul(v, shiftB)), S);
@@ -1131,7 +1399,7 @@ Template learn(const PointSource& src, const Vertex& a, const Vertex& b, const P
 						worst = std::max(worst, x);
 				}
 			T.distinct[size_t(cue)] = 1.f - std::max(0.f, worst);
-			if (worst > 0.85f)
+			if (worst > 0.95f)
 				T.usable[size_t(cue)] = false;
 		}
 	}
@@ -1163,9 +1431,13 @@ Result trace(const PointSource& src, Template& tpl, const Vertex& a, const Verte
 	std::vector<Station> mid;
 	const double L = norm(sub(b, a));
 	const int n = std::max(2, int(std::ceil(L / std::min(p.stepMax, 0.25))) + 1);
+	// the stretch between the clicks, moved to where the learning found the line
+	Vertex h0, v0;
+	edgecore::sectionFrame(unit(sub(b, a)), h0, v0);
+	const Vertex anchor = add(mul(h0, tpl.anchorA), mul(v0, tpl.anchorB));
 	for (int k = 0; k < n; ++k)
 	{
-		const Vertex c = add(a, mul(sub(b, a), double(k) / (n - 1)));
+		const Vertex c = add(add(a, mul(sub(b, a), double(k) / (n - 1))), anchor);
 		const Match M = matchAt(src, tpl, c, dir, p.search, p, G);
 		++R.probes;
 		if (!M.good)
@@ -1184,6 +1456,10 @@ Result trace(const PointSource& src, Template& tpl, const Vertex& a, const Verte
 		R.error = "line not found at the clicks";
 		return R;
 	}
+	tpl.wref = {};
+	for (const Station& m : mid)
+		for (int c = 0; c < CUE_COUNT; ++c)
+			tpl.wref[size_t(c)] += m.w[size_t(c)] / float(mid.size());
 	// forward from the last good station
 	std::vector<Vertex> histF, histB;
 	for (const Station& m : mid)
@@ -1235,6 +1511,8 @@ Result trace(const PointSource& src, Template& tpl, const Vertex& a, const Verte
 		R.st.push_back(s);
 	}
 	R.measured = R.st.size();
+	if (p.smooth)
+		smoothStations(R.st);
 	finish(R, tpl);
 	return R;
 }
@@ -1378,7 +1656,11 @@ Match fitAt(const PointSource& src, const VecProfile& P, const VecFit& prev, con
 {
 	Match M;
 	const double half = P.extent() + gate + 0.08;
-	const std::vector<edgecore::SectionPt> pts = edgecore::sectionPoints(src, c, dir, half, slab);
+	// a sparse cloud: a thicker slice until the profile has enough points along it
+	std::vector<edgecore::SectionPt> pts = edgecore::sectionPoints(src, c, dir, half, slab);
+	const size_t want = size_t(std::max(40.0, 2.0 * (P.extent() + 0.1) / 0.01));
+	for (double s2 = 2 * slab; pts.size() < want && s2 <= 0.12 + 1e-9; s2 *= 2)
+		pts = edgecore::sectionPoints(src, c, dir, half, s2);
 	M.points = pts.size();
 	if (pts.size() < 10)
 	{

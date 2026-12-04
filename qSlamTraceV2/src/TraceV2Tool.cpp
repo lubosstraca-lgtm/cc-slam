@@ -261,6 +261,11 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent)
 	m_pieces = new QCheckBox(QString::fromUtf8("Medzery = samostatné kusy (prerušovaná čiara)"));
 	m_pieces->setToolTip(QString::fromUtf8("Zapnuté: za medzerou začne nový kus (čiarky prerušovanej čiary).\nVypnuté: medzera sa premostí rovnou čiarou."));
 	pf->addRow(m_pieces);
+	m_smooth = new QCheckBox(QString::fromUtf8("Vyhladiť (šum riedkeho mračna)"));
+	m_smooth->setChecked(true);
+	m_smooth->setToolTip(QString::fromUtf8("Stanice sa vyrovnajú krivkou cez susedov (do ±1 m) – odstráni rozptyl bodov ďaleko od trajektórie.\n"
+	                                       "Poloha pozdĺž línie, konce a medzery ostanú."));
+	pf->addRow(m_smooth);
 	v->addWidget(section(QString::fromUtf8("Parametre (v metroch)"), gp, "params", true));
 
 	auto* gc = new QWidget;
@@ -386,6 +391,7 @@ void TraceV2Tool::loadSettings()
 	m_simplify->setValue(s.value("simplify", 0.005).toDouble());
 	m_both->setChecked(s.value("both", true).toBool());
 	m_pieces->setChecked(s.value("pieces", false).toBool());
+	m_smooth->setChecked(s.value("smooth", true).toBool());
 	m_profileOut->setCurrentIndex(s.value("profileOut", 1).toInt());
 	m_markOut->setCurrentIndex(s.value("markOut", 2).toInt());
 	const int cues = s.value("cues", 0xF).toInt();
@@ -409,6 +415,7 @@ void TraceV2Tool::saveSettings() const
 	s.setValue("simplify", m_simplify->value());
 	s.setValue("both", m_both->isChecked());
 	s.setValue("pieces", m_pieces->isChecked());
+	s.setValue("smooth", m_smooth->isChecked());
 	s.setValue("profileOut", m_profileOut->currentIndex());
 	s.setValue("markOut", m_markOut->currentIndex());
 	int cues = 0;
@@ -437,6 +444,7 @@ v2::Params TraceV2Tool::params() const
 	p.maxTurnDeg = m_turn->value();
 	p.both = m_both->isChecked();
 	p.keepGaps = m_pieces->isChecked();
+	p.smooth = m_smooth->isChecked();
 	p.useCues = 0;
 	for (int c = 0; c < v2::CUE_COUNT; ++c)
 		p.useCues |= m_cue[c]->isChecked() ? (1 << c) : 0;
@@ -817,6 +825,8 @@ void TraceV2Tool::continueAt(const Vertex& P)
 					S.swap(T);
 					next.line.stopBack = X.stopFront;
 				}
+				if (p.smooth)
+					v2::smoothStations(S);
 				next.line.length = 0;
 				for (size_t k = 1; k < S.size(); ++k)
 					next.line.length += vdist(S[k].pos, S[k - 1].pos);

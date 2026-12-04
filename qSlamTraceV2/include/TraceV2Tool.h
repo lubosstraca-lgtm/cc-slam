@@ -135,6 +135,7 @@ private:
 	QDoubleSpinBox* m_tol = nullptr;
 	QCheckBox* m_both = nullptr;
 	QCheckBox* m_pieces = nullptr;
+	QCheckBox* m_smooth = nullptr;
 	QCheckBox* m_cue[v2::CUE_COUNT] = {nullptr, nullptr, nullptr, nullptr};
 	QComboBox* m_intField = nullptr;
 	QLabel* m_info = nullptr;

@@ -24,6 +24,25 @@ Mračno nemusí mať normály – sklon povrchu sa počíta z bodov rezu. Intenz
 konci posunie bod len čiastočne. Pri profile sa porovnáva napasovaný profil s tým istým profilom posunutým do
 strany, takže znížený obrubník pri vjazde sa sleduje ďalej, ale rovina za koncom obrubníka už nie.
 
+## Riedke mračno a kliky vedľa línie (4. 12.)
+
+Na reálnych dátach (Záhorská, OmniSLAM) je hustota do 4 m od trajektórie 0,5–0,7 cm, ďalej ale len 2–3,5 cm –
+tam pôvodná verzia V2 často hlásila „línia sa nenašla“ (na 50 kliknutiach pri hranách 21×). Opravy:
+- jemnosť rezu sa nastaví podľa hustoty pri kliknutiach (bin 1–3 cm), rez riedkeho mračna sa pozdĺž línie zhrubne
+  (až ±15 cm), prázdne biny sa doplnia od susedov, tvar sa jemne vyhladí; rez, ktorý by takto „visel“ cez koniec
+  (body len na jednej strane), sa nepočíta – konce ostávajú presné;
+- poloha línie nájdená pri učení (päta, stred čiary) sa použije aj pri kontrole medzi klikmi – klik na vrch obrubníka,
+  na cestu pred ním alebo vedľa čiary (do 12 cm) funguje;
+- **Vyhladiť** (predvolene zapnuté): stanice sa vyrovnajú parabolou cez susedov (do ±1 m) – rozptyl ďaleko od trajektórie;
+- vlastnosť sa počíta len pri podobnom kontraste ako pri učení (1 cm žľab v ceste nie je 1 m múr) a stanica musí mať
+  podporu vlastností, ktoré líniu pri kliknutiach určovali (aspoň 30 %, pri skoku cez medzeru 50 %) – línia už neodíde
+  za rohom po samotnej farbe;
+- *Automaticky* rozpozná hranu aj podľa zvislej steny (múr, ktorého vrch je nad oknom rezu).
+
+Overené: syntetika s rozostupom 1,2 / 2,5 / 4 cm a kliky na pätu, na vrch 4 a 10 cm, na cestu 5 cm, vedľa čiary 5 cm
+(`tests/v2/run_seed_v2.cpp`) – všetky sa nájdu, presnosť 0,4 / 3 / 5 cm; reálny oporný múr (~1 m) v Záhorskej –
+kliky na hranu, pätu aj vrch idú po múre a zastavia na rohu, nič neodbieha do cesty.
+
 ## Postup
 
 1. Vyber mračno, *SLAM → Vektorizácia → Sledovanie línií V2*.
@@ -53,6 +72,7 @@ V paneli sa po sledovaní ukáže dĺžka, počet kusov, podiel vlastností a pr
 | Tolerancia profilu | 0,015 m | body bližšie k profilu naň sedia |
 | Zjednodušenie | 0,005 m | zjednodušenie uloženej línie (0 = každá stanica) |
 | Oba smery | áno | sledovať aj pred prvý klik |
+| Vyhladiť | áno | vyrovnanie staníc cez susedov (šum riedkeho mračna) |
 | Medzery = samostatné kusy | nie | prerušovaná čiara: každá čiarka zvlášť (inak sa medzera premostí) |
 | Vlastnosti mračna | všetky | ktoré vlastnosti sa môžu použiť; pole intenzity |
 
