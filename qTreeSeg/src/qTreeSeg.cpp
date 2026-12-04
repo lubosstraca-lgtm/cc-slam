@@ -1,6 +1,7 @@
 #include "SlamClip.h"
 #include "qTreeSeg.h"
 #include "SlamUi.h"
+#include "DgnExport.h"
 #include "BuildInfo.h"
 #include "CloudUtil.h"
 #include "TreeSegCore.h"
@@ -515,6 +516,8 @@ bool exportTrees(ccMainAppInterface* app, const Joint& J, const std::vector<int3
 		if (app)
 			app->dispToConsole(w ? QString("[TreeSeg] DXF: " + dxf) : QString("[TreeSeg] DXF chyba: " + QString::fromStdString(err)),
 			                   w ? ccMainAppInterface::STD_CONSOLE_MESSAGE : ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+		if (w && app)
+			slamkit::dgnui::afterDxfExport(parent, app, dxf);
 	}
 	if (!pdf.isEmpty())
 	{

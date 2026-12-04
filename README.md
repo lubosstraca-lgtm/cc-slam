@@ -27,6 +27,8 @@ Všetky SLAM pluginy sú pohromade na troch miestach (vytvorí ich ktorýkoľvek
 - **Panel „SLAM“** – záložka vedľa *DB Tree*: profil zákazky vybraného mračna, stav mračna (GPS čas, trajektória,
   intenzita, normály, terén, profil), tlačidlá nástrojov po skupinách, X-ray zap./vyp. a export obrazu.
 
+V menu SLAM je aj **Export DGN V8** – seed, priradenie vrstiev k hladinám a prevod DXF → DGN, pozri [docs/dgn.md](docs/dgn.md).
+
 Panel a lištu možno presunúť ako ktorýkoľvek panel CloudCompare, pozícia sa zapamätá. Pôvodné menu *Plugins* ostáva.
 
 ## Inštalácia

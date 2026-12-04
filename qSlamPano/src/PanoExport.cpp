@@ -4,6 +4,7 @@
 #include "PanoShared.h"
 
 #include "CCCompat.h"
+#include "DgnExport.h"
 #include "RunProgress.h"
 
 // CloudCompare
@@ -268,7 +269,10 @@ void PanoDock::exportPasport()
 		return;
 	s.setValue("qSlamPano/export/dir", QFileInfo(path).absolutePath());
 	if (exportPasportTo(path))
+	{
 		status("Pasport uložený: " + path + " a " + QFileInfo(path).completeBaseName() + ".dxf");
+		slamkit::dgnui::afterDxfExport(this, m_app, QFileInfo(path).absolutePath() + "/" + QFileInfo(path).completeBaseName() + ".dxf");
+	}
 	else
 		QMessageBox::warning(this, "Pasport", "Súbor sa nepodarilo uložiť:\n" + path);
 }
@@ -325,7 +329,10 @@ void PanoDock::exportDrawing()
 		return;
 	s.setValue("qSlamPano/export/dir", QFileInfo(path).absolutePath());
 	if (exportDrawingTo(path))
+	{
 		status("Kresba uložená: " + path);
+		slamkit::dgnui::afterDxfExport(this, m_app, path);
+	}
 	else
 		QMessageBox::warning(this, "Export kresby", "Súbor sa nepodarilo uložiť:\n" + path);
 }

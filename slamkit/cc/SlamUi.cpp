@@ -2,6 +2,7 @@
 
 #include "CCCompat.h"
 #include "CloudUtil.h"
+#include "DgnExport.h"
 #include "JobProfile.h"
 
 #include <ccHObject.h>
@@ -352,6 +353,17 @@ void rebuild(QMainWindow* mw)
 				if (QAction* a = ccAction(mw, t))
 					sub->addAction(a);
 	}
+	menu->addSeparator();
+	// DGN V8 export (shared by all plugins: settings in QSettings)
+	QMenu* dgnMenu = menu->addMenu(QString::fromUtf8("Export DGN V8"));
+	QAction* dgnSet = dgnMenu->addAction(QString::fromUtf8("Seed a priradenie hladín…"));
+	QObject::connect(dgnSet, &QAction::triggered, mw, [mw]() { dgnui::settingsDialog(mw); });
+	QAction* dgnConv = dgnMenu->addAction(QString::fromUtf8("Previesť DXF → DGN V8…"));
+	QObject::connect(dgnConv, &QAction::triggered, mw, [mw]() { dgnui::convertCommand(mw, appOf(mw)); });
+	QAction* dgnAlso = dgnMenu->addAction(QString::fromUtf8("Pri exporte DXF uložiť aj DGN V8"));
+	dgnAlso->setCheckable(true);
+	QObject::connect(dgnMenu, &QMenu::aboutToShow, dgnAlso, [dgnAlso]() { dgnAlso->setChecked(dgnui::alsoDgn()); });
+	QObject::connect(dgnAlso, &QAction::toggled, dgnAlso, [](bool on) { dgnui::setAlsoDgn(on); });
 	menu->addSeparator();
 	QAction* dockAct = dock->toggleViewAction();
 	dockAct->setText(QString::fromUtf8("Panel SLAM"));

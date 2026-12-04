@@ -3,6 +3,7 @@
 #include "BuildInfo.h"
 #include "CCCompat.h"
 #include "CloudUtil.h"
+#include "DgnExport.h"
 #include "JobProfile.h"
 #include "RunProgress.h"
 
@@ -916,7 +917,10 @@ void GcpTool::exportDxf()
 		}
 	}
 	g2(0, "ENDSEC"), g2(0, "EOF");
+	ts.flush();
+	f.close();
 	m_app->dispToConsole(QString(kTag) + "DXF: " + path);
+	slamkit::dgnui::afterDxfExport(this, m_app, path);
 }
 
 void GcpTool::exportPdf()

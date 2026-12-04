@@ -1,5 +1,6 @@
 #include "EdgeExport.h"
 #include "ArcMeta.h"
+#include "DgnExport.h"
 #include "EdgeDxf.h"
 
 // CloudCompare
@@ -24,6 +25,7 @@
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSettings>
+#include <QStringList>
 #include <QVBoxLayout>
 
 #include <map>
@@ -274,12 +276,30 @@ bool exportDxfDialog(QWidget* parent, ccMainAppInterface* app, const std::vector
 	v->addWidget(gLay);
 	v->addWidget(new QLabel(QString::fromUtf8("Súradnice sú globálne (pôvodný systém mračna). Exportujú sa len viditeľné vrstvy a objekty –\n"
 	                                          "vrstva vypnutá v strome DB alebo v paneli SLAM (Vrstvy) sa vynechá.")));
+	// DGN V8 next to the DXF (seed + levels: SLAM menu -> Export DGN V8)
+	auto* dgnRow = new QHBoxLayout;
+	auto* dgnOn = new QCheckBox(QString::fromUtf8("Uložiť aj DGN V8 (rovnaký názov, .dgn)"));
+	dgnOn->setChecked(slamkit::dgnui::alsoDgn());
+	auto* dgnSet = new QPushButton(QString::fromUtf8("Seed a hladiny…"));
+	dgnRow->addWidget(dgnOn);
+	dgnRow->addWidget(dgnSet);
+	dgnRow->addStretch();
+	v->addLayout(dgnRow);
+	QObject::connect(dgnSet, &QPushButton::clicked, &dlg, [&]() {
+		QStringList lays;
+		for (const auto& kv : count)
+			lays << kv.first;
+		if (slamkit::dgnui::settingsDialog(&dlg, lays))
+			dgnOn->setChecked(slamkit::dgnui::alsoDgn());
+	});
+
 	auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
 	QObject::connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
 	QObject::connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
 	v->addWidget(bb);
 	if (!dlg.exec())
 		return false;
+	slamkit::dgnui::setAlsoDgn(dgnOn->isChecked());
 
 	QString file = path->text().trimmed();
 	if (file.isEmpty())
@@ -332,6 +352,7 @@ bool exportDxfDialog(QWidget* parent, ccMainAppInterface* app, const std::vector
 		                       .arg(points.size())
 		                       .arg(opt.flat ? "2D pôdorys" : "3D")
 		                       .arg(opt.snap > 0 ? QString(", konce spojené do %1 m").arg(opt.snap, 0, 'f', 3) : QString()));
+	slamkit::dgnui::afterDxfExport(parent, app, file);
 	return true;
 }
 

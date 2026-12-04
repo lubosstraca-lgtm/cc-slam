@@ -58,4 +58,7 @@ run xray_tiff -IqXRay/core tests/xray/run_tiff.cpp qXRay/core/TiledTiff.cpp
 run check_gcp -IqSlamCheck/core tests/check/run_gcp.cpp qSlamCheck/core/GcpCore.cpp
 build check_gcp_file -IqSlamCheck/core tests/check/run_gcp_file.cpp qSlamCheck/core/GcpCore.cpp
 run slamkit -I$SK tests/slamkit/run_slamkit.cpp $SK/RunIndex.cpp $SK/Trajectory.cpp $SK/Voxel.cpp
+# DGN V8 export (zlib in the tests; SLAMKIT_DGN_SEED=<seed.dgn> adds a conversion with a real seed)
+run dgn -I$SK tests/dgn/run_dgn.cpp $SK/DgnV8.cpp $SK/DxfDgn.cpp -lz
+build dxf2dgn -I$SK tests/dgn/dxf2dgn.cpp $SK/DgnV8.cpp $SK/DxfDgn.cpp -lz
 echo "all engine tests passed"
