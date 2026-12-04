@@ -1155,7 +1155,7 @@ Template learn(const PointSource& src, const Vertex& a, const Vertex& b, const P
 		}
 	}
 	if (mode == MODE_AUTO)
-		mode = stepH >= 0.03 || faceH >= 0.10 ? MODE_EDGE : MODE_MARKING;
+		mode = stepH >= 0.03 || faceH >= 0.10 ? MODE_EDGE : MODE_BOUNDARY; // markings have their own tool
 	T.mode = mode;
 	if (mode == MODE_EDGE && kStep >= 0 && stepH >= 0.02)
 	{

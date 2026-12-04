@@ -40,6 +40,8 @@ void qSlamTraceV2::onNewSelection(const ccHObject::Container& selectedEntities)
 		hasCloud = hasCloud || (e && e->isA(CC_TYPES::POINT_CLOUD));
 	if (m_action)
 		m_action->setEnabled(hasCloud);
+	if (m_markAction)
+		m_markAction->setEnabled(hasCloud);
 }
 
 QList<QAction*> qSlamTraceV2::getActions()
@@ -55,7 +57,15 @@ QList<QAction*> qSlamTraceV2::getActions()
 		                                       "Pôvodné sledovanie (SLAM vektorizácia) ostáva bez zmeny.\n") +
 		                     slamkit::buildInfo());
 		m_action->setIcon(QIcon(QStringLiteral(":/CC/plugin/qSlamTraceV2/images/icon.png")));
-		connect(m_action, &QAction::triggered, this, [this]() { startTool(); });
+		connect(m_action, &QAction::triggered, this, [this]() { startTool(false); });
+		m_markAction = new QAction(QString::fromUtf8("Vodorovné značenie V2"), this);
+		m_markAction->setToolTip(QString::fromUtf8("Sledovanie vodorovného dopravného značenia (plné aj prerušované čiary):\n"
+		                                           " • stred a šírka čiary, obrys aj os, typ čiary (plná / prerušovaná d / m)\n"
+		                                           " • čiarky prerušovanej čiary ako samostatné kusy, medzery sa preskočia\n"
+		                                           " • intenzita aj farba, šev medzi prejazdmi nevadí\n") +
+		                         slamkit::buildInfo());
+		m_markAction->setIcon(QIcon(QStringLiteral(":/CC/plugin/qSlamTraceV2/images/marking.png")));
+		connect(m_markAction, &QAction::triggered, this, [this]() { startTool(true); });
 		// GUI test hook (Linux build): SLAMKIT_TRACEV2_TEST_RUN=1 starts the tool on the first cloud
 		if (std::getenv("SLAMKIT_TRACEV2_TEST_RUN"))
 			QTimer::singleShot(std::getenv("SLAMKIT_TRACEV2_TEST_WAIT") ? atoi(std::getenv("SLAMKIT_TRACEV2_TEST_WAIT")) : 4000, this, [this]() {
@@ -66,16 +76,17 @@ QList<QAction*> qSlamTraceV2::getActions()
 					root->filterChildren(clouds, true, CC_TYPES::POINT_CLOUD, true);
 				if (clouds.empty())
 					return;
-				startTool(ccHObjectCaster::ToPointCloud(clouds.front()));
-				if (m_tool)
-					m_tool->runTestScript();
+				const bool mark = std::getenv("SLAMKIT_TRACEV2_TEST_TOOL") && QString(std::getenv("SLAMKIT_TRACEV2_TEST_TOOL")) == "mark";
+				startTool(mark, ccHObjectCaster::ToPointCloud(clouds.front()));
+				if (TraceV2Tool* t = mark ? m_markTool : m_tool)
+					t->runTestScript();
 			});
 	}
-	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Vektorizácia"), 40, {m_action});
-	return {m_action};
+	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Vektorizácia"), 40, {m_action, m_markAction});
+	return {m_action, m_markAction};
 }
 
-void qSlamTraceV2::startTool(ccPointCloud* forced)
+void qSlamTraceV2::startTool(bool marking, ccPointCloud* forced)
 {
 	if (!m_app)
 		return;
@@ -93,22 +104,26 @@ void qSlamTraceV2::startTool(ccPointCloud* forced)
 		m_app->dispToConsole(kTag() + QString::fromUtf8("Nie je otvorené 3D okno"), ccMainAppInterface::ERR_CONSOLE_MESSAGE);
 		return;
 	}
-	if (m_tool && m_tool->started())
-		m_tool->stop(true);
-	if (!m_tool)
+	// one tool at a time (both take the clicks in the 3D view)
+	for (TraceV2Tool* t : {m_tool, m_markTool})
+		if (t && t->started())
+			t->stop(true);
+	TraceV2Tool*& tool = marking ? m_markTool : m_tool;
+	if (!tool)
 	{
-		m_tool = new TraceV2Tool(m_app, m_app->getMainWindow());
-		connect(m_tool, &ccOverlayDialog::processFinished, this, [this](bool) {
-			m_app->unregisterOverlayDialog(m_tool);
+		tool = new TraceV2Tool(m_app, m_app->getMainWindow(), marking ? TraceV2Tool::K_MARKING : TraceV2Tool::K_LINES);
+		TraceV2Tool* t = tool;
+		connect(t, &ccOverlayDialog::processFinished, this, [this, t](bool) {
+			m_app->unregisterOverlayDialog(t);
 			m_app->updateUI();
 		});
 	}
-	m_tool->setCloud(clouds.front());
-	m_tool->linkWith(win);
-	m_app->registerOverlayDialog(m_tool, Qt::TopRightCorner);
-	if (!m_tool->start())
+	tool->setCloud(clouds.front());
+	tool->linkWith(win);
+	m_app->registerOverlayDialog(tool, Qt::TopRightCorner);
+	if (!tool->start())
 	{
-		m_app->unregisterOverlayDialog(m_tool);
+		m_app->unregisterOverlayDialog(tool);
 		return;
 	}
 	m_app->updateOverlayDialogsPlacement();

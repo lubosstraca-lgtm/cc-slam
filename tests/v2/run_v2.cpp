@@ -232,7 +232,8 @@ int main(int argc, char** argv)
 				C.add(x + nz(rng), y + nz(rng), nz(rng), 50 + ni(rng), int((paint ? 220 : 90) + nc(rng)), int((paint ? 195 : 90) + nc(rng)), int((paint ? 40 : 92) + nc(rng)));
 			}
 		const auto src = C.source();
-		v2::Params p; // auto
+		v2::Params p;
+		p.mode = v2::MODE_MARKING; // markings have their own tool (auto = edge or boundary)
 		p.stepMax = 0.5;
 		const Vertex a = {5, 0.3 * std::sin(5 / 6.0), 0}, b = {6, 0.3 * std::sin(1.0), 0};
 		v2::Template T = v2::learn(src, a, b, p);
@@ -360,6 +361,33 @@ int main(int argc, char** argv)
 		       T.rel[v2::CUE_INTENSITY]);
 		weights(R);
 		check(R.ok && x1 > 24.5 && worst < 0.02, "kerb across an intensity seam");
+	}
+	// ------------------------------------------------------------------ 8 grass / asphalt, a marking 45 cm away
+	if (run(8))
+	{
+		Cloud C;
+		for (double x = -1; x <= 21; x += h)
+			for (double y = -1.5; y <= 1.5; y += h)
+			{
+				const bool grass = y > 0.0 && x < 20.0;
+				const bool paint = std::fabs(y + 0.45) <= 0.06;
+				if (grass)
+					C.add(x + nz(rng), y + nz(rng), 0.01 + 3 * nz(rng), 55 + 2 * ni(rng), int(60 + nc(rng)), int(120 + nc(rng)), int(50 + nc(rng)));
+				else
+					C.add(x + nz(rng), y + nz(rng), nz(rng), (paint ? 140 : 30) + ni(rng), paint ? 235 : 70, paint ? 235 : 70, paint ? 230 : 72);
+			}
+		const auto src = C.source();
+		v2::Params p; // auto: edge or boundary, never the marking
+		p.stepMax = 0.5;
+		const Vertex a = {5, 0.03, 0}, b = {6, 0.02, 0};
+		v2::Template T = v2::learn(src, a, b, p);
+		const v2::Result R = v2::trace(src, T, a, b, p);
+		double x0 = 1e9, x1 = -1e9, worst = 0;
+		for (const auto& s : R.st)
+			x0 = std::min(x0, s.pos[0]), x1 = std::max(x1, s.pos[0]), worst = std::max(worst, std::fabs(s.pos[1]));
+		printf("8 grass / asphalt with a marking 45 cm away, auto: ok %d, mode %d (3 = boundary), %.2f - %.2f, worst lateral %.4f\n", int(R.ok), int(T.mode), x0, x1, worst);
+		weights(R);
+		check(R.ok && T.mode == v2::MODE_BOUNDARY && x0 < -0.9 && x1 > 19.9 && x1 < 20.1 && worst < 0.03, "grass / asphalt boundary");
 	}
 	printf(fails ? "FAILED (%d)\n" : "OK\n", fails);
 	return fails ? 1 : 0;

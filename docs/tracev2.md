@@ -24,6 +24,19 @@ Mračno nemusí mať normály – sklon povrchu sa počíta z bodov rezu. Intenz
 konci posunie bod len čiastočne. Pri profile sa porovnáva napasovaný profil s tým istým profilom posunutým do
 strany, takže znížený obrubník pri vjazde sa sleduje ďalej, ale rovina za koncom obrubníka už nie.
 
+## Etapa A (5. 12.): značenie zvlášť, výška obrubníka, vyrovnanie
+
+- **Dva nástroje** v jednom DLL: *Sledovanie línií V2* (hrany, rozhrania, nakreslené profily) a *Vodorovné značenie V2*.
+  *Automaticky* v nástroji línií volí len **hranu** (schod ≥ 3 cm alebo stena) alebo **rozhranie** (asfalt / tráva) –
+  značenie už nemôže „vyhrať“ nad okrajom trávnika (test: tráva pri asfalte so značením 45 cm vedľa → rozhranie, do 1,3 cm).
+- **Vodorovné značenie V2**: len intenzita a farba, čiarky ako samostatné kusy (predvolene), medzery do 15 m, krok 1 m;
+  výsledok vo vrstve ZNACENIE (os / obrys / oboje) a typ čiary: *plná* alebo *prerušovaná d / m* + šírka
+  (metadáta `SN_markingType`, `SN_markingDash`, `SN_markingGap`, `SN_markingWidth`).
+- **Výška obrubníka** pri hrane (ako vo V1): rozsah a typická výška, znížené úseky ≥ 1 m (vjazdy) so staničením;
+  v názve výsledku aj v metadátach (`SN_stepHeight`, `SN_stepHeightMin/Max`, `SN_lowered`).
+- **Vyrovnanie** uloženej línie: *Žiadne* / *Priamky* (vrcholy len na zlomoch) / *Priamky a oblúky* (predvolené;
+  oblúky idú do DXF ako bulge, CloudCompare ich ukáže zhustené), *Tolerancia vyrovnania* 2 cm.
+
 ## Riedke mračno a kliky vedľa línie (4. 12.)
 
 Na reálnych dátach (Záhorská, OmniSLAM) je hustota do 4 m od trajektórie 0,5–0,7 cm, ďalej ale len 2–3,5 cm –
@@ -70,7 +83,8 @@ V paneli sa po sledovaní ukáže dĺžka, počet kusov, podiel vlastností a pr
 | Min. zhoda | 0,55 | vyššia = opatrnejšie, skôr zastaví |
 | Max. zalomenie | 30° | ostrejší uhol = roh / iný prvok, línia končí |
 | Tolerancia profilu | 0,015 m | body bližšie k profilu naň sedia |
-| Zjednodušenie | 0,005 m | zjednodušenie uloženej línie (0 = každá stanica) |
+| Vyrovnanie | priamky a oblúky | žiadne / priamky / priamky a oblúky |
+| Tolerancia vyrovnania | 0,02 m | max. odchýlka stanice od vyrovnanej priamky / oblúka |
 | Oba smery | áno | sledovať aj pred prvý klik |
 | Vyhladiť | áno | vyrovnanie staníc cez susedov (šum riedkeho mračna) |
 | Medzery = samostatné kusy | nie | prerušovaná čiara: každá čiarka zvlášť (inak sa medzera premostí) |

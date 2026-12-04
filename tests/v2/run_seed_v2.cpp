@@ -58,7 +58,7 @@ static int run(double h, double nzs, double limit)
 	    {"kerb, clicks on the road 5 cm out", &ks, v2::MODE_EDGE, {3, -0.05, 0.0}, {4, -0.05, 0.0}},
 	    {"marking, clicks on it", &ms, v2::MODE_MARKING, {3, 0.01, 0}, {4, -0.01, 0}},
 	    {"marking, clicks 5 cm beside", &ms, v2::MODE_MARKING, {3, 0.08, 0}, {4, 0.09, 0}},
-	    {"marking, auto, short clicks 25 cm", &ms, v2::MODE_AUTO, {3, 0.0, 0}, {3.25, 0.01, 0}},
+	    {"marking, short clicks 25 cm", &ms, v2::MODE_MARKING, {3, 0.0, 0}, {3.25, 0.01, 0}},
 	};
 	for (const Case& c : cases)
 	{

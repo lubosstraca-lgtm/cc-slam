@@ -3,6 +3,7 @@
 #include "CCCompat.h"
 #include "EdgeCore.h"
 #include "EdgeExport.h"
+#include "ArcMeta.h"
 #include "ProfileEditor.h"
 
 // CloudCompare
@@ -121,11 +122,13 @@ std::vector<std::vector<Vertex>> piecesOf(const std::vector<v2::Station>& st)
 
 // ------------------------------------------------------------------------------------------- panel
 
-TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent)
+TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
     : ccOverlayDialog(parent)
+    , m_kind(kind)
     , m_app(app)
 {
-	setWindowTitle(QString::fromUtf8("Sledovanie línií V2"));
+	const bool marking = kind == K_MARKING;
+	setWindowTitle(marking ? QString::fromUtf8("Vodorovné značenie V2") : QString::fromUtf8("Sledovanie línií V2"));
 	auto spin = [](double lo, double hi, double val, int dec, double st, const QString& suffix, const QString& tip) {
 		auto* s = new QDoubleSpinBox;
 		s->setRange(lo, hi);
@@ -176,21 +179,28 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent)
 	auto* v = new QVBoxLayout(m_content);
 	v->setContentsMargins(6, 6, 6, 6);
 
-	auto* title = new QLabel(QString::fromUtf8("<b>Sledovanie línií V2</b>"));
+	auto* title = new QLabel(marking ? QString::fromUtf8("<b>Vodorovné značenie V2</b>") : QString::fromUtf8("<b>Sledovanie línií V2</b>"));
 	v->addWidget(title);
 
-	auto* form = new QFormLayout;
+	m_whatRow = new QWidget;
+	auto* form = new QFormLayout(m_whatRow);
+	form->setContentsMargins(0, 0, 0, 0);
 	form->setLabelAlignment(Qt::AlignRight);
 	m_what = new QComboBox;
-	m_what->addItem(QString::fromUtf8("Automaticky (podľa mračna)"));
-	m_what->addItem(QString::fromUtf8("Hrana povrchov (obrubník, päta steny)"));
-	m_what->addItem(QString::fromUtf8("Vodorovné značenie"));
-	m_what->addItem(QString::fromUtf8("Rozhranie (asfalt / tráva, švy)"));
-	m_what->addItem(QString::fromUtf8("Nakreslený profil (celý objekt)"));
-	m_what->setToolTip(QString::fromUtf8("Automaticky: v kliknutých bodoch sa zistí, či je tam schod povrchu (hrana) alebo kontrast (značenie),\n"
-	                                     "a pri sledovaní sa v každom bode vážia všetky vlastnosti mračna."));
+	if (marking)
+		m_what->addItem(QString::fromUtf8("Vodorovné značenie"), int(W_MARKING));
+	else
+	{
+		m_what->addItem(QString::fromUtf8("Automaticky (hrana / rozhranie)"), int(W_AUTO));
+		m_what->addItem(QString::fromUtf8("Hrana povrchov (obrubník, päta steny)"), int(W_EDGE));
+		m_what->addItem(QString::fromUtf8("Rozhranie (asfalt / tráva, švy)"), int(W_BOUNDARY));
+		m_what->addItem(QString::fromUtf8("Nakreslený profil (celý objekt)"), int(W_PROFILE));
+	}
+	m_what->setToolTip(QString::fromUtf8("Automaticky: v kliknutých bodoch sa zistí, či je tam schod povrchu alebo stena (hrana), inak sa sleduje\n"
+	                                     "rozhranie (asfalt / tráva). Vodorovné značenie má vlastný nástroj „Vodorovné značenie V2“."));
 	form->addRow(QString::fromUtf8("Sledovať:"), m_what);
-	v->addLayout(form);
+	v->addWidget(m_whatRow);
+	m_whatRow->setVisible(!marking);
 
 	// profile
 	m_profileBox = new QWidget;
@@ -253,8 +263,16 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent)
 	pf->addRow(QString::fromUtf8("Max. zalomenie:"), m_turn);
 	m_tol = spin(0.005, 0.10, 0.015, 3, 0.005, " m", QString::fromUtf8("Profil: body bližšie ako toto k profilu naň sedia."));
 	pf->addRow(QString::fromUtf8("Tolerancia profilu:"), m_tol);
-	m_simplify = spin(0.0, 0.10, 0.005, 3, 0.001, " m", QString::fromUtf8("Zjednodušenie uloženej línie (0 = každá stanica)."));
-	pf->addRow(QString::fromUtf8("Zjednodušenie:"), m_simplify);
+	m_align = new QComboBox;
+	m_align->addItem(QString::fromUtf8("Žiadne (každá stanica)"));
+	m_align->addItem(QString::fromUtf8("Priamky (vrcholy len na zlomoch)"));
+	m_align->addItem(QString::fromUtf8("Priamky a oblúky"));
+	m_align->setCurrentIndex(2);
+	m_align->setToolTip(QString::fromUtf8("Uložená línia sa vyrovná: kde je v tolerancii priamka, ostanú len jej koncové vrcholy;\n"
+	                                      "s oblúkmi sa krivky uložia ako oblúky (v DXF ako ARC / bulge, v CloudCompare zhustené)."));
+	pf->addRow(QString::fromUtf8("Vyrovnanie:"), m_align);
+	m_simplify = spin(0.002, 0.10, 0.02, 3, 0.005, " m", QString::fromUtf8("Ako ďaleko môže byť stanica od vyrovnanej priamky / oblúka."));
+	pf->addRow(QString::fromUtf8("Tolerancia vyrovnania:"), m_simplify);
 	m_both = new QCheckBox(QString::fromUtf8("Oba smery od kliknutí"));
 	m_both->setChecked(true);
 	pf->addRow(m_both);
@@ -280,6 +298,8 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent)
 		const ccColor::Rgb& k = kCueColor[c];
 		m_cue[c]->setStyleSheet(QString("QCheckBox { color: rgb(%1,%2,%3); font-weight: bold; }").arg(int(k.r) * 3 / 4).arg(int(k.g) * 3 / 4).arg(int(k.b) * 3 / 4));
 		crow->addWidget(m_cue[c]);
+		if (marking && (c == v2::CUE_SHAPE || c == v2::CUE_SLOPE))
+			m_cue[c]->setVisible(false); // paint has no shape
 	}
 	cl->addLayout(crow);
 	auto* irow = new QHBoxLayout;
@@ -368,7 +388,7 @@ void TraceV2Tool::updateUi()
 {
 	const int w = what();
 	m_profileBox->setVisible(w == W_PROFILE);
-	m_markBox->setVisible(w == W_MARKING || w == W_AUTO);
+	m_markBox->setVisible(m_kind == K_MARKING);
 	m_tol->setEnabled(w == W_PROFILE);
 	for (int c = 0; c < v2::CUE_COUNT; ++c)
 		m_cue[c]->setEnabled(w != W_PROFILE);
@@ -378,19 +398,22 @@ void TraceV2Tool::updateUi()
 void TraceV2Tool::loadSettings()
 {
 	QSettings s;
-	s.beginGroup("qSlamTraceV2");
-	m_what->setCurrentIndex(std::clamp(s.value("what", 0).toInt(), 0, m_what->count() - 1));
-	m_stepMax->setValue(s.value("stepMax", 0.5).toDouble());
+	s.beginGroup(settingsGroup());
+	const bool marking = m_kind == K_MARKING;
+	const int wi = m_what->findData(s.value("what", marking ? int(W_MARKING) : int(W_AUTO)).toInt());
+	m_what->setCurrentIndex(wi >= 0 ? wi : 0);
+	m_stepMax->setValue(s.value("stepMax", marking ? 1.0 : 0.5).toDouble());
 	m_stepMin->setValue(s.value("stepMin", 0.02).toDouble());
 	m_half->setValue(s.value("half", 0.30).toDouble());
 	m_search->setValue(s.value("search", 0.06).toDouble());
-	m_gap->setValue(s.value("gap", 3.0).toDouble());
+	m_gap->setValue(s.value("gap", marking ? 15.0 : 3.0).toDouble());
 	m_conf->setValue(s.value("conf", 0.55).toDouble());
 	m_turn->setValue(s.value("turn", 30.0).toDouble());
 	m_tol->setValue(s.value("tol", 0.015).toDouble());
-	m_simplify->setValue(s.value("simplify", 0.005).toDouble());
+	m_simplify->setValue(s.value("alignTol", 0.02).toDouble());
+	m_align->setCurrentIndex(std::clamp(s.value("align", 2).toInt(), 0, 2));
 	m_both->setChecked(s.value("both", true).toBool());
-	m_pieces->setChecked(s.value("pieces", false).toBool());
+	m_pieces->setChecked(s.value("pieces", marking).toBool());
 	m_smooth->setChecked(s.value("smooth", true).toBool());
 	m_profileOut->setCurrentIndex(s.value("profileOut", 1).toInt());
 	m_markOut->setCurrentIndex(s.value("markOut", 2).toInt());
@@ -402,8 +425,8 @@ void TraceV2Tool::loadSettings()
 void TraceV2Tool::saveSettings() const
 {
 	QSettings s;
-	s.beginGroup("qSlamTraceV2");
-	s.setValue("what", m_what->currentIndex());
+	s.beginGroup(settingsGroup());
+	s.setValue("what", what());
 	s.setValue("stepMax", m_stepMax->value());
 	s.setValue("stepMin", m_stepMin->value());
 	s.setValue("half", m_half->value());
@@ -412,7 +435,8 @@ void TraceV2Tool::saveSettings() const
 	s.setValue("conf", m_conf->value());
 	s.setValue("turn", m_turn->value());
 	s.setValue("tol", m_tol->value());
-	s.setValue("simplify", m_simplify->value());
+	s.setValue("alignTol", m_simplify->value());
+	s.setValue("align", m_align->currentIndex());
 	s.setValue("both", m_both->isChecked());
 	s.setValue("pieces", m_pieces->isChecked());
 	s.setValue("smooth", m_smooth->isChecked());
@@ -427,7 +451,7 @@ void TraceV2Tool::saveSettings() const
 
 int TraceV2Tool::what() const
 {
-	return m_what ? m_what->currentIndex() : 0;
+	return m_what && m_what->currentIndex() >= 0 ? m_what->currentData().toInt() : int(W_AUTO);
 }
 
 v2::Params TraceV2Tool::params() const
@@ -730,6 +754,7 @@ void TraceV2Tool::traceNew(const Vertex& a, const Vertex& b)
 	C.active = true;
 	m_undo.clear();
 	m_cur = C;
+	updateExtras();
 	m_stage = 2;
 	showPreview();
 	setInfo(summary());
@@ -851,6 +876,7 @@ void TraceV2Tool::continueAt(const Vertex& P)
 	}
 	m_undo.push_back(m_cur);
 	m_cur = next;
+	updateExtras();
 	showPreview();
 	setInfo(summary());
 }
@@ -921,7 +947,7 @@ void TraceV2Tool::commit()
 	}
 	++m_counter;
 	const double tol = m_simplify->value();
-	auto simplify = [tol](const std::vector<Vertex>& L) { return tol > 0 ? edgecore::simplifyPolyline(L, tol) : L; };
+	auto simplify = [this, tol](const std::vector<Vertex>& L) { return m_align->currentIndex() > 0 ? edgecore::simplifyPolyline(L, tol) : L; };
 	QString layer;
 	ccHObject* holder = nullptr;
 	const double len = m_cur.profile ? m_cur.prof.length : m_cur.line.length;
@@ -949,7 +975,7 @@ void TraceV2Tool::commit()
 			{
 				if (k && R.st[k].piece != R.st[k - 1].piece)
 				{
-					if (ccPolyline* pl = makePolyline(simplify(L), false, QString::fromUtf8("Vrchol %1").arg(vi + 1), cols[f % 4], layer, *m_cloud))
+					if (ccPolyline* pl = outputPolyline(L, false, QString::fromUtf8("Vrchol %1").arg(vi + 1), QColor(cols[f % 4].r, cols[f % 4].g, cols[f % 4].b), layer))
 						holder->addChild(pl);
 					L.clear();
 				}
@@ -957,8 +983,8 @@ void TraceV2Tool::commit()
 					L.push_back(R.section[k][vi]);
 			}
 			const auto& pv = R.used.v[vi];
-			if (ccPolyline* pl = makePolyline(simplify(L), false, QString::fromUtf8("Vrchol %1 (%2 / %3 cm)").arg(vi + 1).arg(pv.x * 100, 0, 'f', 1).arg(pv.y * 100, 0, 'f', 1),
-			                                  cols[f % 4], layer, *m_cloud))
+			if (ccPolyline* pl = outputPolyline(L, false, QString::fromUtf8("Vrchol %1 (%2 / %3 cm)").arg(vi + 1).arg(pv.x * 100, 0, 'f', 1).arg(pv.y * 100, 0, 'f', 1),
+			                                    QColor(cols[f % 4].r, cols[f % 4].g, cols[f % 4].b), layer))
 				holder->addChild(pl);
 		}
 		if (out == 2 && R.section.size() >= 2)
@@ -1001,14 +1027,18 @@ void TraceV2Tool::commit()
 	else
 	{
 		const v2::Result& R = m_cur.line;
-		const bool marking = m_cur.mode == v2::MODE_MARKING;
+		const bool marking = m_kind == K_MARKING || m_cur.mode == v2::MODE_MARKING;
 		const int markOut = marking ? m_markOut->currentIndex() : 0;
-		layer = marking && markOut == 1 ? "ZNACENIE" : "LINIE";
-		holder = new ccHObject(QString::fromUtf8("Línia V2 %1  (%2 m%3)")
+		layer = marking ? "ZNACENIE" : "LINIE";
+		holder = new ccHObject(QString::fromUtf8("%1 V2 %2  (%3 m%4)%5")
+		                           .arg(marking ? QString::fromUtf8("Značenie") : QString::fromUtf8("Línia"))
 		                           .arg(m_counter)
 		                           .arg(len, 0, 'f', 2)
-		                           .arg(R.pieces > 1 ? QString::fromUtf8(", %1 kusov").arg(R.pieces) : QString()));
+		                           .arg(R.pieces > 1 ? QString::fromUtf8(", %1 kusov").arg(R.pieces) : QString())
+		                           .arg(m_cur.extraTxt.isEmpty() ? QString() : "  " + m_cur.extraTxt));
 		holder->setMetaData("SN_layer", layer);
+		for (auto it = m_cur.extraMeta.begin(); it != m_cur.extraMeta.end(); ++it)
+			holder->setMetaData(it.key(), it.value());
 		QStringList cues;
 		for (int c = 0; c < v2::CUE_COUNT; ++c)
 			if (R.meanW[size_t(c)] > 0.005f)
@@ -1020,12 +1050,15 @@ void TraceV2Tool::commit()
 			++n;
 			if (piece.size() < 2)
 				continue;
-			const std::vector<Vertex> L = simplify(piece);
 			const QString pname = R.pieces > 1 ? QString::fromUtf8("Kus %1 (%2 m)").arg(n).arg(polyLength(piece), 0, 'f', 2)
-			                                   : QString::fromUtf8("Línia (%1 m)").arg(polyLength(piece), 0, 'f', 2);
+			                                   : QString::fromUtf8("%1 (%2 m)").arg(marking ? QString::fromUtf8("Čiara") : QString::fromUtf8("Línia")).arg(polyLength(piece), 0, 'f', 2);
 			if (markOut != 1)
-				if (ccPolyline* pl = makePolyline(L, false, pname + (marking ? QString::fromUtf8(" – os") : QString()), ccColor::Rgba(255, 140, 0, 255), "LINIE", *m_cloud))
+				if (ccPolyline* pl = outputPolyline(piece, false, pname + (marking ? QString::fromUtf8(" – os") : QString()), QColor(255, 140, 0), layer))
+				{
+					for (auto it = m_cur.extraMeta.begin(); it != m_cur.extraMeta.end(); ++it)
+						pl->setMetaData(it.key(), it.value());
 					holder->addChild(pl);
+				}
 			if (marking && markOut >= 1 && m_cur.tpl.width > 0)
 			{
 				// the outline of the paint: the axis moved by half of the learned width to both sides
@@ -1086,6 +1119,131 @@ void TraceV2Tool::commit()
 	discard();
 	setInfo(msg + QString::fromUtf8(". Klikni <b>prvý bod</b> ďalšej línie."));
 	m_app->updateUI();
+}
+
+ccPolyline* TraceV2Tool::outputPolyline(const std::vector<Vertex>& L, bool closed, const QString& name, const QColor& color, const QString& layer) const
+{
+	if (L.size() < 2 || !m_cloud)
+		return nullptr;
+	const double tol = m_simplify->value();
+	const ccColor::Rgba col(static_cast<ColorCompType>(color.red()), static_cast<ColorCompType>(color.green()), static_cast<ColorCompType>(color.blue()), 255);
+	switch (m_align->currentIndex())
+	{
+	case 1: // straight stretches: vertices only where the line bends more than the tolerance
+		return makePolyline(edgecore::simplifyPolyline(L, tol), closed, name, col, layer, *m_cloud);
+	case 2: // straight stretches and arcs (the DXF export writes the arcs, CloudCompare shows them densified)
+	{
+		const std::vector<edgecore::ArcVertex> A = edgecore::fitLinesArcs(L, tol);
+		if (A.size() < 2)
+			return makePolyline(L, closed, name, col, layer, *m_cloud);
+		std::vector<Vertex> shown;
+		if (arcmeta::hasArcs(A))
+			shown = edgecore::densifyArcs(A, closed, 0.003);
+		else
+			for (const auto& a : A)
+				shown.push_back(a.p);
+		ccPolyline* pl = makePolyline(shown, closed, name, col, layer, *m_cloud);
+		if (pl && arcmeta::hasArcs(A))
+			pl->setMetaData("SN_arcs", arcmeta::encode(A));
+		return pl;
+	}
+	default:
+		return makePolyline(L, closed, name, col, layer, *m_cloud);
+	}
+}
+
+void TraceV2Tool::updateExtras()
+{
+	m_cur.extraTxt.clear();
+	m_cur.extraMeta.clear();
+	if (!m_cur.active || m_cur.profile)
+		return;
+	const auto& st = m_cur.line.st;
+	if (st.size() < 2)
+		return;
+	std::vector<Vertex> line;
+	std::vector<double> ch(st.size(), 0.0);
+	for (size_t k = 0; k < st.size(); ++k)
+	{
+		line.push_back(st[k].pos);
+		if (k)
+			ch[k] = ch[k - 1] + vdist(st[k].pos, st[k - 1].pos);
+	}
+	if (m_kind == K_MARKING || m_cur.mode == v2::MODE_MARKING)
+	{
+		// the kind of the marking: solid, or dashed with its rhythm (dash / gap), and the width
+		const auto pieces = piecesOf(st);
+		QString type = QString::fromUtf8("plná");
+		if (pieces.size() >= 2)
+		{
+			std::vector<double> dash, gap;
+			for (size_t k = 0; k < pieces.size(); ++k)
+			{
+				dash.push_back(polyLength(pieces[k]));
+				if (k)
+					gap.push_back(vdist(pieces[k].front(), pieces[k - 1].back()));
+			}
+			auto med = [](std::vector<double> v) {
+				std::sort(v.begin(), v.end());
+				return v[v.size() / 2];
+			};
+			// the end pieces may be cut by the cloud: the inner ones when there are enough
+			std::vector<double> inner(dash.begin() + (dash.size() > 3 ? 1 : 0), dash.end() - (dash.size() > 3 ? 1 : 0));
+			const double d = med(inner), g = med(gap);
+			type = QString::fromUtf8("prerušovaná %1 / %2 m").arg(d, 0, 'f', 1).arg(g, 0, 'f', 1);
+			m_cur.extraMeta["SN_markingDash"] = d;
+			m_cur.extraMeta["SN_markingGap"] = g;
+		}
+		m_cur.extraTxt = type;
+		if (m_cur.tpl.width > 0)
+		{
+			m_cur.extraTxt += QString::fromUtf8(", šírka %1 cm").arg(100.0 * m_cur.tpl.width, 0, 'f', 0);
+			m_cur.extraMeta["SN_markingWidth"] = m_cur.tpl.width;
+		}
+		m_cur.extraMeta["SN_markingType"] = type;
+		return;
+	}
+	if (m_cur.mode != v2::MODE_EDGE)
+		return;
+	// kerb / step height along the line, lowered stretches (driveways)
+	edgecore::PointSource* src = source();
+	if (!src)
+		return;
+	const std::vector<double> hs = edgecore::stepHeights(*src, line);
+	std::vector<double> valid;
+	for (double h : hs)
+		if (!std::isnan(h))
+			valid.push_back(h);
+	if (valid.size() < 5)
+		return;
+	std::sort(valid.begin(), valid.end());
+	const double med = valid[valid.size() / 2], lo = valid[valid.size() / 20], hi = valid[valid.size() - 1 - valid.size() / 20];
+	if (med < 0.02 || med > 0.6)
+		return;
+	const double thr = std::max(0.06, 0.5 * med);
+	QStringList low;
+	for (size_t k = 0; k < hs.size();)
+	{
+		if (std::isnan(hs[k]) || hs[k] >= thr)
+		{
+			++k;
+			continue;
+		}
+		size_t e = k;
+		while (e + 1 < hs.size() && (std::isnan(hs[e + 1]) || hs[e + 1] < thr))
+			++e;
+		if (ch[e] - ch[k] >= 1.0)
+			low << QString("%1–%2 m").arg(ch[k], 0, 'f', 1).arg(ch[e], 0, 'f', 1);
+		k = e + 1;
+	}
+	m_cur.extraTxt = QString::fromUtf8("výška %1–%2 cm (typ. %3)").arg(lo * 100, 0, 'f', 0).arg(hi * 100, 0, 'f', 0).arg(med * 100, 0, 'f', 0);
+	if (!low.isEmpty())
+		m_cur.extraTxt += QString::fromUtf8(", znížené: ") + low.join(", ");
+	m_cur.extraMeta["SN_stepHeight"] = med;
+	m_cur.extraMeta["SN_stepHeightMin"] = lo;
+	m_cur.extraMeta["SN_stepHeightMax"] = hi;
+	if (!low.isEmpty())
+		m_cur.extraMeta["SN_lowered"] = low.join("; ");
 }
 
 // ------------------------------------------------------------------------------------------- preview
@@ -1242,9 +1400,7 @@ QString TraceV2Tool::summary() const
 	else
 	{
 		const char* names[] = {"automaticky", "hrana povrchov", "značenie", "rozhranie"};
-		what = QString::fromUtf8("Línia – %1").arg(QString::fromUtf8(names[std::clamp(int(m_cur.mode), 0, 3)]));
-		if (m_cur.mode == v2::MODE_MARKING && m_cur.tpl.width > 0)
-			what += QString::fromUtf8(", šírka %1 cm").arg(100.0 * m_cur.tpl.width, 0, 'f', 1);
+		what = m_kind == K_MARKING ? QString::fromUtf8("Značenie") : QString::fromUtf8("Línia – %1").arg(QString::fromUtf8(names[std::clamp(int(m_cur.mode), 0, 3)]));
 		len = m_cur.line.length, pieces = m_cur.line.pieces, sb = m_cur.line.stopBack, sf = m_cur.line.stopFront;
 	}
 	// weights of the properties along the line
@@ -1278,6 +1434,8 @@ QString TraceV2Tool::summary() const
 	QString html = QString::fromUtf8("<b>%1</b>: %2 m%3, %4 staníc").arg(what).arg(len, 0, 'f', 2).arg(pieces > 1 ? QString::fromUtf8(", %1 kusov").arg(pieces) : QString()).arg(st.size());
 	if (!cues.isEmpty())
 		html += QString::fromUtf8("<br>Podľa: ") + cues;
+	if (!m_cur.extraTxt.isEmpty())
+		html += "<br>" + m_cur.extraTxt.toHtmlEscaped();
 	html += QString::fromUtf8("<br>Začiatok: %1 &nbsp;·&nbsp; Koniec: %2").arg(stopText(sb), stopText(sf));
 	html += QString::fromUtf8("<br><b>Enter</b> = uložiť, <b>Esc</b> = zahodiť, klik za koncom = pokračovať, <b>Backspace</b> = späť.");
 	return html;

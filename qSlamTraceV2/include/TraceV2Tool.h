@@ -9,6 +9,9 @@
 
 #include <ccOverlayDialog.h>
 
+#include <QColor>
+#include <QVariantMap>
+
 #include <memory>
 #include <string>
 #include <vector>
@@ -30,7 +33,13 @@ class TraceV2Tool : public ccOverlayDialog
 	Q_OBJECT
 
 public:
-	TraceV2Tool(ccMainAppInterface* app, QWidget* parent);
+	//! the line tool (edges, boundaries, drawn profiles) or the marking tool (road markings only)
+	enum Kind
+	{
+		K_LINES = 0,
+		K_MARKING
+	};
+	TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind = K_LINES);
 	~TraceV2Tool() override;
 
 	void setCloud(ccPointCloud* pc);
@@ -63,6 +72,8 @@ private:
 		v2::Mode mode = v2::MODE_AUTO;
 		QString profileName;
 		std::vector<std::string> notes; //!< continuations refused etc. (for the info)
+		QString extraTxt;                //!< kerb height / marking type (info and the result name)
+		QVariantMap extraMeta;           //!< the same for the metadata of the result
 	};
 
 	void onClick(int x, int y);
@@ -95,6 +106,12 @@ private:
 	static QString whyText(const std::string& s);
 	void fitPanel();
 
+	QString settingsGroup() const { return m_kind == K_MARKING ? QStringLiteral("qSlamTraceV2Mark") : QStringLiteral("qSlamTraceV2"); }
+	//! a polyline for the result, straightened as chosen (straight stretches / arcs), with the DXF arcs kept
+	ccPolyline* outputPolyline(const std::vector<edgecore::Vertex>& L, bool closed, const QString& name, const QColor& color, const QString& layer) const;
+	void updateExtras();
+
+	Kind m_kind = K_LINES;
 	ccMainAppInterface* m_app = nullptr;
 	ccPointCloud* m_cloud = nullptr;
 	std::shared_ptr<edgecore::TileSource> m_src;
@@ -132,6 +149,8 @@ private:
 	QDoubleSpinBox* m_conf = nullptr;
 	QDoubleSpinBox* m_turn = nullptr;
 	QDoubleSpinBox* m_simplify = nullptr;
+	QComboBox* m_align = nullptr;
+	QWidget* m_whatRow = nullptr;
 	QDoubleSpinBox* m_tol = nullptr;
 	QCheckBox* m_both = nullptr;
 	QCheckBox* m_pieces = nullptr;

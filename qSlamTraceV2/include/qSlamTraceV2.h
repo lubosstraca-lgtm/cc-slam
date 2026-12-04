@@ -22,8 +22,10 @@ public:
 	QList<QAction*> getActions() override;
 
 private:
-	void startTool(ccPointCloud* forced = nullptr);
+	void startTool(bool marking, ccPointCloud* forced = nullptr);
 
 	QAction* m_action = nullptr;
+	QAction* m_markAction = nullptr;
 	TraceV2Tool* m_tool = nullptr;
+	TraceV2Tool* m_markTool = nullptr;
 };
