@@ -317,7 +317,12 @@ Postup:
    medzery* sa premostia.
 5. **Typ** z profilu: vypuklý zlom = horná hrana, alebo hrebeň (obe strany klesajú); vydutý = päta, alebo
    priekopa (obe strany stúpajú a aspoň na jednej sa do 2,5 m svah skončí), inak údolnica.
-6. **Výška vrcholov**: medián modelu terénu v okolí 10 cm, vyhladený pozdĺž čiary (~0,5 m).
+6. **Zvislý schod** (oporný múr, terasa, čelo zapustenej rampy – stena nie je terén): vyhladená krivosť ho nájde
+   ~σ pred / za ním, preto sa čiara posunie tam, kde terén jej strany končí – horná hrana na koniec hornej úrovne,
+   päta na začiatok dolnej. Posun sa vyhladí pozdĺž čiary (~2 m), výška je z vlastnej úrovne.
+7. **Terén na oboch stranách**: hrana v úzkom páse dát (chodba, chodník medzi múrmi, < ~0,9 m na jednu stranu)
+   sa zahodí.
+8. **Výška vrcholov**: medián modelu terénu v okolí 10 cm, vyhladený pozdĺž čiary (~0,5 m).
 
 Výsledok je skupina **SLAM – mračno – terénne hrany** s podvrstvami podľa vrstiev DXF (vypínajú sa aj v paneli
 SLAM, *Vrstvy výsledkov*); v názve čiary je dĺžka a Δh. Nové spustenie na tom istom mračne predošlú skupinu skryje

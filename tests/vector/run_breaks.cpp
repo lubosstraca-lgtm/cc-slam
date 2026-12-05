@@ -277,6 +277,30 @@ int main()
 		check(len > 0.95 * 2 * M_PI * 18 && closed && rErr < 0.06 && zErr < 0.06, msg);
 		check(R.lines.size() == 2, "nothing else (grass does not make breaklines)");
 	}
+	// ------------------------------------------------------------------ 4) vertical step (terrace wall)
+	{
+		// upper level 0.6 m, a 10 cm wide strip without terrain (the wall face is not terrain), lower level;
+		// the smoothed curvature finds the step ~sigma off: the lines must sit where each level ends
+		ZFn f = [](double x, double y) { return 0.01 * x + (y < 10.0 ? 0.6 : 0.0); };
+		std::vector<float> all = makeCloud(0, 60, 0, 20, 0.025, 0.005, f), xyz;
+		for (size_t i = 0; i < all.size() / 3; ++i)
+			if (all[3 * i + 1] < 9.98 || all[3 * i + 1] > 10.12)
+				xyz.insert(xyz.end(), {all[3 * i], all[3 * i + 1], all[3 * i + 2]});
+		breakcore::Result R = breakcore::detect(xyz.data(), xyz.size() / 3, [](size_t) { return true; }, breakcore::Params{}, false);
+		std::printf("%s", R.log.c_str());
+		ZFn up = [](double x, double) { return 0.01 * x + 0.6; };
+		ZFn lo = [](double x, double) { return 0.01 * x; };
+		expectLine(R, breakcore::TOP, 9.98, up, 4, 56, 0.03);
+		expectLine(R, breakcore::FOOT, 10.12, lo, 4, 56, 0.03);
+		check(R.lines.size() == 2, "step: two lines");
+	}
+	// ------------------------------------------------------------------ 5) narrow corridor (1.3 m between walls)
+	{
+		ZFn f = [](double x, double y) { return 0.01 * x + 0.04 * std::sin(y * 4); };
+		std::vector<float> xyz = makeCloud(0, 40, 0, 1.3, 0.02, 0.005, f);
+		breakcore::Result R = breakcore::detect(xyz.data(), xyz.size() / 3, [](size_t) { return true; }, breakcore::Params{}, false);
+		check(R.ok && R.lines.empty(), "no breaklines in a narrow corridor");
+	}
 	// ------------------------------------------------------------------ no terrain
 	{
 		std::vector<float> xyz = {0, 0, 0, 1, 1, 1};

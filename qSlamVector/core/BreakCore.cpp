@@ -319,6 +319,10 @@ struct ProfileSample
 {
 	bool pass = false;
 	int type = TOP;
+	bool refined = false; //!< moved to a vertical step (wall, terrace edge): shift across and own height
+	double shift = 0;     //!< (m) along the profile direction
+	double zEdge = 0;     //!< height of the edge on its own side
+	std::array<double, 2> o{{0, 0}}, e{{0, 0}}; //!< position on the chain, profile direction
 	double dh = 0, angle = 0;
 };
 
@@ -871,15 +875,15 @@ Result detect(const float* xyz, size_t n, const IsGround& isGround, const Params
 			return true;
 		};
 		// slope (dz/dt) and intercept of the profile between t0 and t1
-		auto fitBand = [&](const P2& o, const P2& e, double t0, double t1, double& a, double& s) {
-			double n0 = 0, st = 0, sz = 0, stt = 0, stz = 0;
+		auto fitBand = [&](const P2& o, const P2& e, double t0, double t1, double& a, double& s, double* rms = nullptr) {
+			double n0 = 0, st = 0, sz = 0, stt = 0, stz = 0, szz = 0;
 			const double step = g.cell;
 			for (double t = t0; t <= t1 + 1e-9; t += step)
 			{
 				double v;
 				if (!zAt(o[0] + t * e[0], o[1] + t * e[1], v))
 					continue;
-				n0 += 1, st += t, sz += v, stt += t * t, stz += t * v;
+				n0 += 1, st += t, sz += v, stt += t * t, stz += t * v, szz += v * v;
 			}
 			if (n0 < 3)
 				return false;
@@ -888,6 +892,11 @@ Result detect(const float* xyz, size_t n, const IsGround& isGround, const Params
 				return false;
 			s = (n0 * stz - st * sz) / den;
 			a = (sz - s * st) / n0;
+			if (rms)
+			{
+				// residual of the line: sum (z - a - s t)^2 = szz - a sz - s stz
+				*rms = std::sqrt(std::max(0.0, (szz - a * sz - s * stz) / n0));
+			}
 			return true;
 		};
 		auto departure = [&](const P2& o, const P2& e, double t0, double t1, double a, double s) {
@@ -947,6 +956,54 @@ Result detect(const float* xyz, size_t n, const IsGround& isGround, const Params
 							side[sd] = std::max(side[sd], sg * (v - z0));
 					}
 				ps.dh = std::min(side[0], side[1]);
+			}
+			// terrain on both sides: a line in a narrow strip of data (corridor, footpath between walls) is not a breakline
+			for (int sd = 0; sd < 2; ++sd)
+			{
+				int valid = 0;
+				for (double t = delta; t <= reach + 1e-9; t += g.cell)
+				{
+					const double tt = sd ? t : -t;
+					double v;
+					valid += zAt(o[0] + tt * e[0], o[1] + tt * e[1], v);
+				}
+				if (valid * g.cell < delta + wband + 0.25)
+					return ps;
+			}
+			// a vertical step (wall, terrace edge, gap between two terrain levels) is found by the smoothed
+			// curvature ~sigma in front of / behind it: the line moves to where the terrain of its own side ends
+			// (top edge: the upper side, foot: the lower side)
+			if (ps.type == TOP || ps.type == FOOT)
+			{
+				const double S = 2 * p.sigma + 0.1;
+				// the two sides beyond the search window: a slope break is where their lines meet (near the
+				// line), a step leaves them apart by its height (the face between is not terrain or is a fill)
+				double a1, s1, r1, a2, s2, r2;
+				if (fitBand(o, e, -(S + wband), -S, a1, s1, &r1) && fitBand(o, e, S, S + wband, a2, s2, &r2) &&
+				    std::abs(a1 - a2) >= std::max(0.10, 0.5 * p.minDh))
+				{
+					const bool refA = (ps.type == TOP) == (a1 > a2);
+					const double a = refA ? a1 : a2, sl = refA ? s1 : s2;
+					// noise of the own side and a part of the step height: grass or a rough edge does not stop it early
+					const double tol = std::max({0.04, 3 * (refA ? r1 : r2), 0.15 * std::abs(a1 - a2)});
+					double last = std::numeric_limits<double>::quiet_NaN();
+					int out = 0;
+					for (double u = 0; u <= 2 * S + 1e-9; u += g.cell)
+					{
+						const double t = refA ? (-S + u) : (S - u);
+						double v;
+						if (zAt(o[0] + t * e[0], o[1] + t * e[1], v) && std::abs(v - (a + sl * t)) <= tol)
+							last = t, out = 0;
+						else if (++out >= 3)
+							break;
+					}
+					if (!std::isnan(last))
+					{
+						ps.refined = true;
+						ps.shift = last + (refA ? 0.5 : -0.5) * g.cell;
+						ps.zEdge = a + sl * ps.shift;
+					}
+				}
 			}
 			ps.pass = ps.angle >= p.minAngleDeg && ps.dh >= p.minDh;
 			return ps;
@@ -1009,6 +1066,53 @@ Result detect(const float* xyz, size_t n, const IsGround& isGround, const Params
 					continue;
 				tx /= tl, ty /= tl;
 				smp[size_t(k)] = profile(o, {-ty, tx}, ch.sign);
+				smp[size_t(k)].o = o;
+				smp[size_t(k)].e = {-ty, tx};
+			}
+			// the step position is noisy where the edge of the terrain is rough: running median of the shifts (~2 m)
+			{
+				std::vector<double> sh(static_cast<size_t>(ns), 0.0);
+				const int hw = std::max(1, int(std::round(1.0 / std::max(ds, 1e-9))));
+				for (int k = 0; k < ns; ++k)
+				{
+					if (!smp[size_t(k)].refined)
+						continue;
+					// median of the refined positions of the neighbours, measured across at this sample (the chain
+					// itself may jog where two pieces were joined: the positions, not the shifts, are smoothed)
+					const ProfileSample& K = smp[size_t(k)];
+					std::vector<double> v;
+					for (int q = std::max(0, k - hw); q <= std::min(ns - 1, k + hw); ++q)
+						if (smp[size_t(q)].refined)
+						{
+							const ProfileSample& Q = smp[size_t(q)];
+							const double qx = Q.o[0] + Q.shift * Q.e[0], qy = Q.o[1] + Q.shift * Q.e[1];
+							v.push_back((qx - K.o[0]) * K.e[0] + (qy - K.o[1]) * K.e[1]);
+						}
+					sh[size_t(k)] = median(v);
+				}
+				for (int k = 0; k < ns; ++k)
+					if (smp[size_t(k)].refined)
+						smp[size_t(k)].shift = sh[size_t(k)];
+				// a sample of a step line that was not refined (a car, a bush on the edge) takes the shift of
+				// its refined neighbours on both sides (no jog in the line)
+				for (int k = 0; k < ns; ++k)
+				{
+					ProfileSample& S0 = smp[size_t(k)];
+					// (also a failing sample: it may be bridged into the run)
+					if (S0.refined)
+						continue;
+					int a = k - 1, b = k + 1;
+					while (a >= std::max(0, k - 2 * hw) && !smp[size_t(a)].refined)
+						--a;
+					while (b <= std::min(ns - 1, k + 2 * hw) && !smp[size_t(b)].refined)
+						++b;
+					if (a < std::max(0, k - 2 * hw) || b > std::min(ns - 1, k + 2 * hw))
+						continue;
+					const double w = double(k - a) / double(b - a);
+					S0.shift = (1 - w) * smp[size_t(a)].shift + w * smp[size_t(b)].shift;
+					S0.zEdge = (1 - w) * smp[size_t(a)].zEdge + w * smp[size_t(b)].zEdge;
+					S0.refined = true;
+				}
 			}
 			// runs of passing samples; failing gaps up to maxGap are bridged
 			std::vector<char> ok(static_cast<size_t>(ns));
@@ -1063,17 +1167,60 @@ Result detect(const float* xyz, size_t n, const IsGround& isGround, const Params
 				// dense 3D points of the run: height = median of the DTM cells around (robust to noise and
 				// grass), then a running mean along the line (~0.5 m)
 				std::vector<P3> dense;
-				auto addPt = [&](const P2& q) {
-					double v;
+				// shift and height of refined samples (vertical steps), interpolated along the line
+				auto stepAt = [&](double s, double& shift, double& zE) {
+					const double f = s / ds;
+					const int k0 = std::clamp(int(std::floor(f)), 0, ns - 1), k1 = std::min(ns - 1, k0 + 1);
+					const ProfileSample& A = smp[size_t(k0)];
+					const ProfileSample& B = smp[size_t(k1)];
+					const bool ra = A.refined, rb = B.refined;
+					if (!ra && !rb)
+						return false;
+					const double w = std::clamp(f - k0, 0.0, 1.0);
+					if (ra && rb)
+						shift = (1 - w) * A.shift + w * B.shift, zE = (1 - w) * A.zEdge + w * B.zEdge;
+					else
+						shift = ra ? A.shift : B.shift, zE = ra ? A.zEdge : B.zEdge;
+					return true;
+				};
+				auto addPt = [&](const P2& q0, double s) {
+					P2 q = q0;
+					double v, sh, zE;
+					if (stepAt(s, sh, zE))
+					{
+						const P2 a = at(s - half), b = at(s + half);
+						double tx = b[0] - a[0], ty = b[1] - a[1];
+						const double tl = std::hypot(tx, ty);
+						if (tl > 1e-9)
+							q = {q0[0] - sh * ty / tl, q0[1] + sh * tx / tl};
+						dense.push_back({q[0], q[1], zE});
+						return;
+					}
 					if (!zMedian(q[0], q[1], v))
 						return;
 					dense.push_back({q[0], q[1], v});
 				};
-				addPt(at(s0));
+				// between two refined samples the line goes through their refined positions (chain vertices
+				// there are skipped); elsewhere the chain vertices, shifted when next to a refined sample
+				auto bothRefined = [&](double s) {
+					const int k0 = std::clamp(int(std::floor(s / ds)), 0, ns - 1), k1 = std::min(ns - 1, k0 + 1);
+					return smp[size_t(k0)].refined && smp[size_t(k1)].refined;
+				};
+				std::vector<std::pair<double, P2>> stations; // (s, point) in order
+				stations.push_back({s0, at(s0)});
 				for (size_t q = 0; q < xy.size(); ++q)
-					if (sAcc[q] > s0 + 1e-9 && sAcc[q] < s1 - 1e-9)
-						addPt(xy[q]);
-				addPt(at(s1));
+					if (sAcc[q] > s0 + 1e-9 && sAcc[q] < s1 - 1e-9 && !bothRefined(sAcc[q]))
+						stations.push_back({sAcc[q], xy[q]});
+				for (int k = 0; k < ns; ++k)
+				{
+					const double sk = k * ds;
+					if (sk > s0 + 1e-9 && sk < s1 - 1e-9 && smp[size_t(k)].refined)
+						stations.push_back({sk, at(sk)});
+				}
+				stations.push_back({s1, at(s1)});
+				std::stable_sort(stations.begin(), stations.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+				for (const auto& st : stations)
+					addPt(st.second, st.first);
 				if (dense.size() < 2)
 					continue;
 				{
