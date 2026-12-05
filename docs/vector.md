@@ -307,7 +307,9 @@ vydutý) na ladenie prahov.
 
 Postup:
 1. **Model terénu**: v každej bunke priemer spodnej polovice bodov terénu (potláča trávu). Uzavreté diery užšie
-   ako 0,5 m sa vyplnia, väčšie (auto, budova) a okraj dát ostanú bez hrán.
+   ako 0,5 m sa vyplnia, väčšie (auto, budova) a okraj dát ostanú bez hrán. Pri riedkom mračne (preriedené,
+   ďaleko od skenera) sa bunka zväčší tak, aby v nej boli ~3 body terénu (napr. 90 bodov/m² → 0,18 m), mierka σ
+   na aspoň 2 bunky – inak by bol model samé diery a žiadna hrana by sa nenašla. Zväčšenie je v konzole.
 2. **Vyhladenie** v mierke σ a **krivosť napriec** hranou (vlastné číslo Hessovej matice s najväčšou absolútnou
    hodnotou): záporná = horná hrana / hrebeň, kladná = päta / priekopa / údolnica.
 3. **Hrany**: maximum krivosti naprieč (poloha s presnosťou pod bunku), dva prahy odvodené z min. zmeny sklonu,
@@ -323,6 +325,10 @@ Postup:
 7. **Terén na oboch stranách**: hrana v úzkom páse dát (chodba, chodník medzi múrmi, < ~0,9 m na jednu stranu)
    sa zahodí.
 8. **Výška vrcholov**: medián modelu terénu v okolí 10 cm, vyhladený pozdĺž čiary (~0,5 m).
+9. **Duplicity**: z dvoch hrán rovnakého typu tesne vedľa seba (do ~σ na 70 % dĺžky) ostane dlhšia.
+
+Hrany vzniknú len tam, kde je terén: svahy, ktoré SLAM terén neoznačí ako terén (strmé zárezy, porast na svahu,
+riedke body v priekope), ostanú bez hrán.
 
 Výsledok je skupina **SLAM – mračno – terénne hrany** s podvrstvami podľa vrstiev DXF (vypínajú sa aj v paneli
 SLAM, *Vrstvy výsledkov*); v názve čiary je dĺžka a Δh. Nové spustenie na tom istom mračne predošlú skupinu skryje

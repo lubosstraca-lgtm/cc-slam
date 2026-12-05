@@ -328,8 +328,9 @@ struct ProfileSample
 
 } // namespace
 
-Result detect(const float* xyz, size_t n, const IsGround& isGround, const Params& p, bool wantPreview, const Progress& progress)
+Result detect(const float* xyz, size_t n, const IsGround& isGround, const Params& params, bool wantPreview, const Progress& progress)
 {
+	Params p = params; // the cell, the scale and the hole size may be adapted to the data below
 	Result R;
 	std::ostringstream log;
 	auto report = [&](const char* s, double f) {
@@ -361,6 +362,32 @@ Result detect(const float* xyz, size_t n, const IsGround& isGround, const Params
 		{
 			R.error = "no terrain";
 			return R;
+		}
+		// density of the terrain points (per occupied 0.5 m cell): a sparse cloud (thinned, far from the
+		// scanner) gets a cell with ~3 points, otherwise the model is mostly holes and no edge is found
+		{
+			const double cc = 0.5;
+			const size_t cnx = size_t((xmax - xmin) / cc) + 1, cny = size_t((ymax - ymin) / cc) + 1;
+			std::vector<uint8_t> occ(cnx * cny, 0);
+			for (size_t i = 0; i < n; i += 7) // a sample is enough for the occupancy
+				if (isGround(i))
+					occ[size_t((xyz[3 * i + 1] - ymin) / cc) * cnx + size_t((xyz[3 * i] - xmin) / cc)] = 1;
+			size_t occupied = 0;
+			for (uint8_t o : occ)
+				occupied += o;
+			const double density = double(ng) / std::max(1.0, double(occupied) * cc * cc);
+			const double densCell = std::sqrt(3.0 / std::max(density, 1e-6));
+			if (densCell > 1.2 * p.cell)
+			{
+				log << "DTM cell enlarged to " << densCell << " m (terrain density " << density << " points/m2)\n";
+				p.cell = densCell;
+			}
+			if (p.sigma < 2 * p.cell)
+			{
+				p.sigma = 2 * p.cell;
+				log << "Breakline scale enlarged to " << p.sigma << " m (2 cells)\n";
+			}
+			p.holeFill = std::max(p.holeFill, 5 * p.cell);
 		}
 		Grid g;
 		g.cell = std::max(p.cell, 0.005);
@@ -1272,6 +1299,73 @@ Result detect(const float* xyz, size_t n, const IsGround& isGround, const Params
 				++byType[type];
 				R.lines.push_back(std::move(line));
 			}
+		}
+		// two lines of the same type next to each other (a step found from both of its chains, a rough edge
+		// found twice): the shorter one goes when most of it lies within ~sigma of the longer one
+		{
+			const double dmax = std::max(0.25, p.sigma);
+			auto distToLine = [](const P3& q, const Line& L) {
+				double best = std::numeric_limits<double>::max();
+				const size_t m = L.pts.size();
+				for (size_t k = 1; k <= m; ++k)
+				{
+					if (k == m && !L.closed)
+						break;
+					const P3& a = L.pts[k - 1];
+					const P3& b = L.pts[k % m];
+					const double ux = b[0] - a[0], uy = b[1] - a[1], l2 = ux * ux + uy * uy;
+					const double t = l2 > 1e-12 ? std::clamp(((q[0] - a[0]) * ux + (q[1] - a[1]) * uy) / l2, 0.0, 1.0) : 0.0;
+					best = std::min(best, std::hypot(q[0] - a[0] - t * ux, q[1] - a[1] - t * uy));
+				}
+				return best;
+			};
+			std::vector<size_t> order(R.lines.size());
+			for (size_t k = 0; k < order.size(); ++k)
+				order[k] = k;
+			std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return R.lines[a].length > R.lines[b].length; });
+			std::vector<char> drop(R.lines.size(), 0);
+			for (size_t ia = 0; ia < order.size(); ++ia)
+			{
+				const Line& A = R.lines[order[ia]];
+				if (drop[order[ia]])
+					continue;
+				for (size_t ib = ia + 1; ib < order.size(); ++ib)
+				{
+					Line& B = R.lines[order[ib]];
+					if (drop[order[ib]] || B.type != A.type)
+						continue;
+					int near = 0, all = 0;
+					for (size_t k = 1; k < B.pts.size(); ++k)
+					{
+						const P3& a = B.pts[k - 1];
+						const P3& b = B.pts[k];
+						const int steps = std::max(1, int(std::hypot(b[0] - a[0], b[1] - a[1]) / 0.25));
+						for (int q = 0; q < steps; ++q)
+						{
+							const double t = double(q) / steps;
+							++all;
+							near += distToLine({a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), 0}, A) <= dmax;
+						}
+					}
+					if (all && near >= 0.7 * all)
+						drop[order[ib]] = 1;
+				}
+			}
+			size_t dropped = 0;
+			std::vector<Line> kept;
+			for (size_t k = 0; k < R.lines.size(); ++k)
+			{
+				if (drop[k])
+				{
+					--byType[R.lines[k].type];
+					++dropped;
+				}
+				else
+					kept.push_back(std::move(R.lines[k]));
+			}
+			R.lines.swap(kept);
+			if (dropped)
+				log << "Duplicate lines dropped: " << dropped << "\n";
 		}
 		log << "Breaklines: " << R.lines.size() << " (top " << byType[TOP] << ", foot " << byType[FOOT] << ", ditch axis " << byType[DITCH]
 		    << ", ridge " << byType[RIDGE] << ", valley " << byType[VALLEY] << ")\n";
