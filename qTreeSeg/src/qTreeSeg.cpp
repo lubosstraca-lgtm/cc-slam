@@ -608,6 +608,8 @@ struct CommandTreeSeg : public ccCommandLineInterface::Command
 				// keep flat vertical surfaces (walls, fences) in the segmentation
 				cmd.arguments().pop_front();
 				p.wallFilter = false;
+				p.structureFilter = false;
+				p.hedgeFilter = false;
 			}
 			else if (ccCommandLineInterface::IsCommand(arg, "JOINT"))
 			{

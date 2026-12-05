@@ -155,6 +155,8 @@ private:
 	QWidget* m_terGroup = nullptr;
 	bool m_regionMode = false;
 	QCheckBox* m_wallFilter;
+	QCheckBox* m_structFilter;
+	QCheckBox* m_hedgeFilter;
 	QDoubleSpinBox* m_wallWidth;
 	QDoubleSpinBox* m_wallHeight;
 	QDoubleSpinBox* m_wallTol;

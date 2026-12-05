@@ -106,8 +106,17 @@ Klávesy: medzerník polygón / otáčanie, Tab vnútri / vonku, 1 / 2 / 3 akcia
 
 `TreeQC` je bitová maska (1 BK, 2 SK, 4 VV, 8 DV, 16 OK, 32 FR, 64 NK). Kódy sú aj v CSV (stĺpec `QC`), v DXF (vrstva `QC_KONTROLA`) a v PDF.
 
-### Steny a ploty
-Rovná zvislá plocha širšia ako kmeň (stena budovy, betónový plot, bok auta) nemôže byť kmeň: aj kmeň s priemerom 1 m je na šírke 1,2 m zjavne zakrivený. Takéto plochy sa pri segmentácii nájdu ešte pred hľadaním kmeňov. Ich body nebudú kmeňom ani súčasťou stromu a ostanú nezaradené (LAS trieda 1). Nastavenie v skupine *Steny a ploty*: min. šírka (1,2 m), min. výška (1 m) a tolerancia roviny (RMS 4 cm, pri zdvojených stenách po drifte SLAM väčšia). V príkazovom riadku sa filter vypína prepínačom `-NO_WALLS`. Pletivo ani živý plot sa takto nenájdu, lebo nie sú súvislá rovina. Tie sa čistia v editore polygónom (*Vonku → Nezaradené*).
+### Steny, ploty a stavby
+V zástavbe vyrastie „strom“ často zo stĺpika, rámu dverí alebo tyče a rozrastie sa do plotu, strechy či fasády. Proti tomu sú v skupine *Steny a ploty* tri filtre, všetky predvolene zapnuté:
+
+- **Vylúčiť rovné plochy (steny, ploty, strechy)**: rovná plocha väčšia ako 1,2 × 1 m s odchýlkou do 4 cm (RMS) nemôže byť kmeň ani koruna. Aj kmeň s priemerom 1 m je na šírke 1,2 m zjavne zakrivený. Platí pre zvislé steny a ploty aj pre strechy, stropy, prístrešky a šikmé plochy. Šikmá a vodorovná plocha musí byť aspoň 1,5 m nad terénom, takže dlažba a trávnik sa nevylučujú. Body ostanú nezaradené (LAS trieda 1). Nastavuje sa min. šírka, min. výška a tolerancia roviny (pri zdvojených stenách po drifte SLAM väčšia).
+- **Vyradiť stavby (ploty, prístrešky, fasády)**: objekt, ktorého „koruna“ je z viac ako 12 % rovinná (pri vzdialenosti 0,35 m), je stavba a nie strom, napríklad laťkový plot, pergola, fasáda s oknami alebo rám. Skutočné koruny s lístím aj bez neho majú na testovacích dátach (les, záhrada, dron) najviac 8 %. Body ostanú nezaradené.
+- **Živé ploty a tyče nie sú stromy**:
+  - Vegetácia bez nájdeného kmeňa, aspoň 3× dlhšia ako široká a najviac 2,5 m široká, je živý plot a zaradí sa do podrastu.
+  - Objekt bez kmeňa užší ako 0,5 m je tyč alebo rúra a ostane nezaradený.
+  - Stĺp, na ktorom sa našiel „kmeň“, sa nevyraďuje, lebo vyzerá rovnako ako strom s nenaskenovanou korunou (vysoké stromy v lese). Taký stĺp zruš v editore.
+
+V príkazovom riadku sa všetky tri filtre vypínajú prepínačom `-NO_WALLS`. Živý plot s nájdenými kmeňmi (napríklad rad tují) sa ako plot nerozpozná. Ten, ako aj pletivo, sa čistí v editore polygónom (*Vonku → Nezaradené*).
 
 ### Kroviny a husto zarastené plochy
 Podrast je vegetácia nižšia ako *Výška podrastu*, ktorá nepatrí žiadnemu stromu (kroviny, zmladenie, husté zárasty). Z bodov podrastu vyšších ako *Min. výška* (predvolene 0,3 m, tráva sa ignoruje) sa vytvorí mapa plôch v mriežke 0,5 m. Plochy bližšie ako *Spojiť do* (predvolene 1 m) sa spoja a menšie ako *Min. plocha* sa vynechajú. Každá plocha sa zakreslí ako **konvexný obal** a jeho lomy sú každý meter položené na terén. Ak je zvolený terén z leteckého lidaru, priemet ide na tento terén. Obaly, ktoré sa prekrývajú, sa spoja do jednej plochy. V PDF reporte je súhrn plôch krovín.

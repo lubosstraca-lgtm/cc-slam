@@ -15,6 +15,7 @@
 #include "nanoflann.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <exception>
 #include <array>
 #include <chrono>
@@ -976,9 +977,12 @@ static CrownMap crownRegions(const std::vector<float>& chm, int gw, int gh, floa
 // a curved arc: a patch that stays within a few cm of one plane over more than ~1.2 m of width can't
 // be a trunk (its sagitta would exceed the tolerance), so such patches are excluded from stems and trees.
 // Works on 10 cm cells of the voxel centroids above the ground. Returns a flag per voxel.
-static std::vector<char> detectWalls(const std::vector<Vec3>& vc, const std::vector<float>& vh, const Params& p, int nThreads, std::ostringstream& log)
+static std::vector<char> detectWalls(const std::vector<Vec3>& vc, const std::vector<float>& vh, const Params& p, int nThreads, std::ostringstream& log,
+                                     std::vector<char>* localPlanar = nullptr)
 {
 	std::vector<char> out(vc.size(), 0);
+	if (localPlanar)
+		localPlanar->assign(vc.size(), 0);
 	if (!p.wallFilter || vc.empty())
 		return out;
 	const double cs = 0.1;
@@ -992,16 +996,18 @@ static std::vector<char> detectWalls(const std::vector<Vec3>& vc, const std::vec
 		return out;
 	std::sort(kv.begin(), kv.end());
 	std::vector<Vec3> C;
+	std::vector<float> CH; // height above ground of the cell
 	std::vector<uint32_t> cellOf(kv.size());
 	{
-		double sx = 0, sy = 0, sz = 0;
+		double sx = 0, sy = 0, sz = 0, sh = 0;
 		size_t cnt = 0;
 		for (size_t j = 0; j <= kv.size(); ++j)
 		{
 			if (j > 0 && (j == kv.size() || kv[j].first != kv[j - 1].first))
 			{
 				C.push_back({float(sx / cnt), float(sy / cnt), float(sz / cnt)});
-				sx = sy = sz = 0;
+				CH.push_back(float(sh / cnt));
+				sx = sy = sz = sh = 0;
 				cnt = 0;
 			}
 			if (j == kv.size())
@@ -1010,6 +1016,7 @@ static std::vector<char> detectWalls(const std::vector<Vec3>& vc, const std::vec
 			sx += q[0];
 			sy += q[1];
 			sz += q[2];
+			sh += vh[kv[j].second];
 			++cnt;
 			cellOf[j] = uint32_t(C.size());
 		}
@@ -1024,6 +1031,7 @@ static std::vector<char> detectWalls(const std::vector<Vec3>& vc, const std::vec
 	const double tol = p.wallTolerance;
 	std::vector<std::array<float, 3>> nrm(nc, {0.f, 0.f, 0.f});
 	std::vector<char> seed(nc, 0);
+	std::vector<char> feat(nc, 0); // bit 0: flat (seed), 1: vertical surface, 2: planar shape
 	parallelFor(nc, nThreads, [&](size_t b, size_t e) {
 		std::vector<nanoflann::ResultItem<uint32_t, float>> nb;
 		nanoflann::SearchParameters sp;
@@ -1053,8 +1061,16 @@ static std::vector<char> detectWalls(const std::vector<Vec3>& vc, const std::vec
 			const double k = double(nb.size());
 			const double t = std::sqrt(std::max(0.0, w[0]) / k), s1 = std::sqrt(std::max(0.0, w[1]) / k);
 			nrm[i] = {float(V[0][0]), float(V[1][0]), float(V[2][0])};
-			if (std::abs(V[2][0]) < 0.3 && t < 0.75 * tol && s1 > 0.08)
+			// any orientation: walls, fences, roofs, ceilings, ramps, car bodies (the terrain itself
+			// is below groundTolerance and not in the cells)
+			if (t < 0.75 * tol && s1 > 0.08)
 				seed[i] = 1;
+			char f = seed[i] ? 1 : 0;
+			if (std::abs(V[2][0]) < 0.3)
+				f |= 2;
+			if (w[2] > 0 && (w[1] - w[0]) / w[2] > 0.6)
+				f |= 4;
+			feat[i] = f;
 		}
 	});
 
@@ -1078,6 +1094,9 @@ static std::vector<char> detectWalls(const std::vector<Vec3>& vc, const std::vec
 					continue;
 				const auto &a = nrm[i], &c = nrm[j];
 				if (std::abs(a[0] * c[0] + a[1] * c[1] + a[2] * c[2]) < 0.9)
+					continue;
+				// walls and roofs / paving grow separately (no chain over a rounded foot of a wall)
+				if ((std::abs(a[2]) < 0.3f) != (std::abs(c[2]) < 0.3f))
 					continue;
 				double d = (C[j][0] - C[i][0]) * a[0] + (C[j][1] - C[i][1]) * a[1] + (C[j][2] - C[i][2]) * a[2];
 				if (std::abs(d) < tol)
@@ -1116,25 +1135,34 @@ static std::vector<char> detectWalls(const std::vector<Vec3>& vc, const std::vec
 		double w[3], V[3][3];
 		eigenSym3(A, w, V);
 		const double nx = V[0][0], ny = V[1][0], nz = V[2][0];
-		if (std::abs(nz) > 0.3 || std::sqrt(std::max(0.0, w[0]) / ii.size()) > tol)
+		if (std::sqrt(std::max(0.0, w[0]) / ii.size()) > tol)
 			continue;
-		// horizontal direction within the plane
-		double hx = -ny, hy = nx, hl = std::hypot(hx, hy);
-		if (hl < 1e-6)
-			continue;
-		hx /= hl;
-		hy /= hl;
-		double u0 = 1e9, u1 = -1e9, z0 = 1e9, z1 = -1e9;
+		// extent along the two in-plane axes (for a wall: along the wall and its height)
+		double u0 = 1e9, u1 = -1e9, v0 = 1e9, v1 = -1e9;
 		for (auto i : ii)
 		{
-			double u = (C[i][0] - m[0]) * hx + (C[i][1] - m[1]) * hy;
+			const double d[3] = {C[i][0] - m[0], C[i][1] - m[1], C[i][2] - m[2]};
+			const double u = d[0] * V[0][2] + d[1] * V[1][2] + d[2] * V[2][2];
+			const double v = d[0] * V[0][1] + d[1] * V[1][1] + d[2] * V[2][1];
 			u0 = std::min(u0, u);
 			u1 = std::max(u1, u);
-			z0 = std::min<double>(z0, C[i][2]);
-			z1 = std::max<double>(z1, C[i][2]);
+			v0 = std::min(v0, v);
+			v1 = std::max(v1, v);
 		}
-		if (u1 - u0 < p.wallMinWidth || z1 - z0 < p.wallMinHeight)
+		if (u1 - u0 < p.wallMinWidth || v1 - v0 < p.wallMinHeight)
 			continue;
+		// a tilted / horizontal surface must be up in the air (roof, ceiling, carport, terrace):
+		// paving, lawn or low walls just above the terrain model are left alone
+		if (std::abs(nz) > 0.3)
+		{
+			std::vector<float> hh;
+			hh.reserve(ii.size());
+			for (auto i : ii)
+				hh.push_back(CH[i]);
+			std::nth_element(hh.begin(), hh.begin() + hh.size() / 2, hh.end());
+			if (hh[hh.size() / 2] < 1.5f)
+				continue;
+		}
 		// accepted: the patch plus its border cells lying in the same plane (edges of the wall)
 		std::vector<uint32_t> front(ii.begin(), ii.end());
 		for (auto i : ii)
@@ -1167,13 +1195,17 @@ static std::vector<char> detectWalls(const std::vector<Vec3>& vc, const std::vec
 		++nWalls;
 	}
 	for (size_t j = 0; j < kv.size(); ++j)
+	{
 		if (wall[cellOf[j]])
 		{
 			out[kv[j].second] = 1;
 			++nCells;
 		}
+		if (localPlanar)
+			(*localPlanar)[kv[j].second] = feat[cellOf[j]];
+	}
 	if (nWalls)
-		log << "Flat vertical surfaces (walls, fences) excluded: " << nWalls << " (" << nCells << " voxels)\n";
+		log << "Flat surfaces (walls, fences, roofs, ceilings) excluded: " << nWalls << " (" << nCells << " voxels)\n";
 	return out;
 }
 
@@ -1231,7 +1263,8 @@ static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progre
 		});
 
 		// ---- 2b. walls, fences: flat vertical surfaces are neither stems nor trees
-		const std::vector<char> wallVox = detectWalls(vox.centroid, vh, p, nThreads, log);
+		std::vector<char> planarVox; // locally flat (any orientation, 0.35 m scale): man-made surfaces
+		const std::vector<char> wallVox = detectWalls(vox.centroid, vh, p, nThreads, log, &planarVox);
 		const bool anyWall = std::find(wallVox.begin(), wallVox.end(), 1) != wallVox.end();
 
 		// ---- 3. stem detection
@@ -2241,7 +2274,39 @@ static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progre
 		for (size_t i = 0; i < nn; ++i)
 			if (label[i] >= 0)
 				lMinH[label[i]] = std::min(lMinH[label[i]], NH[i]);
-		size_t floating = 0;
+		// man-made structures (fences, walls with openings, pergolas, roofs smaller than the wall
+		// filter): a large part of the "crown" is locally flat; a crown (with or without leaves) is not
+		std::vector<size_t> lCrownVox(nLabels, 0), lFlatVox(nLabels, 0), lVertVox(nLabels, 0), lPlanVox(nLabels, 0);
+		if (!planarVox.empty())
+			for (size_t i = 0; i < nn; ++i)
+				if (label[i] >= 0 && !isStem[i])
+				{
+					const char f = planarVox[nodes[i]];
+					++lCrownVox[label[i]];
+					lFlatVox[label[i]] += (f & 1) ? 1 : 0;
+					lVertVox[label[i]] += (f & 2) ? 1 : 0;
+					lPlanVox[label[i]] += (f & 4) ? 1 : 0;
+				}
+		// footprint shape (horizontal covariance) and stem voxels of every label: a long narrow
+		// stem-less "tree" is a hedge, a stem-less one only a few dm wide is a pole / pipe
+		std::vector<double> lSx(nLabels, 0), lSy(nLabels, 0), lSxx(nLabels, 0), lSyy(nLabels, 0), lSxy(nLabels, 0);
+		std::vector<size_t> lN(nLabels, 0), lStemVox(nLabels, 0);
+		for (size_t i = 0; i < nn; ++i)
+			if (label[i] >= 0)
+			{
+				const int32_t l = label[i];
+				const double x = NP[i][0], y = NP[i][1];
+				lSx[l] += x;
+				lSy[l] += y;
+				lSxx[l] += x * x;
+				lSyy[l] += y * y;
+				lSxy[l] += x * y;
+				++lN[l];
+				lStemVox[l] += isStem[i] ? 1 : 0;
+			}
+		std::vector<char> lHedge(nLabels, 0);
+		const bool dbg = std::getenv("TREESEG_DEBUG") != nullptr;
+		size_t floating = 0, structures = 0, hedges = 0, poles = 0;
 		std::vector<int32_t> finalId(nLabels, 0);
 		int32_t tid = 0;
 		for (int32_t l = 0; l < nLabels; ++l)
@@ -2252,15 +2317,51 @@ static Result segmentImpl(const PointsIn& in, const Params& p, ProgressFn progre
 					++floating;
 					continue;
 				}
+				const double cv = std::max<size_t>(1, lCrownVox[l]);
+				const double flat = lFlatVox[l] / cv, vert = lVertVox[l] / cv, plan = lPlanVox[l] / cv;
+				if (dbg)
+					log << "  label " << l << " h " << lMaxH[l] << " crownVox " << lCrownVox[l] << " flat " << flat << " vert " << vert << " planar " << plan << "\n";
+				if (p.structureFilter && lCrownVox[l] >= 50 && (plan > p.structureMaxPlanar || flat > 1.25 * p.structureMaxPlanar))
+				{
+					++structures;
+					continue;
+				}
+				if (p.hedgeFilter && lStemVox[l] == 0 && lN[l] >= 3)
+				{
+					// extents of the footprint along its two main directions (uniform spread: 3.46 sigma)
+					const double nI = double(lN[l]), mx = lSx[l] / nI, my = lSy[l] / nI;
+					const double cxx = lSxx[l] / nI - mx * mx, cyy = lSyy[l] / nI - my * my, cxy = lSxy[l] / nI - mx * my;
+					const double tr = 0.5 * (cxx + cyy), dd = std::sqrt(std::max(0.0, 0.25 * (cxx - cyy) * (cxx - cyy) + cxy * cxy));
+					const double L = 3.46 * std::sqrt(std::max(0.0, tr + dd)), W = 3.46 * std::sqrt(std::max(0.0, tr - dd));
+					if (dbg)
+						log << "    stem-less footprint L " << L << " W " << W << "\n";
+					if (L < 0.5)
+					{
+						++poles;
+						continue;
+					}
+					if (L >= 3 * std::max(W, 0.01) && W <= 2.5)
+					{
+						lHedge[l] = 1;
+						++hedges;
+						continue;
+					}
+				}
 				finalId[l] = ++tid;
 			}
 		if (floating)
 			log << "Objects without vertical extent removed (wires, noise): " << floating << "\n";
+		if (structures)
+			log << "Man-made structures removed (flat surfaces, not a crown): " << structures << "\n";
+		if (hedges)
+			log << "Hedges (long narrow vegetation without a stem) -> understory: " << hedges << "\n";
+		if (poles)
+			log << "Poles / pipes without a crown removed: " << poles << "\n";
 		for (size_t i = 0; i < nn; ++i)
 			if (label[i] >= 0 && finalId[label[i]] == 0)
 			{
-				// small trees -> understory; things in the air (wires) stay unclassified
-				ncls[i] = lMaxH[label[i]] >= p.minTreeHeight ? CLS_UNCLASSIFIED : CLS_UNDERSTORY;
+				// small trees and hedges -> understory; things in the air (wires) and structures stay unclassified
+				ncls[i] = (lHedge[label[i]] || lMaxH[label[i]] < p.minTreeHeight) ? CLS_UNDERSTORY : CLS_UNCLASSIFIED;
 				label[i] = -1;
 			}
 

@@ -474,7 +474,14 @@ TreeSegDialog::TreeSegDialog(QWidget* parent, const std::vector<ccPointCloud*>& 
 	m_underDist = spin(0.0, 10.0, 0.1, 2, "m", "... a ďalej od kmeňa je podrast. Cez podrast sa susedné stromy nespájajú.");
 	m_minTreeH = spin(0.5, 50.0, 0.5, 2, "m", "Nižšie stromy sa preradia do podrastu.");
 	m_stemless = new QCheckBox("Vytvoriť stromy aj z vysokých zhlukov bez nájdeného kmeňa");
-	m_wallFilter = new QCheckBox("Vylúčiť steny a ploty (rovinné zvislé plochy)");
+	m_structFilter = new QCheckBox("Vyradiť stavby (ploty, prístrešky, fasády)");
+	m_structFilter->setToolTip("Objekt, ktorý vyrástol z kmeňa (stĺpik, rám dverí, tyč), ale jeho „koruna“ je z veľkej časti rovinná\n"
+	                           "(plot, pergola, prístrešok, fasáda s oknami), nie je strom – body ostanú nezaradené.\n"
+	                           "Skutočné koruny (s lístím aj bez) majú rovinných miest najviac ~8 %, hranica je 12 %.");
+	m_hedgeFilter = new QCheckBox("Živé ploty a tyče nie sú stromy");
+	m_hedgeFilter->setToolTip("Vegetácia bez nájdeného kmeňa, aspoň 3× dlhšia ako široká a najviac 2,5 m široká, je živý plot → podrast.\n"
+	                          "Objekt bez kmeňa užší ako 0,5 m (tyč, rúra, stĺp) nie je strom.");
+	m_wallFilter = new QCheckBox("Vylúčiť rovné plochy (steny, ploty, strechy)");
 	m_wallFilter->setToolTip("Plocha, ktorá je na šírke väčšej ako kmeň rovná (stena, betónový plot, bok auta), nemôže byť kmeň.\n"
 	                         "Jej body nebudú kmeňom ani súčasťou stromu, ostanú nezaradené.");
 	m_wallWidth = spin(0.5, 10.0, 0.1, 1, "m", "Min. vodorovná šírka rovnej plochy. Menej ako ~1,2 m môže zachytiť aj veľmi hrubé kmene.");
@@ -590,6 +597,8 @@ TreeSegDialog::TreeSegDialog(QWidget* parent, const std::vector<ccPointCloud*>& 
 
 	auto* gWall = new QGroupBox("Steny a ploty");
 	auto* fWall = new QFormLayout(gWall);
+	fWall->addRow(m_structFilter);
+	fWall->addRow(m_hedgeFilter);
 	fWall->addRow(m_wallFilter);
 	fWall->addRow("Min. šírka", m_wallWidth);
 	fWall->addRow("Min. výška", m_wallHeight);
@@ -717,6 +726,8 @@ void TreeSegDialog::resetDefaults()
 	m_minTreeH->setValue(p.minTreeHeight);
 	m_stemless->setChecked(p.detectStemlessTrees);
 	m_wallFilter->setChecked(p.wallFilter);
+	m_structFilter->setChecked(p.structureFilter);
+	m_hedgeFilter->setChecked(p.hedgeFilter);
 	m_wallWidth->setValue(p.wallMinWidth);
 	m_wallHeight->setValue(p.wallMinHeight);
 	m_wallTol->setValue(p.wallTolerance);
@@ -871,6 +882,8 @@ treeseg::Params TreeSegDialog::params() const
 	p.minTreeHeight = m_minTreeH->value();
 	p.detectStemlessTrees = m_stemless->isChecked();
 	p.wallFilter = m_wallFilter->isChecked();
+	p.structureFilter = m_structFilter->isChecked();
+	p.hedgeFilter = m_hedgeFilter->isChecked();
 	p.wallMinWidth = m_wallWidth->value();
 	p.wallMinHeight = m_wallHeight->value();
 	p.wallTolerance = m_wallTol->value();
@@ -966,6 +979,8 @@ void TreeSegDialog::loadSettings(const QString& group)
 	ld(m_wallHeight, "wallHeight");
 	ld(m_wallTol, "wallTol");
 	m_wallFilter->setChecked(s.value("wallFilter", m_wallFilter->isChecked()).toBool());
+	m_structFilter->setChecked(s.value("structFilter", m_structFilter->isChecked()).toBool());
+	m_hedgeFilter->setChecked(s.value("hedgeFilter", m_hedgeFilter->isChecked()).toBool());
 	ld(m_tileMillions, "tileMillions");
 	ld(m_tileOverlap, "tileOverlap");
 	m_stemless->setChecked(s.value("stemless", m_stemless->isChecked()).toBool());
@@ -1022,6 +1037,8 @@ void TreeSegDialog::saveSettings(const QString& group) const
 	s.setValue("underDist", m_underDist->value());
 	s.setValue("minTreeH", m_minTreeH->value());
 	s.setValue("wallFilter", m_wallFilter->isChecked());
+	s.setValue("structFilter", m_structFilter->isChecked());
+	s.setValue("hedgeFilter", m_hedgeFilter->isChecked());
 	s.setValue("wallWidth", m_wallWidth->value());
 	s.setValue("wallHeight", m_wallHeight->value());
 	s.setValue("wallTol", m_wallTol->value());

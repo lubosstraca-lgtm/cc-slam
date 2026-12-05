@@ -61,6 +61,13 @@ struct Params
 	double wallMinWidth = 1.2;        // [m] min horizontal extent of the planar patch
 	double wallMinHeight = 1.0;       // [m] min vertical extent
 	double wallTolerance = 0.04;      // [m] RMS distance to the plane (SLAM noise, double walls)
+	// man-made structures grown from a column, a post or a door frame (fences, pergolas, carports,
+	// facades): their "crown" is largely planar at 0.35 m; a crown (leaves or bare branches) is not
+	bool   structureFilter = true;
+	double structureMaxPlanar = 0.12; // max share of planar crown places (real trees <= 0.08 on test data)
+	// hedges: stem-less, footprint at least 3x longer than wide and at most 2.5 m wide -> understory
+	// (stem-less objects narrower than 0.5 m in every direction - poles, pipes - are no trees either)
+	bool   hedgeFilter = true;
 
 	// --- DBH ---
 	double dbhHeight = 1.3;           // [m]
