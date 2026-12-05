@@ -325,9 +325,20 @@ def g_pano(d, c):
     d.polygon(P([(32, 62), (20, 46), (44, 46)]), fill=c.F)
 
 
+def g_intensity(d, c):
+    # intenzita: nerovnaké stĺpce (prechody) -> šípka -> vyrovnané stĺpce
+    for x, h in ((6, 30), (13, 14), (20, 38), (27, 20)):
+        d.rectangle(P([(x, 52 - h), (x + 5, 52)]), fill=c.S, outline=c.F, width=LW(1.5))
+    arrow(d, 33, 30, 41, 30, c.A, w=3, h=5)
+    for x in (44, 51, 58):
+        d.rectangle(P([(x - 1, 28), (x + 4, 52)]), fill=c.F)
+    d.line(P([(4, 56), (61, 56)]), fill=c.F, width=LW(2))
+
+
 ICONS = [  # path, group, glyph, label
     ('qSlamNormals/images/icon.png', 'proc', g_normals, 'SLAM normály'),
     ('qSlamGround/images/icon.png', 'proc', g_ground_house, 'Klasifikácia terénu'),
+    ('qSlamIntensity/images/icon.png', 'proc', g_intensity, 'Normalizácia intenzity'),
     ('qGhostFilter/images/icon.png', 'check', g_ghosts, 'Ghosty'),
     ('qSlamVector/images/edge.png', 'vec', g_edge, 'Roviny a útvary'),
     ('qSlamVector/images/line.png', 'vec', g_line, 'Sledovanie línie'),

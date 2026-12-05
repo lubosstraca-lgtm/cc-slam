@@ -7,6 +7,7 @@ zdieľajú kód (knižnica `slamkit`) a jeden spôsob zápisu výsledkov do mra�
 | Plugin (DLL) | Menu | Čo robí | Návod |
 |---|---|---|---|
 | **SLAM normály** (`QSLAMNORMALS_PLUGIN`) | Plugins → SLAM normály | normály ostré na hranách, orientované k skeneru | [docs/normals.md](docs/normals.md) |
+| **SLAM intenzita** (`QSLAMINTENSITY_PLUGIN`) | SLAM → Intenzita | vyrovnanie intenzity medzi prechodmi (vzdialenosť, uhol dopadu, zo surových dát OmniSLAM aj zatienenie krytom), nové pole `Intensity_norm` | [docs/intensity.md](docs/intensity.md) |
 | **SLAM terén** (`QSLAMGROUND_PLUGIN`) | Plugins → SLAM terén | klasifikácia terénu (trieda 2, výška nad terénom) | [docs/ground.md](docs/ground.md) |
 | **SLAM vektorizácia** (`QSLAMVECTOR_PLUGIN`) | Plugins → SLAM vektorizácia | hrany, útvary, miestnosti, otvory, pôdorys, línie, rezy, kóty, potrubia, odchýlky, orez výšky, DXF | [docs/vector.md](docs/vector.md) |
 | **Sledovanie línií V2** (`QSLAMTRACEV2_PLUGIN`) | SLAM → Vektorizácia | prerobené sledovanie línií a celých profilov: adaptívny krok, presné konce, všetky vlastnosti mračna v každom bode (pôvodné sledovanie ostáva) | [docs/tracev2.md](docs/tracev2.md) |
@@ -20,7 +21,7 @@ zdieľajú kód (knižnica `slamkit`) a jeden spôsob zápisu výsledkov do mra�
 
 Všetky SLAM pluginy sú pohromade na troch miestach (vytvorí ich ktorýkoľvek nainštalovaný plugin):
 
-- **Menu „SLAM“** v hornej lište (pred *Help*): podmenu Normály, Terén, Ghosty, Vektorizácia, Stromy, Kontrola, Panorámy,
+- **Menu „SLAM“** v hornej lište (pred *Help*): podmenu Normály, Intenzita, Terén, Ghosty, Vektorizácia, Stromy, Kontrola, Panorámy,
   Zobrazenie (X-ray zap./vyp., export obrazu) a prepínače *Panel SLAM* / *Lišta SLAM*.
 - **Lišta „SLAM“** – všetky ikony v jednom rade. Samostatné lišty pluginov sa skryjú a ich ikony sa odstránia zo
   spoločnej lišty *Plugins* (vrátiť: v paneli zaškrtnúť „Ikony aj v pôvodných lištách pluginov“ a reštartovať).
@@ -57,6 +58,7 @@ Pole a metadáta mračna, ktoré pluginy zapisujú a čítajú:
 | Čo | Kto zapisuje | Kto číta |
 |---|---|---|
 | normály mračna + metadáta `SlamNormals.Revision` | SLAM normály | SLAM vektorizácia (pri nových normálach si pripraví pracovné mračno znova), X-ray (váha podľa normál) |
+| `Intensity_norm` (+ `xt32_azimuth`, `housing_edge`) + metadáta `IntensityNorm.*` | SLAM intenzita | – (zatiaľ len na prezeranie; neskôr sledovanie línií, SLAM kontrola) |
 | `Classification` = 2 (terén), `HeightAboveGround` + metadáta `Ground.Source` | SLAM terén | TreeSeg (terén z mračna, trieda 2 ostane), SLAM vektorizácia (päta steny, kóty) |
 | `Classification` 3–5 (vegetácia), `TreeID`, `TreeClass` | TreeSeg | – |
 | `Classification` 7 / 18 (šum), `Ghost` | Ghosty | SLAM terén (vynechá šum), TreeSeg (šum nie je strom) |

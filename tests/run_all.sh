@@ -9,10 +9,10 @@ P=qSlamPano/core
 mkdir -p "$OUT"
 CXX="${CXX:-g++} -O2 -std=c++17 -pthread -Wall -Wextra -Werror -Islamkit/core"
 SK=slamkit/core
-N=qSlamNormals/core V=qSlamVector/core G=qSlamGround/core H=qGhostFilter/core T=qTreeSeg/core W=qSlamTraceV2/core
+N=qSlamNormals/core V=qSlamVector/core G=qSlamGround/core H=qGhostFilter/core T=qTreeSeg/core W=qSlamTraceV2/core I=qSlamIntensity/core
 
 # the shared engine sources are compiled once (objects), the tests only link them
-obj() { local o="$OUT/$(echo "$1" | tr '/' '_').o"; [ "$o" -nt "$1" ] || $CXX -c "$1" -I$V -I$N -I$G -I$H -I$T -I$C -I$P -I$W -o "$o"; echo "$o"; }
+obj() { local o="$OUT/$(echo "$1" | tr '/' '_').o"; [ "$o" -nt "$1" ] || $CXX -c "$1" -I$V -I$N -I$G -I$H -I$T -I$C -I$P -I$W -I$I -o "$o"; echo "$o"; }
 build() {
 	local name=$1; shift; echo "--- $name"
 	local args=()
@@ -44,6 +44,9 @@ run tracev2_edit -I$V -I$W tests/v2/run_edit_v2.cpp $W/TraceV2.cpp $V/ProfileCor
 run tracev2_corner -I$V -I$W tests/v2/run_corner_v2.cpp $W/TraceV2.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run tracev2_profsec -I$V -I$W tests/v2/run_profsec_v2.cpp $W/TraceV2.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run tracev2_profile -I$V -I$W tests/v2/run_profile_v2.cpp $W/TraceV2.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
+# SLAM intensity (raw XT32 pcap reader, normalisation over passes; intensity_file needs data: built only)
+run intensity -I$I tests/intensity/run_intensity.cpp $I/HesaiRaw.cpp $I/IntensityCore.cpp $SK/Trajectory.cpp
+build intensity_file -I$I tests/intensity/intensity_file.cpp $I/HesaiRaw.cpp $I/IntensityCore.cpp $SK/Trajectory.cpp
 # SLAM ground (terrain levels; the terrain edge tool of the vectorization)
 run ground -I$V -I$G tests/ground/run_ground.cpp $V/EdgeCore.cpp $G/GroundCore.cpp
 run ground_ramp -I$G tests/ground/run_ramp.cpp $G/GroundCore.cpp

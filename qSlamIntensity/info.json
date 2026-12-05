@@ -1,0 +1,16 @@
+{
+	"type": "Standard",
+	"name": "SLAM intensity (normalisation over passes)",
+	"icon": ":/CC/plugin/qSlamIntensity/images/icon.png",
+	"description": "Normalises the intensity of SLAM clouds (OmniSLAM / Hesai XT32) over the scanner passes: range, incidence and beam elevation curves fitted from overlaps of the passes, plus the shading of the scanner housing from the raw lidar data (azimuth of the XT32 head). New field Intensity_norm.",
+	"authors": [
+		{
+			"name": "lubosstraca-lgtm"
+		}
+	],
+	"maintainers": [
+		{
+			"name": "lubosstraca-lgtm"
+		}
+	]
+}
