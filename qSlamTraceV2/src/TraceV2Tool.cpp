@@ -234,6 +234,8 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 			row->addWidget(b);
 		}
 		row->addStretch();
+		for (QAbstractButton* b : m_modeGroup->buttons())
+			b->setFocusPolicy(Qt::NoFocus);
 		m_modeGroup->button(0)->setChecked(true);
 		connect(m_modeGroup, &QButtonGroup::idClicked, this, [this](int id) { setEditMode(id); });
 		v->addLayout(row);
@@ -414,6 +416,9 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	              int(Qt::Key_2), int(Qt::Key_3)})
 		addOverriddenShortcut(Qt::Key(k));
 	connect(this, &ccOverlayDialog::shortcutTriggered, this, &TraceV2Tool::onShortcut);
+	// CloudCompare passes the overridden keys only when they reach a top-level window: the arrows never do
+	// when the focus is in the DB tree or on a button of the panel (they move the selection / the buttons)
+	m_keyCatch = new slamkit::KeyCatcher(this);
 
 	m_clicker = new slamkit::ClickDetector(this);
 	m_clicker->onClick = [this](int x, int y) { onClick(x, y); };
@@ -661,12 +666,21 @@ bool TraceV2Tool::start()
 	            .arg(hasC ? QString::fromUtf8("farby") : QString::fromUtf8("<i>bez farieb</i>")));
 	showPreview();
 	const bool ok = ccOverlayDialog::start();
+	{
+		QSet<int> keys{int(Qt::Key_Escape), int(Qt::Key_Return), int(Qt::Key_Enter), int(Qt::Key_Backspace)};
+		for (int k : {int(Qt::Key_Up), int(Qt::Key_Down), int(Qt::Key_Tab), int(Qt::Key_A), int(Qt::Key_K), int(Qt::Key_M), int(Qt::Key_U), int(Qt::Key_Left),
+		              int(Qt::Key_Right), int(Qt::Key_Delete), int(Qt::Key_S), int(Qt::Key_X), int(Qt::Key_N), int(Qt::Key_V), int(Qt::Key_R), int(Qt::Key_1),
+		              int(Qt::Key_2), int(Qt::Key_3)})
+			keys.insert(k);
+		m_keyCatch->engage(keys, [this](int k) { onShortcut(k); });
+	}
 	fitPanel();
 	return ok;
 }
 
 void TraceV2Tool::stop(bool accepted)
 {
+	m_keyCatch->release();
 	saveSettings();
 	m_delGuard.release();
 	if (m_cur.active)
@@ -2684,6 +2698,11 @@ void TraceV2Tool::runTestScript()
 			{
 				const int m = part.mid(5).toInt();
 				QTimer::singleShot(delay, this, [this, m]() { setEditMode(m); });
+			}
+			else if (part.startsWith("wait:"))
+			{
+				delay += part.mid(5).toInt();
+				continue;
 			}
 			else if (part.startsWith("save:"))
 			{

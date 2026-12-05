@@ -1,4 +1,9 @@
 #include "KeyGuard.h"
+#include <QPlainTextEdit>
+#include <QTextEdit>
+#include <QLineEdit>
+#include <QKeyEvent>
+#include <QApplication>
 
 #include <QAction>
 #include <QWidget>
@@ -31,5 +36,49 @@ void DeleteGuard::release()
 		if (b.first)
 			b.first->setShortcuts(b.second);
 	m_blocked.clear();
+}
+
+void KeyCatcher::engage(const QSet<int>& keys, std::function<void(int)> onKey)
+{
+	release();
+	m_keys = keys;
+	m_onKey = std::move(onKey);
+	if (qApp)
+	{
+		qApp->installEventFilter(this);
+		m_on = true;
+	}
+}
+
+void KeyCatcher::release()
+{
+	if (m_on && qApp)
+		qApp->removeEventFilter(this);
+	m_on = false;
+}
+
+bool KeyCatcher::eventFilter(QObject* obj, QEvent* e)
+{
+	const QEvent::Type t = e->type();
+	if ((t != QEvent::KeyPress && t != QEvent::ShortcutOverride) || !m_on)
+		return QObject::eventFilter(obj, e);
+	auto* k = static_cast<QKeyEvent*>(e);
+	if (!m_keys.contains(k->key()) || (k->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)))
+		return QObject::eventFilter(obj, e);
+	if (QApplication::activeModalWidget() || QApplication::activePopupWidget())
+		return QObject::eventFilter(obj, e);
+	QWidget* f = QApplication::focusWidget();
+	if (f && (qobject_cast<QLineEdit*>(f) || qobject_cast<QTextEdit*>(f) || qobject_cast<QPlainTextEdit*>(f)))
+		return QObject::eventFilter(obj, e);
+	if (!obj->isWidgetType() && !obj->isWindowType())
+		return QObject::eventFilter(obj, e);
+	if (t == QEvent::ShortcutOverride)
+	{
+		e->accept(); // no application shortcut takes the key
+		return true;
+	}
+	if (m_onKey)
+		m_onKey(k->key());
+	return true;
 }
 } // namespace slamkit

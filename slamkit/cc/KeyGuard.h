@@ -5,8 +5,11 @@
 
 #include <QKeySequence>
 #include <QList>
+#include <QObject>
 #include <QPointer>
+#include <QSet>
 
+#include <functional>
 #include <utility>
 #include <vector>
 
@@ -31,5 +34,25 @@ public:
 
 private:
 	std::vector<std::pair<QPointer<QAction>, QList<QKeySequence>>> m_blocked;
+};
+
+//! While a tool runs, its keys reach it wherever the keyboard focus is (the 3D view, the DB tree, a button
+//! of the tool panel...): the arrows would otherwise move the selection of the DB tree or switch the
+//! buttons of the panel. Not while a modal dialog is open or the focus is in a text field (typing a value).
+class KeyCatcher : public QObject
+{
+public:
+	explicit KeyCatcher(QObject* parent = nullptr) : QObject(parent) {}
+	~KeyCatcher() override { release(); }
+	void engage(const QSet<int>& keys, std::function<void(int)> onKey);
+	void release();
+
+protected:
+	bool eventFilter(QObject* obj, QEvent* e) override;
+
+private:
+	QSet<int> m_keys;
+	std::function<void(int)> m_onKey;
+	bool m_on = false;
 };
 } // namespace slamkit

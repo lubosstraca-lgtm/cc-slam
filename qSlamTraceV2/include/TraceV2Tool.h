@@ -177,6 +177,7 @@ private:
 
 	slamkit::ClickDetector* m_clicker = nullptr;
 	slamkit::DeleteGuard m_delGuard;
+	slamkit::KeyCatcher* m_keyCatch = nullptr; //!< the keys of the tool wherever the focus is
 
 	// panel
 	QScrollArea* m_scroll = nullptr;
