@@ -213,6 +213,7 @@ struct CornerOption
 	Vertex dir{1, 0, 0};    //!< the new direction (away from the end)
 	double turnDeg = 0;     //!< + = left (counterclockwise in plan, seen in the direction away from the end)
 	float conf = 0;
+	std::vector<double> extra; //!< profile: the group offsets measured at `start`
 };
 std::vector<CornerOption> cornerOptions(const PointSource& src, const Template& tpl, const std::vector<Station>& st, bool atFront, const Params& p);
 //! takes an option: the corner and the new start become stations at that end and the line follows on
@@ -240,10 +241,30 @@ struct ProfileResult
 };
 //! the profile placed at the clicks a, b (section across a -> b) and followed; p.minConf is the
 //! share of the profile that must be seen (coverage), tol how near the points must be to it
-ProfileResult traceProfile(const PointSource& src, const edgecore::VecProfile& P, const Vertex& a, const Vertex& b, const Params& p, double tol = 0.015);
+//! placeSearch: how far from b the profile is searched (0.03 = a and b are the profile origins already);
+//! allowMirror: also the profile turned round
+ProfileResult traceProfile(const PointSource& src, const edgecore::VecProfile& P, const Vertex& a, const Vertex& b, const Params& p, double tol = 0.015,
+                           double placeSearch = 0.3, bool allowMirror = true);
 //! continues a traced profile from one of its ends through a click beyond it: the click must lie
 //! ahead of the end and the profile must fit there (otherwise `why` says what is wrong and `cur`
 //! is returned unchanged with ok = false)
 ProfileResult extendProfile(const PointSource& src, const ProfileResult& cur, const Vertex& click, bool atFront, const Params& p, double tol, std::string& why);
+
+// the same editing as for a line (stations of R.st; every vertex rebuilt after it)
+//! sections, length and pieces again after R.st was edited (moveVertex, deleteVertex, splitAt...)
+void rebuildProfile(ProfileResult& R);
+bool advanceProfile(const PointSource& src, ProfileResult& R, bool atFront, const Params& p, double tol, std::string& why);
+bool correctProfileAt(const PointSource& src, ProfileResult& R, const Vertex& click, bool towardFront, const Params& p, double tol, std::string& why);
+std::vector<CornerOption> profileCornerOptions(const PointSource& src, const ProfileResult& R, bool atFront, const Params& p, double tol);
+bool takeProfileCorner(const PointSource& src, ProfileResult& R, bool atFront, const CornerOption& o, const Params& p, double tol, std::string& why);
+//! manual mode: one station of the profile at the click (fitted there, nothing followed)
+bool addProfileStation(const PointSource& src, ProfileResult& R, const Vertex& click, bool atFront, const Params& p, double tol, std::string& why);
+
+//! a profile from points picked in a cross-section (a = across, b = up): the outline of the section
+//! through the picks (in their order along it) and `margin` beyond the outer ones, simplified to `tol`;
+//! the picks are the followed vertices, the origin is the first pick along the outline (returned in
+//! section coordinates). false + why: "flat" (no shape to follow), a point off the section, not connected
+bool profileFromSection(const std::vector<edgecore::SectionPt>& pts, const std::vector<std::array<double, 2>>& picks, edgecore::VecProfile& out,
+                        std::array<double, 2>& origin, std::string& why, double margin = 0.15, double tol = 0.01);
 
 } // namespace v2

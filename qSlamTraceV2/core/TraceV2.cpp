@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <memory>
+#include <queue>
 #include <limits>
 
 namespace v2
@@ -1667,25 +1669,54 @@ bool ensureTemplate(const PointSource& src, Template& tpl, const std::vector<Sta
 	}
 	return true;
 }
-} // namespace
 
-void renumberPieces(std::vector<Station>& st)
+//! one way of measuring stations, seen travelling one way along `st` (a line: the template, a profile:
+//! the profile with its group offsets)
+struct Side
 {
-	renumber(st);
+	Prober probe;
+	std::function<void(const Match&)> onAccept = [](const Match&) {};
+	std::function<void(const Station&)> start = [](const Station&) {}; //!< the state at an existing station
+	std::function<void(Station&)> store = [](Station&) {};             //!< a new station -> the convention of `st`
+	std::function<void()> done = [] {};                                 //!< after following
+};
+//! forward = towards the front of `st`; q = the parameters of the probes
+using SideMaker = std::function<bool(bool forward, const Params& q, Side& side, std::string& why)>;
+
+SideMaker lineSides(const PointSource& src, Template& tpl, const std::vector<Station>& st)
+{
+	return [&src, &tpl, &st](bool fwd, const Params& q, Side& S, std::string& why) {
+		if (!ensureTemplate(src, tpl, st, fwd, q, why))
+			return false;
+		auto T = std::make_shared<Template>(fwd ? tpl : tpl.mirrored());
+		auto G = std::make_shared<Geometry>(geometryOf(*T));
+		S.probe = [&src, T, G, q](const Vertex& c, const Vertex& d, double gate, double minConf) {
+			Params r = q;
+			r.minConf = minConf;
+			if (minConf > q.minConf + 1e-6) // a jump over a gap: most of what defines the line must be there
+				r.minSupport = std::max(q.minSupport, 0.5);
+			return matchAt(src, *T, c, d, gate, r, *G);
+		};
+		S.onAccept = [T](const Match& M) { updateReliability(*T, M); };
+		S.done = [&tpl, T] {
+			for (int c = 0; c < CUE_COUNT; ++c)
+				tpl.rel[size_t(c)] = 0.5f * (tpl.rel[size_t(c)] + T->rel[size_t(c)]);
+		};
+		return true;
+	};
 }
 
-bool advance(const PointSource& src, Template& tpl, std::vector<Station>& st, bool atFront, const Params& p, std::string& why)
+bool advanceG(const SideMaker& mk, std::vector<Station>& st, bool atFront, const Params& p, std::string& why)
 {
 	if (st.empty())
 	{
 		why = "no line";
 		return false;
 	}
-	if (!ensureTemplate(src, tpl, st, atFront, p, why))
+	Side S;
+	if (!mk(atFront, p, S, why))
 		return false;
-	const Template T = atFront ? tpl : tpl.mirrored();
-	Template Tw = T;
-	const Station& E = atFront ? st.back() : st.front();
+	const Station E = atFront ? st.back() : st.front();
 	Vertex dir = atFront ? E.dir : mul(E.dir, -1);
 	if (st.size() >= 2)
 	{
@@ -1700,12 +1731,15 @@ bool advance(const PointSource& src, Template& tpl, std::vector<Station>& st, bo
 	else
 		for (size_t k = st.size(); k-- > 1;)
 			hist.push_back(st[k].pos);
-	Follow F = followLine(src, Tw, E.pos, dir, p, 0, hist);
+	S.start(E);
+	Follow F = follow(E.pos, dir, p, 0, hist, S.probe, S.onAccept);
 	if (F.st.empty())
 	{
 		why = F.stop.empty() ? "end" : F.stop;
 		return false;
 	}
+	for (Station& s : F.st)
+		S.store(s);
 	const int endPiece = E.piece;
 	if (atFront)
 		for (Station s : F.st)
@@ -1733,13 +1767,12 @@ bool advance(const PointSource& src, Template& tpl, std::vector<Station>& st, bo
 		st.insert(st.begin(), add.begin(), add.end());
 	}
 	renumber(st);
-	for (int c = 0; c < CUE_COUNT; ++c)
-		tpl.rel[size_t(c)] = 0.5f * (tpl.rel[size_t(c)] + Tw.rel[size_t(c)]);
+	S.done();
 	why = F.stop;
 	return true;
 }
 
-bool correctAt(const PointSource& src, Template& tpl, std::vector<Station>& st, const Vertex& click, bool towardFront, const Params& p, std::string& why)
+bool correctAtG(const SideMaker& mk, std::vector<Station>& st, const Vertex& click, bool towardFront, const Params& p, std::string& why)
 {
 	if (st.size() < 2)
 	{
@@ -1755,7 +1788,8 @@ bool correctAt(const PointSource& src, Template& tpl, std::vector<Station>& st, 
 		if (d < best)
 			best = d, k = j;
 	}
-	if (!ensureTemplate(src, tpl, st, towardFront, p, why))
+	Side S;
+	if (!mk(towardFront, p, S, why))
 		return false;
 	// seen in the direction of the correction
 	std::vector<Station> work = st;
@@ -1771,7 +1805,6 @@ bool correctAt(const PointSource& src, Template& tpl, std::vector<Station>& st, 
 			s.dir = mul(s.dir, -1);
 		k = st.size() - 1 - k;
 	}
-	Template T = towardFront ? tpl : tpl.mirrored();
 	// the direction from the good part before (the station at the click may itself be the wrong one)
 	Vertex dir = k > 0 ? work[k - 1].dir : work[k].dir;
 	for (size_t j = k; j-- > 0;)
@@ -1783,25 +1816,30 @@ bool correctAt(const PointSource& src, Template& tpl, std::vector<Station>& st, 
 				dir = unit(d);
 			break;
 		}
-	const Geometry G = geometryOf(T);
-	const Match M = matchAt(src, T, click, dir, std::max(0.05, 2 * p.search), p, G);
+	S.start(k > 0 ? work[k - 1] : work[k]);
+	const Match M = S.probe(click, dir, std::max(0.05, 2 * p.search), p.minConf);
 	if (!M.good)
 	{
 		why = M.noPoints ? "no points at the click" : "the click does not match the line";
 		return false;
 	}
+	S.onAccept(M);
 	Vertex h, v;
 	edgecore::sectionFrame(dir, h, v);
 	Station s0 = work[k];
 	s0.pos = add(click, add(mul(h, M.da), mul(v, M.db)));
-	s0.conf = M.conf, s0.w = M.w, s0.bridged = false, s0.manual = false;
+	s0.conf = M.conf, s0.w = M.w, s0.bridged = false, s0.manual = false, s0.doubt = false, s0.sharp = M.sharp;
+	s0.extra = M.extra;
+	S.store(s0);
 	std::vector<Vertex> hist;
 	for (size_t j = 0; j < k; ++j)
 		hist.push_back(work[j].pos);
 	Params q = p;
 	if (q.maxStations < 0)
 		q.maxStations = 400;
-	Follow F = followLine(src, T, s0.pos, dir, q, 0, hist);
+	Follow F = follow(s0.pos, dir, q, 0, hist, S.probe, S.onAccept);
+	for (Station& s : F.st)
+		S.store(s);
 	// where the new stations meet the old remainder again (3 in a row within 2 cm)
 	std::vector<Vertex> oldRest;
 	for (size_t j = k + 1; j < work.size(); ++j)
@@ -1864,6 +1902,25 @@ bool correctAt(const PointSource& src, Template& tpl, std::vector<Station>& st, 
 	renumber(st);
 	why = joinNew < F.st.size() || joinOld < oldRest.size() ? "rejoined" : F.stop;
 	return true;
+}
+
+std::vector<CornerOption> cornerOptionsG(const SideMaker& mk, const std::vector<Station>& st, bool atFront, const Params& p);
+bool takeCornerG(const SideMaker& mk, std::vector<Station>& st, bool atFront, const CornerOption& o, const Params& p, std::string& why);
+} // namespace
+
+void renumberPieces(std::vector<Station>& st)
+{
+	renumber(st);
+}
+
+bool advance(const PointSource& src, Template& tpl, std::vector<Station>& st, bool atFront, const Params& p, std::string& why)
+{
+	return advanceG(lineSides(src, tpl, st), st, atFront, p, why);
+}
+
+bool correctAt(const PointSource& src, Template& tpl, std::vector<Station>& st, const Vertex& click, bool towardFront, const Params& p, std::string& why)
+{
+	return correctAtG(lineSides(src, tpl, st), st, click, towardFront, p, why);
 }
 
 // ------------------------------------------------------------------------------------- uncertain stretches, editing
@@ -1984,17 +2041,19 @@ void deletePiece(std::vector<Station>& st, size_t k)
 
 // ------------------------------------------------------------------------------------- around the corner
 
-std::vector<CornerOption> cornerOptions(const PointSource& src, const Template& tplIn, const std::vector<Station>& st, bool atFront, const Params& p)
+namespace
+{
+std::vector<CornerOption> cornerOptionsG(const SideMaker& mk, const std::vector<Station>& st, bool atFront, const Params& p)
 {
 	std::vector<CornerOption> out;
 	if (st.size() < 2)
 		return out;
-	Template tpl = tplIn;
+	Params q = p;
+	q.minSupport = std::max(p.minSupport, 0.5);
+	Side S;
 	std::string why;
-	if (!ensureTemplate(src, tpl, st, atFront, p, why))
+	if (!mk(atFront, q, S, why))
 		return out;
-	const Template T = atFront ? tpl : tpl.mirrored();
-	const Geometry G = geometryOf(T);
 	const size_t e = atFront ? st.size() - 1 : 0;
 	const Vertex E = st[e].pos;
 	// the direction at the end: from ~0.3 m back (same piece)
@@ -2024,10 +2083,10 @@ std::vector<CornerOption> cornerOptions(const PointSource& src, const Template& 
 		double th = 0;
 		float score = -1;
 		Vertex q1{0, 0, 0}, q2{0, 0, 0};
+		std::vector<double> extra;
 	};
 	std::vector<Cand> cs;
-	Params q = p;
-	q.minSupport = std::max(p.minSupport, 0.5);
+	S.start(st[e]);
 	for (int deg = -150; deg <= 150; deg += 5)
 	{
 		Cand C;
@@ -2044,10 +2103,10 @@ std::vector<CornerOption> cornerOptions(const PointSource& src, const Template& 
 		{
 			const Vertex Ct = add(E, mul(d0, t));
 			const Vertex c1 = add(Ct, mul(d, 0.35)), c2 = add(Ct, mul(d, 0.75));
-			const Match M1 = matchAt(src, T, c1, d, 0.10, q, G);
+			const Match M1 = S.probe(c1, d, 0.10, p.minConf);
 			if (!M1.good)
 				continue;
-			const Match M2 = matchAt(src, T, c2, d, 0.10, q, G);
+			const Match M2 = S.probe(c2, d, 0.10, p.minConf);
 			if (!M2.good)
 				continue;
 			const Vertex q1 = add(c1, add(mul(h, M1.da), mul(v, M1.db)));
@@ -2057,7 +2116,7 @@ std::vector<CornerOption> cornerOptions(const PointSource& src, const Template& 
 				continue;
 			const float sc = 0.5f * (M1.conf + M2.conf);
 			if (sc > C.score)
-				C.score = sc, C.q1 = q1, C.q2 = q2;
+				C.score = sc, C.q1 = q1, C.q2 = q2, C.extra = M1.extra;
 		}
 		cs.push_back(C);
 	}
@@ -2083,6 +2142,12 @@ std::vector<CornerOption> cornerOptions(const PointSource& src, const Template& 
 			continue;
 		CornerOption O;
 		O.start = C.q1, O.ahead = C.q2, O.conf = C.score;
+		{
+			Station tmp;
+			tmp.extra = C.extra;
+			S.store(tmp);
+			O.extra = tmp.extra;
+		}
 		O.dir = unit(sub(C.q2, C.q1));
 		double th1, g1;
 		headingOf(O.dir, th1, g1);
@@ -2109,7 +2174,7 @@ std::vector<CornerOption> cornerOptions(const PointSource& src, const Template& 
 	return out;
 }
 
-bool takeCorner(const PointSource& src, Template& tpl, std::vector<Station>& st, bool atFront, const CornerOption& o, const Params& p, std::string& why)
+bool takeCornerG(const SideMaker& mk, std::vector<Station>& st, bool atFront, const CornerOption& o, const Params& p, std::string& why)
 {
 	if (st.empty())
 	{
@@ -2126,6 +2191,7 @@ bool takeCorner(const PointSource& src, Template& tpl, std::vector<Station>& st,
 		c.conf = 1;
 		c.piece = E.piece;
 		c.dir = atFront ? o.dir : mul(o.dir, -1);
+		c.extra = E.extra;
 		add2.push_back(c);
 	}
 	Station s;
@@ -2134,17 +2200,30 @@ bool takeCorner(const PointSource& src, Template& tpl, std::vector<Station>& st,
 	s.piece = E.piece;
 	s.dir = atFront ? o.dir : mul(o.dir, -1);
 	s.manual = true; // measured, but the smoothing must not pull it round the corner
+	s.extra = o.extra;
 	add2.push_back(s);
 	if (atFront)
 		st.insert(st.end(), add2.begin(), add2.end());
 	else
 		st.insert(st.begin(), add2.rbegin(), add2.rend());
 	std::string w2;
-	if (!advance(src, tpl, st, atFront, p, w2))
+	if (!advanceG(mk, st, atFront, p, w2))
 		why = w2.empty() ? "end" : w2;
 	else
 		why = w2;
 	return true;
+}
+} // namespace
+
+std::vector<CornerOption> cornerOptions(const PointSource& src, const Template& tplIn, const std::vector<Station>& st, bool atFront, const Params& p)
+{
+	Template tpl = tplIn;
+	return cornerOptionsG(lineSides(src, tpl, st), st, atFront, p);
+}
+
+bool takeCorner(const PointSource& src, Template& tpl, std::vector<Station>& st, bool atFront, const CornerOption& o, const Params& p, std::string& why)
+{
+	return takeCornerG(lineSides(src, tpl, st), st, atFront, o, p, why);
 }
 
 // ------------------------------------------------------------------------------------- profile
@@ -2260,7 +2339,7 @@ void buildSections(ProfileResult& R, const VecProfile& P)
 }
 } // namespace
 
-ProfileResult traceProfile(const PointSource& src, const VecProfile& Pin, const Vertex& a, const Vertex& b, const Params& p, double tol)
+ProfileResult traceProfile(const PointSource& src, const VecProfile& Pin, const Vertex& a, const Vertex& b, const Params& p, double tol, double placeSearch, bool allowMirror)
 {
 	ProfileResult R;
 	if (Pin.v.size() < 2)
@@ -2281,7 +2360,7 @@ ProfileResult traceProfile(const PointSource& src, const VecProfile& Pin, const 
 	VecProfile P = Pin;
 	VecFit best;
 	{
-		const double half = Pin.extent() + 0.3 + 0.1;
+		const double half = Pin.extent() + placeSearch + 0.1;
 		const auto pts = edgecore::sectionPoints(src, b, dir, half, 0.06);
 		if (pts.size() < 20)
 		{
@@ -2289,10 +2368,10 @@ ProfileResult traceProfile(const PointSource& src, const VecProfile& Pin, const 
 			return R;
 		}
 		double bestScore = -1;
-		for (int m = 0; m < 2; ++m)
+		for (int m = 0; m < (allowMirror ? 2 : 1); ++m)
 		{
 			const VecProfile Q = m ? Pin.mirrored() : Pin;
-			const VecFit f = edgecore::fitVecProfile(pts, Q, VecFit{}, 0.3, 0.3, tol, true);
+			const VecFit f = edgecore::fitVecProfile(pts, Q, VecFit{}, placeSearch, placeSearch, tol, placeSearch > 0.08);
 			if (!f.ok)
 				continue;
 			const double sh = profileSharpness(pts, Q, f, tol);
@@ -2561,6 +2640,417 @@ ProfileResult extendProfile(const PointSource& src, const ProfileResult& cur, co
 	buildSections(R, P);
 	R.ok = true;
 	return R;
+}
+
+
+// ------------------------------------------------------------------------------------- profile: editing
+
+namespace
+{
+VecFit flipFit(VecFit f)
+{
+	f.da = -f.da;
+	for (double& g : f.gx)
+		g = -g;
+	return f;
+}
+
+SideMaker profileSides(const PointSource& src, const VecProfile& P, double tol)
+{
+	return [&src, P, tol](bool fwd, const Params& q, Side& S, std::string&) {
+		const size_t nG = P.groups.size();
+		auto Q = std::make_shared<VecProfile>(fwd ? P : P.mirrored());
+		auto prev = std::make_shared<VecFit>(unpackGroups({}, nG));
+		const double slab = q.slab > 0 ? q.slab : 0.03;
+		S.probe = [&src, Q, prev, slab, tol](const Vertex& c, const Vertex& d, double gate, double minCov) {
+			return fitAt(src, *Q, *prev, c, d, gate, minCov, slab, tol);
+		};
+		S.onAccept = [prev, nG](const Match& M) { *prev = unpackGroups(M.extra, nG); };
+		S.start = [prev, nG, fwd](const Station& s) {
+			VecFit f = unpackGroups(s.extra, nG);
+			*prev = fwd ? f : flipFit(f);
+		};
+		S.store = [nG, fwd](Station& s) {
+			if (!fwd)
+				s.extra = packGroups(flipFit(unpackGroups(s.extra, nG)));
+		};
+		return true;
+	};
+}
+} // namespace
+
+void rebuildProfile(ProfileResult& R)
+{
+	renumber(R.st);
+	buildSections(R, R.used);
+	R.ok = R.st.size() >= 2;
+}
+
+bool advanceProfile(const PointSource& src, ProfileResult& R, bool atFront, const Params& p, double tol, std::string& why)
+{
+	const bool ok = advanceG(profileSides(src, R.used, tol), R.st, atFront, p, why);
+	rebuildProfile(R);
+	if (ok)
+		(atFront ? R.stopFront : R.stopBack) = why;
+	return ok;
+}
+
+bool correctProfileAt(const PointSource& src, ProfileResult& R, const Vertex& click, bool towardFront, const Params& p, double tol, std::string& why)
+{
+	const bool ok = correctAtG(profileSides(src, R.used, tol), R.st, click, towardFront, p, why);
+	rebuildProfile(R);
+	return ok;
+}
+
+std::vector<CornerOption> profileCornerOptions(const PointSource& src, const ProfileResult& R, bool atFront, const Params& p, double tol)
+{
+	return cornerOptionsG(profileSides(src, R.used, tol), R.st, atFront, p);
+}
+
+bool takeProfileCorner(const PointSource& src, ProfileResult& R, bool atFront, const CornerOption& o, const Params& p, double tol, std::string& why)
+{
+	const bool ok = takeCornerG(profileSides(src, R.used, tol), R.st, atFront, o, p, why);
+	rebuildProfile(R);
+	if (ok)
+		(atFront ? R.stopFront : R.stopBack) = why;
+	return ok;
+}
+
+bool addProfileStation(const PointSource& src, ProfileResult& R, const Vertex& click, bool atFront, const Params& p, double tol, std::string& why)
+{
+	if (R.st.empty())
+	{
+		why = "no profile";
+		return false;
+	}
+	const Station E = atFront ? R.st.back() : R.st.front();
+	Vertex dir = atFront ? E.dir : mul(E.dir, -1);
+	Vertex d = sub(click, E.pos);
+	d[2] = 0;
+	if (norm(d) > 0.05)
+		dir = unit(d);
+	Side S;
+	profileSides(src, R.used, tol)(atFront, p, S, why);
+	S.start(E);
+	const Match M = S.probe(click, dir, 0.10, p.minConf);
+	if (!M.good)
+	{
+		why = M.noPoints ? "no points at the click" : "the profile does not fit at the click";
+		return false;
+	}
+	Vertex h, v;
+	edgecore::sectionFrame(dir, h, v);
+	Station s;
+	s.pos = add(click, add(mul(h, M.da), mul(v, M.db)));
+	s.dir = atFront ? dir : mul(dir, -1);
+	s.conf = M.conf, s.sharp = M.sharp, s.w = M.w;
+	s.extra = M.extra;
+	S.store(s);
+	s.manual = true;
+	s.piece = E.piece;
+	if (atFront)
+		R.st.push_back(s);
+	else
+		R.st.insert(R.st.begin(), s);
+	rebuildProfile(R);
+	return true;
+}
+
+// ------------------------------------------------------------------------------------- profile from a section
+
+namespace
+{
+struct Grid
+{
+	double x0 = 0, y0 = 0, cell = 0.01;
+	int nx = 0, ny = 0;
+	std::vector<int> cnt;
+	std::vector<double> sx, sy;
+	std::vector<char> occ;
+	std::vector<double> cost;
+	int at(double x, double y) const
+	{
+		const int ix = int(std::floor((x - x0) / cell)), iy = int(std::floor((y - y0) / cell));
+		return ix < 0 || iy < 0 || ix >= nx || iy >= ny ? -1 : iy * nx + ix;
+	}
+	std::array<double, 2> centre(int i) const
+	{
+		const int ix = i % nx, iy = i / nx;
+		if (cnt[size_t(i)] > 0)
+			return {sx[size_t(i)] / cnt[size_t(i)], sy[size_t(i)] / cnt[size_t(i)]};
+		return {x0 + (ix + 0.5) * cell, y0 + (iy + 0.5) * cell};
+	}
+};
+struct Paths
+{
+	std::vector<double> d;   //!< weighted
+	std::vector<double> len; //!< metres along the best path
+	std::vector<int> par;
+};
+Paths dijkstra(const Grid& G, int src)
+{
+	Paths P;
+	const size_t n = G.cnt.size();
+	P.d.assign(n, 1e300), P.len.assign(n, 1e300), P.par.assign(n, -1);
+	using Q = std::pair<double, int>;
+	std::priority_queue<Q, std::vector<Q>, std::greater<Q>> pq;
+	P.d[size_t(src)] = 0, P.len[size_t(src)] = 0;
+	pq.push({0, src});
+	while (!pq.empty())
+	{
+		auto [dd, i] = pq.top();
+		pq.pop();
+		if (dd > P.d[size_t(i)])
+			continue;
+		const int ix = i % G.nx, iy = i / G.nx;
+		for (int oy = -1; oy <= 1; ++oy)
+			for (int ox = -1; ox <= 1; ++ox)
+			{
+				if (!ox && !oy)
+					continue;
+				const int jx = ix + ox, jy = iy + oy;
+				if (jx < 0 || jy < 0 || jx >= G.nx || jy >= G.ny)
+					continue;
+				const int j = jy * G.nx + jx;
+				if (!G.occ[size_t(j)])
+					continue;
+				const double step = (ox && oy ? std::sqrt(2.0) : 1.0) * G.cell;
+				const double nd = dd + step * 0.5 * (G.cost[size_t(i)] + G.cost[size_t(j)]);
+				if (nd < P.d[size_t(j)])
+				{
+					P.d[size_t(j)] = nd;
+					P.len[size_t(j)] = P.len[size_t(i)] + step;
+					P.par[size_t(j)] = i;
+					pq.push({nd, j});
+				}
+			}
+	}
+	return P;
+}
+//! cells from the source of `P` to `to` (both included)
+std::vector<int> pathTo(const Paths& P, int to)
+{
+	std::vector<int> r;
+	for (int i = to; i >= 0; i = P.par[size_t(i)])
+		r.push_back(i);
+	std::reverse(r.begin(), r.end());
+	return r;
+}
+using P2 = std::array<double, 2>;
+double segDist(const P2& p, const P2& a, const P2& b)
+{
+	const double dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy;
+	const double t = L2 > 1e-18 ? std::clamp(((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2, 0.0, 1.0) : 0.0;
+	return std::hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+}
+void dp(const std::vector<P2>& L, size_t i, size_t j, double tol, std::vector<char>& keep)
+{
+	if (j <= i + 1)
+		return;
+	double best = -1;
+	size_t k = i;
+	for (size_t m = i + 1; m < j; ++m)
+	{
+		const double d = segDist(L[m], L[i], L[j]);
+		if (d > best)
+			best = d, k = m;
+	}
+	if (best > tol)
+	{
+		keep[k] = 1;
+		dp(L, i, k, tol, keep);
+		dp(L, k, j, tol, keep);
+	}
+}
+} // namespace
+
+bool profileFromSection(const std::vector<edgecore::SectionPt>& pts, const std::vector<std::array<double, 2>>& picks, edgecore::VecProfile& out,
+                        std::array<double, 2>& origin, std::string& why, double margin, double tol)
+{
+	if (picks.size() < 2)
+	{
+		why = "fewer than 2 points";
+		return false;
+	}
+	double px0 = 1e300, px1 = -1e300, py0 = 1e300, py1 = -1e300;
+	for (const auto& q : picks)
+		px0 = std::min(px0, q[0]), px1 = std::max(px1, q[0]), py0 = std::min(py0, q[1]), py1 = std::max(py1, q[1]);
+	for (int r = 1; r <= 3; ++r)
+	{
+		Grid G;
+		G.cell = 0.01;
+		G.x0 = px0 - margin - 0.05, G.y0 = py0 - margin - 0.3;
+		G.nx = int(std::ceil((px1 + margin + 0.05 - G.x0) / G.cell));
+		G.ny = int(std::ceil((py1 + margin + 0.3 - G.y0) / G.cell));
+		const size_t n = size_t(G.nx) * size_t(G.ny);
+		G.cnt.assign(n, 0), G.sx.assign(n, 0), G.sy.assign(n, 0);
+		for (const auto& q : pts)
+		{
+			const int i = G.at(q.a, q.b);
+			if (i < 0)
+				continue;
+			++G.cnt[size_t(i)], G.sx[size_t(i)] += q.a, G.sy[size_t(i)] += q.b;
+		}
+		// connectivity of a sparse or thin outline: dilated by r cells; the dense middle is cheaper
+		G.occ.assign(n, 0);
+		G.cost.assign(n, 1e9);
+		for (int iy = 0; iy < G.ny; ++iy)
+			for (int ix = 0; ix < G.nx; ++ix)
+			{
+				int dens = 0;
+				bool nearPt = false;
+				for (int oy = -r; oy <= r; ++oy)
+					for (int ox = -r; ox <= r; ++ox)
+					{
+						const int jx = ix + ox, jy = iy + oy;
+						if (jx < 0 || jy < 0 || jx >= G.nx || jy >= G.ny)
+							continue;
+						const int c = G.cnt[size_t(jy * G.nx + jx)];
+						if (c > 0)
+							nearPt = true;
+						if (std::abs(ox) <= 1 && std::abs(oy) <= 1)
+							dens += c;
+					}
+				const size_t i = size_t(iy * G.nx + ix);
+				G.occ[i] = nearPt;
+				G.cost[i] = 1.0 + 4.0 / (1.0 + dens) + (G.cnt[i] ? 0.0 : 2.0);
+			}
+		// the picks on the outline
+		std::vector<int> pc;
+		bool off = false;
+		for (const auto& q : picks)
+		{
+			int best = -1;
+			double bd = 1e300;
+			const int c0 = G.at(q[0], q[1]);
+			if (c0 < 0)
+			{
+				off = true;
+				break;
+			}
+			const int R2 = 4;
+			for (int oy = -R2; oy <= R2; ++oy)
+				for (int ox = -R2; ox <= R2; ++ox)
+				{
+					const int jx = c0 % G.nx + ox, jy = c0 / G.nx + oy;
+					if (jx < 0 || jy < 0 || jx >= G.nx || jy >= G.ny)
+						continue;
+					const int j = jy * G.nx + jx;
+					if (!G.cnt[size_t(j)])
+						continue;
+					const auto c = G.centre(j);
+					const double d = std::hypot(c[0] - q[0], c[1] - q[1]);
+					if (d < bd)
+						bd = d, best = j;
+				}
+			if (best < 0)
+			{
+				off = true;
+				break;
+			}
+			pc.push_back(best);
+		}
+		if (off)
+		{
+			why = "a point is off the section";
+			return false;
+		}
+		// order along the outline: from the pick farthest (along the outline) from the leftmost one
+		size_t left = 0;
+		for (size_t k = 1; k < picks.size(); ++k)
+			if (picks[k][0] < picks[left][0])
+				left = k;
+		const Paths fromLeft = dijkstra(G, pc[left]);
+		bool connected = true;
+		for (int c : pc)
+			connected = connected && fromLeft.d[size_t(c)] < 1e299;
+		if (!connected)
+			continue; // a wider dilation
+		size_t end0 = left;
+		for (size_t k = 0; k < pc.size(); ++k)
+			if (fromLeft.len[size_t(pc[k])] > fromLeft.len[size_t(pc[end0])])
+				end0 = k;
+		std::vector<Paths> from(picks.size());
+		from[end0] = dijkstra(G, pc[end0]);
+		std::vector<size_t> order(picks.size());
+		for (size_t k = 0; k < order.size(); ++k)
+			order[k] = k;
+		std::sort(order.begin(), order.end(), [&](size_t i, size_t j) { return from[end0].len[size_t(pc[i])] < from[end0].len[size_t(pc[j])]; });
+		for (size_t k : order)
+			if (from[k].d.empty())
+				from[k] = dijkstra(G, pc[k]);
+		// the outline as cells, with the fixed vertices (picks) marked
+		std::vector<P2> L;
+		std::vector<char> fixed;
+		auto addCells = [&](const std::vector<int>& cells, bool skipFirst, bool skipLast) {
+			for (size_t m = skipFirst ? 1 : 0; m + (skipLast ? 1 : 0) < cells.size(); ++m)
+				L.push_back(G.centre(cells[m])), fixed.push_back(0);
+		};
+		auto extension = [&](size_t endPick, size_t nextPick) {
+			// beyond an end pick, `margin` along the outline, away from the neighbouring pick
+			const Paths& A = from[endPick];
+			const Paths& B = from[nextPick];
+			const double dAB = B.len[size_t(pc[endPick])];
+			int bestC = -1;
+			double bestB = -1;
+			for (size_t c = 0; c < A.len.size(); ++c)
+				if (A.len[c] >= margin - 1e-9 && A.len[c] <= margin + 2 * G.cell && G.cnt[c] && B.len[c] > dAB + 0.5 * margin && B.len[c] > bestB)
+					bestB = B.len[c], bestC = int(c);
+			return bestC < 0 ? std::vector<int>{} : pathTo(A, bestC);
+		};
+		{
+			std::vector<int> e = extension(order.front(), order[1]);
+			std::reverse(e.begin(), e.end()); // outer end -> the first pick
+			addCells(e, false, true);
+		}
+		for (size_t k = 0; k < order.size(); ++k)
+		{
+			L.push_back(picks[order[k]]), fixed.push_back(1);
+			if (k + 1 < order.size())
+				addCells(pathTo(from[order[k]], pc[order[k + 1]]), true, true);
+		}
+		addCells(extension(order.back(), order[order.size() - 2]), true, false);
+		// simplified between the fixed vertices (and the outer ends)
+		std::vector<char> keep(L.size(), 0);
+		keep.front() = keep.back() = 1;
+		for (size_t m = 0; m < L.size(); ++m)
+			if (fixed[m])
+				keep[m] = 1;
+		for (size_t i = 0, j = 1; j < L.size(); ++j)
+			if (keep[j])
+			{
+				dp(L, i, j, tol, keep);
+				i = j;
+			}
+		std::vector<P2> V;
+		std::vector<char> F;
+		for (size_t m = 0; m < L.size(); ++m)
+			if (keep[m])
+				V.push_back(L[m]), F.push_back(fixed[m]);
+		// a profile needs a shape: flat ground fits anywhere across
+		double dev = 0;
+		for (const auto& q : V)
+			dev = std::max(dev, segDist(q, V.front(), V.back()));
+		if (dev < 0.02)
+		{
+			why = "flat";
+			return false;
+		}
+		origin = picks[order.front()];
+		out = edgecore::VecProfile();
+		out.name = "z rezu";
+		for (size_t m = 0; m < V.size(); ++m)
+		{
+			edgecore::VecVertex vv;
+			vv.x = V[m][0] - origin[0];
+			vv.y = V[m][1] - origin[1];
+			vv.follow = F[m] != 0;
+			out.v.push_back(vv);
+		}
+		return true;
+	}
+	why = "the points are not connected in the section";
+	return false;
 }
 
 } // namespace v2

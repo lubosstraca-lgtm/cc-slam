@@ -75,15 +75,25 @@ private:
 		int seedIdx = 0;                 //!< a station of the clicked stretch (corrections run away from it)
 		QString extraTxt;                //!< kerb height / marking type (info and the result name)
 		QVariantMap extraMeta;           //!< the same for the metadata of the result
+		bool fromSection = false;        //!< profile: from points picked in the section (lines, not a profile object)
 	};
 
 	void onClick(int x, int y);
 	void handlePoint(const edgecore::Vertex& P);
 	void onShortcut(int key);
 
-	void traceNew(const edgecore::Vertex& a, const edgecore::Vertex& b, bool fixedAnchor = false);
-	//! the two cross-sections side by side (at both clicks): the exact points are picked there
-	bool pickSeedInSections(edgecore::Vertex& a, edgecore::Vertex& b);
+	//! several points picked in the section: a profile followed as one object
+	struct SeedProfile
+	{
+		bool on = false;
+		edgecore::VecProfile P;
+		edgecore::Vertex oa{0, 0, 0}, ob{0, 0, 0}; //!< the profile origin at both sections
+	};
+	void traceNew(const edgecore::Vertex& a, const edgecore::Vertex& b, bool fixedAnchor = false, const SeedProfile* sp = nullptr);
+	//! the two cross-sections side by side (at both clicks): the exact points are picked there (one point =
+	//! a line, more points = a profile through them, filled into `sp`)
+	bool pickSeedInSections(edgecore::Vertex& a, edgecore::Vertex& b, SeedProfile* sp = nullptr);
+	void saveProfile(const QString& forcedName = QString()); //!< the current profile (e.g. from the section) into the library
 	void addManualVertex(const edgecore::Vertex& P);
 	void stepOn();          //!< arrow up: follow on at the active end (stepping: a few stations)
 	void dropLastVertex();  //!< arrow down: the last vertex at the active end
@@ -103,6 +113,13 @@ private:
 	void afterEdit(const QString& msg);
 	void zoomTo(size_t a, size_t b);
 	std::vector<std::pair<size_t, size_t>> doubts() const;
+	// a line or a profile alike
+	std::vector<v2::Station>& stRef();
+	void rebuildCur();                              //!< length, pieces (a profile: its cross-sections) after an edit
+	edgecore::Vertex markPos(size_t k) const;       //!< where station k is shown (a profile: its first followed vertex)
+	int nearestStation(const edgecore::Vertex& P, double& dist, int* vertex = nullptr) const;
+	edgecore::Vertex originAt(const edgecore::Vertex& click) const; //!< a profile: its origin for a click on one of its vertices
+	void addProfileStationAt(const edgecore::Vertex& P);           //!< manual mode with a profile
 	QString modeHint() const;
 	void continueAt(const edgecore::Vertex& P);
 	void commit();
@@ -146,6 +163,8 @@ private:
 	int m_stage = 0;                      //!< 0 first click, 1 second click, 2 line active
 	int m_editMode = 0;                   //!< 0 auto, 1 stepping, 2 manual (vertices by hand), 3 editing
 	int m_sel = -1;                       //!< selected vertex (editing)
+	int m_selVi = -1;                     //!< profile: the vertex of the cross-section picked with it
+	QWidget* m_saveRow = nullptr;          //!< "save as a profile" (shown for a profile)
 	std::vector<v2::CornerOption> m_corners; //!< options round the corner being offered (R)
 	bool m_activeFront = true;            //!< the end the arrows and manual vertices work at
 	edgecore::Vertex m_first{0, 0, 0};

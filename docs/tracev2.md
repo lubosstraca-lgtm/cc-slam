@@ -24,6 +24,26 @@ Mračno nemusí mať normály – sklon povrchu sa počíta z bodov rezu. Intenz
 konci posunie bod len čiastočne. Pri profile sa porovnáva napasovaný profil s tým istým profilom posunutým do
 strany, takže znížený obrubník pri vjazde sa sleduje ďalej, ale rovina za koncom obrubníka už nie.
 
+## Etapa D (5. 12.): viac bodov v reze, profil do knižnice, profil s novým ovládaním
+
+- **Viac bodov v reze** (Seed v dvoch rezoch): vľavo sa dá kliknúť ľubovoľný počet bodov (pravý klik = odobrať).
+  Pri 2 a viac bodoch sa z rezu urobí profil: obrys rezu cez body (najkratšia cesta po obsadených bunkách 1 cm,
+  hustejšie lacnejšie; poradie bodov podľa obrysu) + 15 cm za krajnými bodmi, zjednodušený na 1 cm; body sú sledované
+  vrcholy. Rovný rez (odchýlka < 2 cm) sa odmietne – značenie po jednom bode. Vpravo sa profil nájde sám (±30 cm),
+  klik ho posunie (najbližší bod na klik). Sleduje sa ako objekt (`traceProfile`, umiestnenie ±3 cm, bez otočenia),
+  výsledok = línia za každý bod, vrstva LINIE.
+- **Uložiť profil do knižnice…** (tlačidlo pri profile): do spoločnej knižnice s Editorom profilov (aj V1); nabudúce
+  Sledovať = **Profil z knižnice (celý objekt)** a 2 hrubé kliky. V Editore sa dá doplniť premenlivá skupina (vjazd).
+  (Predlohy „Uložený profil“ z V1 majú iný formát – vo V2 nie sú.)
+- **Profil s novým ovládaním**: Krokovanie (↑ ↓ Tab), Manuál (klik = stanica profilu v mieste kliku, bez sledovania),
+  oprava klikom (klik na hociktorý vrchol objektu), neisté úseky (N / V), za rohom (R, 1–3), Úpravy (výber kliknutím na
+  hociktorý vrchol rezu, presun posunie celý prierez, Delete / S / X). Jadro: spoločný `Side` (spôsob merania stanice)
+  pre líniu aj profil – `advanceProfile`, `correctProfileAt`, `profileCornerOptions`, `takeProfileCorner`,
+  `addProfileStation`, `rebuildProfile`.
+- Test `tests/v2/run_profsec_v2.cpp` (päta + vrch obrubníka s výpadkom a rohom): päta aj vrch do 7 mm, výpadok neistý,
+  roh 89,8°, za rohom do 6 mm, krokovanie 3 + 3, stanica ručne, oprava zle posunutého úseku do 7 mm, rovné body odmietnuté.
+  GUI: body z rezu → 11,08 m, roh, N / V; profil z knižnice s krokovaním; presun vrcholu o 5 cm + rozdelenie.
+
 ## Etapa C (5. 12.): neisté úseky, úpravy línie, za rohom
 
 - **Neisté úseky** – v náhľade červené: stanice so slabou zhodou (< min. zhoda + 0,08), nejednoznačnou (výrazné maximum
