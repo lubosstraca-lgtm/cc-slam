@@ -24,6 +24,23 @@ Mračno nemusí mať normály – sklon povrchu sa počíta z bodov rezu. Intenz
 konci posunie bod len čiastočne. Pri profile sa porovnáva napasovaný profil s tým istým profilom posunutým do
 strany, takže znížený obrubník pri vjazde sa sleduje ďalej, ale rovina za koncom obrubníka už nie.
 
+## Etapa B (5. 12.): seed v rezoch, režimy, krokovanie, oprava klikom
+
+- **Seed v dvoch rezoch** (zaškrtávatko v Parametroch): po 2. kliku sa otvoria priečne rezy pri oboch klikoch
+  vedľa seba (farba podľa výšky / intenzity / RGB, prichytenie na roh – päta, hrana); v každom klikneš presne
+  sledovaný bod a línia sa naučí z týchto dvoch bodov (bez hľadania ukotvenia).
+- **Režim** (tlačidlá v paneli alebo klávesy **A** / **K** / **M**):
+  - *Auto* – ako doteraz; **↑** sleduje ďalej od aktívneho konca;
+  - *Krokovanie* – po seede len kliknutý úsek, **↑** = ďalších N staníc (*Krokovanie po*, predvolene 3),
+    **↓** = vráť posledný vrchol, **Tab** = druhý koniec;
+  - *Manuál* – klik len vloží vrchol (nič sa nesleduje), vloží sa k bližšiemu koncu; prepnutím na Auto /
+    Krokovanie a **↑** sa pokračuje (šablóna sa naučí z posledných ručných vrcholov). Ručné vrcholy sa
+    nevyhladzujú (v náhľade žlté).
+  - Aktívny koniec je v náhľade biely.
+- **Oprava klikom** (Auto aj Krokovanie): klik do 60 cm od línie (nie pri konci) = línia sa v mieste kliku nájde
+  znova a sleduje sa smerom od seedu, kým sa nenapojí na pôvodnú (3 stanice do 2 cm); zvyšok ostane.
+  Klik mimo línie sa odmietne. Backspace vráti opravu.
+
 ## Etapa A (5. 12.): značenie zvlášť, výška obrubníka, vyrovnanie
 
 - **Dva nástroje** v jednom DLL: *Sledovanie línií V2* (hrany, rozhrania, nakreslené profily) a *Vodorovné značenie V2*.

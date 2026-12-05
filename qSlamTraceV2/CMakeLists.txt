@@ -31,6 +31,8 @@ if( PLUGIN_STANDARD_QSLAMTRACEV2 )
 			${VEC}/src/EdgeExport.cpp
 			${VEC}/include/ProfileEditor.h
 			${VEC}/src/ProfileEditor.cpp
+			${VEC}/include/ProfileView.h
+			${VEC}/src/ProfileView.cpp
 			${VEC}/include/ArcMeta.h
 	)
 	target_include_directories( ${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/core ${VEC}/include ${VEC}/core )

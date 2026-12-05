@@ -78,6 +78,8 @@ struct Params
 	bool smooth = true;       //!< stations smoothed across the line by their neighbours (noise of sparse clouds)
 	int useCues = 0xF;       //!< bit mask of the cues that may be used (with the mode)
 	double minSupport = 0.3; //!< share of what defined the line (cue weights at the clicks) that must agree at a station
+	int maxStations = -1;    //!< stations added by one following (-1 = no limit, 0 = only the clicked stretch): stepping
+	bool fixedAnchor = false; //!< the clicks are exactly on the line (picked in the cross-sections): no anchor search
 };
 
 //! channels behind the cues: shape (2D), slope, intensity, lightness + 2 colour opponents
@@ -126,6 +128,7 @@ struct Station
 	bool bridged = false;             //!< reached over a gap (not measured)
 	int piece = 0;                    //!< pieces of a dashed line
 	std::vector<double> extra;        //!< profile: offsets of the vertex groups (dx..., dy...)
+	bool manual = false;              //!< placed by hand (not measured, never moved by smoothing)
 };
 
 struct Result
@@ -164,6 +167,22 @@ ClickCheck checkClick(const PointSource& src, const Template& tpl, const Vertex&
 //! order away from the end
 Result extend(const PointSource& src, Template& tpl, const Vertex& end, const Vertex& snapped, bool atFront, const Params& p,
               const std::vector<Vertex>& history = {});
+
+// ------------------------------------------------------------------------------------------------
+// Editing a traced line (stations end to end, travel order = from the back end to the front end)
+
+//! follows on from one end of the line (by p.maxStations at most: stepping); the new stations are
+//! appended at that end. A line without a template (drawn by hand) learns one from its last two vertices.
+//! false + why when nothing could be added.
+bool advance(const PointSource& src, Template& tpl, std::vector<Station>& st, bool atFront, const Params& p, std::string& why);
+
+//! correction by a click near a wrong part of the line: the line is found at the click and followed
+//! again from there towards one end, replacing the old stations until the new ones meet the old line
+//! again (the rest is kept). towardFront: which end the wrong part runs to.
+bool correctAt(const PointSource& src, Template& tpl, std::vector<Station>& st, const Vertex& click, bool towardFront, const Params& p, std::string& why);
+
+//! pieces numbered 0, 1, 2... in travel order (after edits)
+void renumberPieces(std::vector<Station>& st);
 
 // ------------------------------------------------------------------------------------------------
 // A drawn profile (kerb, jersey barrier, guardrail...) followed as one object: the whole polyline is

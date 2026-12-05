@@ -5,6 +5,7 @@
 #include "EdgeExport.h"
 #include "ArcMeta.h"
 #include "ProfileEditor.h"
+#include "ProfileView.h"
 
 // CloudCompare
 #include <ccGLWindowInterface.h>
@@ -16,6 +17,9 @@
 
 // Qt
 #include <QApplication>
+#include <QButtonGroup>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -201,6 +205,29 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	form->addRow(QString::fromUtf8("Sledovať:"), m_what);
 	v->addWidget(m_whatRow);
 	m_whatRow->setVisible(!marking);
+	{
+		auto* row = new QHBoxLayout;
+		row->addWidget(new QLabel(QString::fromUtf8("Režim:")));
+		m_modeGroup = new QButtonGroup(this);
+		const char* names[] = {"Auto (A)", "Krokovanie (K)", "Manuál (M)"};
+		const char* tips[] = {"Sleduje sa celá línia; klik za koncom = pokračovať, klik na zlé miesto = oprava, ↑ = sleduj ďalej.",
+		                      "Sleduje sa len kliknutý úsek; ↑ = ďalších pár staníc, ↓ = vráť posledný vrchol, Tab = druhý koniec.",
+		                      "Klik len vloží vrchol (nič sa nesleduje) – tam, kde sa automatika stratí. Potom Auto / Krokovanie a ↑ pokračuje."};
+		for (int k = 0; k < 3; ++k)
+		{
+			auto* b = new QToolButton;
+			b->setText(QString::fromUtf8(names[k]));
+			b->setToolTip(QString::fromUtf8(tips[k]));
+			b->setCheckable(true);
+			b->setToolButtonStyle(Qt::ToolButtonTextOnly);
+			m_modeGroup->addButton(b, k);
+			row->addWidget(b);
+		}
+		row->addStretch();
+		m_modeGroup->button(0)->setChecked(true);
+		connect(m_modeGroup, &QButtonGroup::idClicked, this, [this](int id) { setEditMode(id); });
+		v->addLayout(row);
+	}
 
 	// profile
 	m_profileBox = new QWidget;
@@ -279,6 +306,12 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	m_pieces = new QCheckBox(QString::fromUtf8("Medzery = samostatné kusy (prerušovaná čiara)"));
 	m_pieces->setToolTip(QString::fromUtf8("Zapnuté: za medzerou začne nový kus (čiarky prerušovanej čiary).\nVypnuté: medzera sa premostí rovnou čiarou."));
 	pf->addRow(m_pieces);
+	m_seedSec = new QCheckBox(QString::fromUtf8("Seed v dvoch rezoch (presná hrana)"));
+	m_seedSec->setToolTip(QString::fromUtf8("Po druhom kliku sa otvoria priečne rezy pri oboch klikoch vedľa seba; v každom klikni presne\n"
+	                                        "sledovaný bod (päta / vrch obrubníka, jedna z dvoch súbežných čiar...)."));
+	pf->addRow(m_seedSec);
+	m_stepCount = spin(1, 50, 3, 0, 1, QString::fromUtf8(" staníc"), QString::fromUtf8("Koľko staníc pridá jedna šípka ↑ v režime Krokovanie."));
+	pf->addRow(QString::fromUtf8("Krokovanie po:"), m_stepCount);
 	m_smooth = new QCheckBox(QString::fromUtf8("Vyhladiť (šum riedkeho mračna)"));
 	m_smooth->setChecked(true);
 	m_smooth->setToolTip(QString::fromUtf8("Stanice sa vyrovnajú krivkou cez susedov (do ±1 m) – odstráni rozptyl bodov ďaleko od trajektórie.\n"
@@ -352,6 +385,8 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	addOverriddenShortcut(Qt::Key_Return);
 	addOverriddenShortcut(Qt::Key_Enter);
 	addOverriddenShortcut(Qt::Key_Backspace);
+	for (int k : {int(Qt::Key_Up), int(Qt::Key_Down), int(Qt::Key_Tab), int(Qt::Key_A), int(Qt::Key_K), int(Qt::Key_M)})
+		addOverriddenShortcut(Qt::Key(k));
 	connect(this, &ccOverlayDialog::shortcutTriggered, this, &TraceV2Tool::onShortcut);
 
 	m_clicker = new slamkit::ClickDetector(this);
@@ -389,6 +424,14 @@ void TraceV2Tool::updateUi()
 	const int w = what();
 	m_profileBox->setVisible(w == W_PROFILE);
 	m_markBox->setVisible(m_kind == K_MARKING);
+	if (m_modeGroup)
+	{
+		for (QAbstractButton* b : m_modeGroup->buttons())
+			b->setEnabled(w != W_PROFILE);
+		if (w == W_PROFILE && m_editMode != 0)
+			setEditMode(0);
+	}
+	m_seedSec->setEnabled(w != W_PROFILE);
 	m_tol->setEnabled(w == W_PROFILE);
 	for (int c = 0; c < v2::CUE_COUNT; ++c)
 		m_cue[c]->setEnabled(w != W_PROFILE);
@@ -415,6 +458,8 @@ void TraceV2Tool::loadSettings()
 	m_both->setChecked(s.value("both", true).toBool());
 	m_pieces->setChecked(s.value("pieces", marking).toBool());
 	m_smooth->setChecked(s.value("smooth", true).toBool());
+	m_seedSec->setChecked(s.value("seedSections", false).toBool());
+	m_stepCount->setValue(s.value("stepCount", 3).toInt());
 	m_profileOut->setCurrentIndex(s.value("profileOut", 1).toInt());
 	m_markOut->setCurrentIndex(s.value("markOut", 2).toInt());
 	const int cues = s.value("cues", 0xF).toInt();
@@ -440,6 +485,8 @@ void TraceV2Tool::saveSettings() const
 	s.setValue("both", m_both->isChecked());
 	s.setValue("pieces", m_pieces->isChecked());
 	s.setValue("smooth", m_smooth->isChecked());
+	s.setValue("seedSections", m_seedSec->isChecked());
+	s.setValue("stepCount", int(m_stepCount->value()));
 	s.setValue("profileOut", m_profileOut->currentIndex());
 	s.setValue("markOut", m_markOut->currentIndex());
 	int cues = 0;
@@ -469,6 +516,7 @@ v2::Params TraceV2Tool::params() const
 	p.both = m_both->isChecked();
 	p.keepGaps = m_pieces->isChecked();
 	p.smooth = m_smooth->isChecked();
+	p.maxStations = m_editMode == 1 ? int(m_stepCount->value()) : -1;
 	p.useCues = 0;
 	for (int c = 0; c < v2::CUE_COUNT; ++c)
 		p.useCues |= m_cue[c]->isChecked() ? (1 << c) : 0;
@@ -665,6 +713,12 @@ void TraceV2Tool::onClick(int x, int y)
 
 void TraceV2Tool::handlePoint(const Vertex& P)
 {
+	const bool profile = what() == W_PROFILE;
+	if (!profile && (m_editMode == 2 || (m_stage == 2 && !m_cur.profile && stations().size() < 2)))
+	{
+		addManualVertex(P);
+		return;
+	}
 	if (m_stage == 0)
 	{
 		m_first = P;
@@ -680,9 +734,27 @@ void TraceV2Tool::handlePoint(const Vertex& P)
 			setInfo(QString::fromUtf8("<font color='#c03030'>Druhý bod je príliš blízko prvého</font> – klikni aspoň 10 cm ďalej po línii."));
 			return;
 		}
-		traceNew(m_first, P);
+		Vertex a = m_first, b = P;
+		if (!profile && m_seedSec->isChecked())
+		{
+			if (!pickSeedInSections(a, b))
+			{
+				m_stage = 0;
+				showPreview();
+				setInfo(QString::fromUtf8("Seed zrušený. Klikni <b>prvý bod</b> na línii."));
+				return;
+			}
+			traceNew(a, b, true);
+			return;
+		}
+		traceNew(a, b);
 		return;
 	}
+	bool handled = false;
+	if (!m_cur.profile && correctNear(P, handled))
+		return;
+	if (handled)
+		return;
 	continueAt(P);
 }
 
@@ -702,16 +774,35 @@ void TraceV2Tool::onShortcut(int key)
 		commit();
 	else if (key == Qt::Key_Backspace)
 		undo();
+	else if (key == Qt::Key_Up)
+		stepOn();
+	else if (key == Qt::Key_Down)
+		dropLastVertex();
+	else if (key == Qt::Key_Tab)
+	{
+		m_activeFront = !m_activeFront;
+		showPreview();
+		setInfo(summary() + QString::fromUtf8("<br>Aktívny koniec: <b>%1</b>").arg(m_activeFront ? QString::fromUtf8("predný") : QString::fromUtf8("zadný")));
+	}
+	else if (key == Qt::Key_A)
+		setEditMode(0);
+	else if (key == Qt::Key_K)
+		setEditMode(1);
+	else if (key == Qt::Key_M)
+		setEditMode(2);
 }
 
 // ------------------------------------------------------------------------------------------- tracing
 
-void TraceV2Tool::traceNew(const Vertex& a, const Vertex& b)
+void TraceV2Tool::traceNew(const Vertex& a, const Vertex& b, bool fixedAnchor)
 {
 	edgecore::PointSource* src = source();
 	if (!src)
 		return;
-	const v2::Params p = params();
+	v2::Params p = params();
+	p.fixedAnchor = fixedAnchor;
+	if (m_editMode == 1)
+		p.maxStations = 0; // stepping: only the clicked stretch, then the arrow
 	QApplication::setOverrideCursor(Qt::WaitCursor);
 	Current C;
 	C.profile = what() == W_PROFILE;
@@ -752,8 +843,17 @@ void TraceV2Tool::traceNew(const Vertex& a, const Vertex& b)
 		return;
 	}
 	C.active = true;
+	// the station of the clicked stretch nearest the first click (corrections run away from it)
+	{
+		const auto& st = C.profile ? C.prof.st : C.line.st;
+		double best = 1e300;
+		for (size_t k = 0; k < st.size(); ++k)
+			if (vdist(st[k].pos, a) < best)
+				best = vdist(st[k].pos, a), C.seedIdx = int(k);
+	}
 	m_undo.clear();
 	m_cur = C;
+	m_activeFront = true;
 	updateExtras();
 	m_stage = 2;
 	showPreview();
@@ -879,6 +979,344 @@ void TraceV2Tool::continueAt(const Vertex& P)
 	updateExtras();
 	showPreview();
 	setInfo(summary());
+}
+
+namespace
+{
+//! length and pieces of a line after an edit
+void refreshLine(v2::Result& R)
+{
+	R.length = 0;
+	int mp = 0;
+	for (size_t k = 0; k < R.st.size(); ++k)
+	{
+		if (k)
+			R.length += vdist(R.st[k].pos, R.st[k - 1].pos);
+		mp = std::max(mp, R.st[k].piece);
+	}
+	R.pieces = mp + 1;
+	R.ok = R.st.size() >= 2;
+}
+} // namespace
+
+QString TraceV2Tool::modeHint() const
+{
+	switch (m_editMode)
+	{
+	case 1:
+		return QString::fromUtf8("Krokovanie: <b>↑</b> = ďalších %1 staníc, <b>↓</b> = vráť vrchol, <b>Tab</b> = druhý koniec").arg(int(m_stepCount->value()));
+	case 2:
+		return QString::fromUtf8("Manuál: klik = vrchol (nesleduje sa), <b>↓</b> = vráť vrchol, <b>A</b> / <b>K</b> = späť na sledovanie");
+	default:
+		return QString::fromUtf8("Auto: klik za koncom = pokračovať, klik na zlé miesto = oprava, <b>↑</b> = sleduj ďalej");
+	}
+}
+
+void TraceV2Tool::setEditMode(int m)
+{
+	m_editMode = std::clamp(m, 0, 2);
+	if (m_modeGroup && m_modeGroup->button(m_editMode))
+		m_modeGroup->button(m_editMode)->setChecked(true);
+	setInfo((m_cur.active ? summary() + "<br>" : QString()) + modeHint());
+}
+
+void TraceV2Tool::addManualVertex(const Vertex& P)
+{
+	v2::Station s;
+	s.pos = P;
+	s.manual = true;
+	s.conf = 1;
+	if (!m_cur.active)
+	{
+		Current C;
+		C.active = true;
+		C.mode = params().mode;
+		C.line.st.push_back(s);
+		m_undo.clear();
+		m_cur = C;
+		m_stage = 2;
+		m_activeFront = true;
+		showPreview();
+		setInfo(QString::fromUtf8("Ručná línia: klikaj ďalšie vrcholy. ") + modeHint());
+		return;
+	}
+	if (m_cur.profile)
+		return;
+	pushUndo();
+	auto& st = m_cur.line.st;
+	// the vertex goes to the nearer end (that one becomes the active end)
+	if (st.size() >= 2)
+		m_activeFront = vdist(P, st.back().pos) <= vdist(P, st.front().pos);
+	const v2::Station& E = m_activeFront ? st.back() : st.front();
+	s.piece = E.piece;
+	Vertex d = m_activeFront ? vsub(P, E.pos) : vsub(E.pos, P);
+	const double n = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+	s.dir = n > 1e-9 ? Vertex{d[0] / n, d[1] / n, d[2] / n} : E.dir;
+	if (st.size() == 1)
+		st.front().dir = s.dir;
+	if (m_activeFront)
+		st.push_back(s);
+	else
+	{
+		st.insert(st.begin(), s);
+		++m_cur.seedIdx;
+	}
+	refreshLine(m_cur.line);
+	updateExtras();
+	showPreview();
+	setInfo(summary() + "<br>" + modeHint());
+}
+
+void TraceV2Tool::stepOn()
+{
+	if (!m_cur.active || m_cur.profile)
+		return;
+	edgecore::PointSource* src = source();
+	if (!src)
+		return;
+	v2::Params p = params();
+	pushUndo();
+	auto& st = m_cur.line.st;
+	const size_t before = st.size();
+	std::string why;
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	const bool ok = v2::advance(*src, m_cur.tpl, st, m_activeFront, p, why);
+	QApplication::restoreOverrideCursor();
+	if (!ok)
+	{
+		m_undo.pop_back();
+		setInfo(summary() + QString::fromUtf8("<br><font color='#c03030'>Ďalej sa nedá: %1</font>").arg(stopText(why) == QString::fromStdString(why) ? whyText(why) : stopText(why)));
+		return;
+	}
+	if (!m_activeFront)
+		m_cur.seedIdx += int(st.size() - before);
+	if (m_cur.mode == v2::MODE_AUTO && m_cur.tpl.ok)
+		m_cur.mode = m_cur.tpl.mode;
+	if (p.smooth)
+		v2::smoothStations(st);
+	(m_activeFront ? m_cur.line.stopFront : m_cur.line.stopBack) = why;
+	refreshLine(m_cur.line);
+	updateExtras();
+	showPreview();
+	setInfo(summary() + "<br>" + modeHint());
+}
+
+void TraceV2Tool::dropLastVertex()
+{
+	if (!m_cur.active || m_cur.profile)
+		return;
+	auto& st = m_cur.line.st;
+	if (st.empty())
+		return;
+	pushUndo();
+	if (m_activeFront)
+		st.pop_back();
+	else
+	{
+		st.erase(st.begin());
+		m_cur.seedIdx = std::max(0, m_cur.seedIdx - 1);
+	}
+	if (st.empty())
+	{
+		discard();
+		setInfo(QString::fromUtf8("Línia zrušená. Klikni <b>prvý bod</b>."));
+		return;
+	}
+	refreshLine(m_cur.line);
+	updateExtras();
+	showPreview();
+	setInfo(summary() + "<br>" + modeHint());
+}
+
+bool TraceV2Tool::correctNear(const Vertex& P, bool& handled)
+{
+	handled = false;
+	auto& st = m_cur.line.st;
+	if (st.size() < 3)
+		return false;
+	// nearest point of the line in plan; at an end (or beyond it) it is a continuation, not a correction
+	size_t k = 0;
+	double best = 1e300;
+	for (size_t j = 0; j < st.size(); ++j)
+	{
+		const double d = std::hypot(st[j].pos[0] - P[0], st[j].pos[1] - P[1]);
+		if (d < best)
+			best = d, k = j;
+	}
+	if (best > 0.6 || k == 0 || k + 1 == st.size())
+		return false;
+	edgecore::PointSource* src = source();
+	if (!src)
+		return false;
+	handled = true;
+	const bool towardFront = int(k) >= m_cur.seedIdx;
+	v2::Params p = params();
+	pushUndo();
+	const size_t before = st.size();
+	std::string why;
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	const bool ok = v2::correctAt(*src, m_cur.tpl, st, P, towardFront, p, why);
+	QApplication::restoreOverrideCursor();
+	if (!ok)
+	{
+		m_undo.pop_back();
+		setInfo(summary() + QString::fromUtf8("<br><font color='#c03030'><b>Oprava sa nedá</b> (%1)</font> – klikni presne na správnu líniu.").arg(whyText(why)));
+		return true;
+	}
+	if (!towardFront)
+		m_cur.seedIdx = std::max(0, m_cur.seedIdx + int(st.size()) - int(before));
+	if (p.smooth)
+		v2::smoothStations(st);
+	refreshLine(m_cur.line);
+	updateExtras();
+	showPreview();
+	setInfo(summary() + QString::fromUtf8("<br>Opravené od kliku smerom k %1 koncu%2. Backspace = vrátiť opravu.")
+	                        .arg(towardFront ? QString::fromUtf8("prednému") : QString::fromUtf8("zadnému"))
+	                        .arg(why == "rejoined" ? QString::fromUtf8(", línia sa napojila na pôvodnú") : QString()));
+	return true;
+}
+
+bool TraceV2Tool::pickSeedInSections(Vertex& a, Vertex& b)
+{
+	edgecore::PointSource* src = source();
+	if (!src)
+		return false;
+	Vertex d = vsub(b, a);
+	d[2] = 0;
+	const double n = std::hypot(d[0], d[1]);
+	if (n < 1e-6)
+		return false;
+	const Vertex dir = {d[0] / n, d[1] / n, 0};
+	const double half = std::max(0.6, 2.0 * m_half->value());
+	const std::vector<edgecore::SectionPt> S[2] = {edgecore::sectionPoints(*src, a, dir, half, 0.03), edgecore::sectionPoints(*src, b, dir, half, 0.03)};
+	QDialog dlg(this);
+	dlg.setWindowTitle(QString::fromUtf8("Seed v reze – klikni sledovaný bod v oboch rezoch"));
+	dlg.resize(1200, 560);
+	auto* v = new QVBoxLayout(&dlg);
+	auto* opts = new QHBoxLayout;
+	opts->addWidget(new QLabel(QString::fromUtf8("Farba bodov:")));
+	auto* colorBy = new QComboBox;
+	colorBy->addItem(QString::fromUtf8("výška"));
+	colorBy->addItem(QString::fromUtf8("intenzita"));
+	colorBy->addItem(QString::fromUtf8("RGB"));
+	colorBy->setCurrentIndex(m_kind == K_MARKING ? 1 : 0);
+	opts->addWidget(colorBy);
+	auto* snapCorner = new QCheckBox(QString::fromUtf8("Prichytiť na roh (päta, hrana)"));
+	snapCorner->setChecked(m_kind != K_MARKING);
+	opts->addWidget(snapCorner);
+	opts->addStretch();
+	v->addLayout(opts);
+	auto* row = new QHBoxLayout;
+	ProfileView* views[2];
+	QLabel* caps[2];
+	bool picked[2] = {false, false};
+	std::array<double, 2> pick[2] = {{0, 0}, {0, 0}};
+	auto fill = [&](int k) {
+		std::vector<ProfileView::Pt> vp;
+		vp.reserve(S[k].size());
+		float lo = 1e30f, hi = -1e30f;
+		for (const auto& q : S[k])
+		{
+			const float val = colorBy->currentIndex() == 1 ? q.i : q.b;
+			lo = std::min(lo, val), hi = std::max(hi, val);
+		}
+		for (const auto& q : S[k])
+		{
+			unsigned c;
+			if (colorBy->currentIndex() == 2)
+				c = (unsigned(q.r) << 16) | (unsigned(q.g) << 8) | unsigned(q.b2);
+			else
+			{
+				const float val = colorBy->currentIndex() == 1 ? q.i : q.b;
+				const double t = hi > lo ? std::clamp(double(val - lo) / double(hi - lo), 0.0, 1.0) : 0.5;
+				if (colorBy->currentIndex() == 1)
+				{
+					const int g = int(40 + 215 * t);
+					c = (unsigned(g) << 16) | (unsigned(g) << 8) | unsigned(g);
+				}
+				else
+				{
+					const double r = std::clamp(1.5 - std::fabs(4 * t - 3), 0.0, 1.0), gg = std::clamp(1.5 - std::fabs(4 * t - 2), 0.0, 1.0),
+					             bb = std::clamp(1.5 - std::fabs(4 * t - 1), 0.0, 1.0);
+					c = (unsigned(r * 255) << 16) | (unsigned(gg * 255) << 8) | unsigned(bb * 255);
+				}
+			}
+			vp.push_back({q.a, q.b, c});
+		}
+		views[k]->setPoints(std::move(vp), false);
+	};
+	for (int k = 0; k < 2; ++k)
+	{
+		auto* col = new QVBoxLayout;
+		caps[k] = new QLabel(QString::fromUtf8("<b>Rez pri %1. kliku</b> – klikni sledovaný bod").arg(k + 1));
+		col->addWidget(caps[k]);
+		views[k] = new ProfileView;
+		views[k]->setMinimumSize(420, 380);
+		col->addWidget(views[k], 1);
+		row->addLayout(col, 1);
+	}
+	v->addLayout(row, 1);
+	for (int k = 0; k < 2; ++k)
+	{
+		fill(k);
+		views[k]->fit();
+		views[k]->hud = QString::fromUtf8("vľavo / vpravo naprieč líniou, hore = výška; koliesko = zoom, ťahanie = posun");
+		views[k]->onClick = [&, k](double u, double w, Qt::MouseButton btn, Qt::KeyboardModifiers) {
+			if (btn != Qt::LeftButton)
+				return;
+			QPointF q(u, w);
+			std::array<double, 2> c{};
+			if (snapCorner->isChecked() && edgecore::sectionCornerFit(S[k], u, w, 0.06, c))
+				q = QPointF(c[0], c[1]);
+			else
+				views[k]->nearestPoint(u, w, 8.0, q);
+			pick[k] = {q.x(), q.y()};
+			picked[k] = true;
+			views[k]->markers = {q};
+			views[k]->update();
+			caps[k]->setText(QString::fromUtf8("<b>Rez pri %1. kliku</b> – vybraný bod %2 / %3 cm").arg(k + 1).arg(q.x() * 100, 0, 'f', 1).arg(q.y() * 100, 0, 'f', 1));
+		};
+	}
+	connect(colorBy, QOverload<int>::of(&QComboBox::currentIndexChanged), &dlg, [&](int) {
+		for (int k = 0; k < 2; ++k)
+			fill(k), views[k]->update();
+	});
+	auto* help = new QLabel(QString::fromUtf8("Oba rezy sú kolmé na smer 1. → 2. klik, pohľad v smere sledovania. Ak bod v jednom reze nevyberieš, "
+	                                          "použije sa rovnaká poloha ako v druhom."));
+	help->setWordWrap(true);
+	v->addWidget(help);
+	auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+	bb->button(QDialogButtonBox::Ok)->setText(QString::fromUtf8("Sledovať"));
+	bb->button(QDialogButtonBox::Cancel)->setText(QString::fromUtf8("Zrušiť"));
+	connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+	connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+	v->addWidget(bb);
+	// GUI test: picks given as "u,v;u,v" (cm) instead of clicks
+	if (const char* tp = std::getenv("SLAMKIT_TRACEV2_TEST_SEEDPICK"))
+	{
+		const QStringList parts = QString(tp).split(';');
+		for (int k = 0; k < 2 && k < parts.size(); ++k)
+		{
+			const QStringList uv = parts[k].split(',');
+			if (uv.size() == 2)
+				views[k]->onClick(uv[0].toDouble() / 100.0, uv[1].toDouble() / 100.0, Qt::LeftButton, Qt::NoModifier);
+		}
+		QTimer::singleShot(std::getenv("SLAMKIT_TRACEV2_TEST_SEEDWAIT") ? atoi(std::getenv("SLAMKIT_TRACEV2_TEST_SEEDWAIT")) : 1500, &dlg, &QDialog::accept);
+	}
+	if (dlg.exec() != QDialog::Accepted || (!picked[0] && !picked[1]))
+		return false;
+	if (!picked[0])
+		pick[0] = pick[1];
+	if (!picked[1])
+		pick[1] = pick[0];
+	Vertex h, up;
+	edgecore::sectionFrame(dir, h, up);
+	auto at = [&](const Vertex& c, const std::array<double, 2>& q) {
+		return Vertex{c[0] + h[0] * q[0] + up[0] * q[1], c[1] + h[1] * q[0] + up[1] * q[1], c[2] + h[2] * q[0] + up[2] * q[1]};
+	};
+	a = at(a, pick[0]);
+	b = at(b, pick[1]);
+	return true;
 }
 
 const std::vector<v2::Station>& TraceV2Tool::stations() const
@@ -1329,13 +1767,19 @@ void TraceV2Tool::showPreview()
 		if (m_stage == 1)
 			addMark(m_first, ccColor::Rgb(255, 255, 0));
 		if (m_cur.active)
-			for (const auto& s : st)
+			for (size_t k = 0; k < st.size(); ++k)
 			{
+				const auto& s = st[k];
 				int best = 0;
 				for (int c = 1; c < v2::CUE_COUNT; ++c)
 					if (s.w[size_t(c)] > s.w[size_t(best)])
 						best = c;
-				addMark(s.pos, s.bridged ? ccColor::Rgb(150, 150, 150) : kCueColor[best]);
+				// the active end white (arrows, manual vertices work there), hand-placed vertices yellow
+				const bool activeEnd = !m_cur.profile && st.size() >= 1 && k == (m_activeFront ? st.size() - 1 : 0);
+				addMark(s.pos, activeEnd ? ccColor::Rgb(255, 255, 255)
+				               : s.manual ? ccColor::Rgb(255, 230, 0)
+				               : s.bridged ? ccColor::Rgb(150, 150, 150)
+				                           : kCueColor[best]);
 			}
 		m_prevMarks->showColors(true);
 	}
@@ -1355,6 +1799,10 @@ QString TraceV2Tool::stopText(const std::string& s)
 		return QString::fromUtf8("max. dĺžka");
 	if (s == "start")
 		return QString::fromUtf8("len jedným smerom");
+	if (s == "steps")
+		return QString::fromUtf8("krokovanie (↑ ďalej)");
+	if (s.empty())
+		return QString::fromUtf8("ručne");
 	return QString::fromStdString(s);
 }
 
@@ -1462,6 +1910,10 @@ void TraceV2Tool::runTestScript()
 		m_gap->setValue(atof(g));
 	if (const char* pc = std::getenv("SLAMKIT_TRACEV2_TEST_PIECES"))
 		m_pieces->setChecked(atoi(pc) != 0);
+	if (const char* ss = std::getenv("SLAMKIT_TRACEV2_TEST_SEEDSEC"))
+		m_seedSec->setChecked(atoi(ss) != 0);
+	if (const char* sc = std::getenv("SLAMKIT_TRACEV2_TEST_STEPS"))
+		m_stepCount->setValue(atoi(sc));
 	// _PROFILE = "name|text of the profile (lines separated by /)", _PROFILE_OUT = output index
 	if (const char* pr = std::getenv("SLAMKIT_TRACEV2_TEST_PROFILE"))
 	{
@@ -1476,20 +1928,34 @@ void TraceV2Tool::runTestScript()
 	}
 	if (const char* po = std::getenv("SLAMKIT_TRACEV2_TEST_PROFILE_OUT"))
 		m_profileOut->setCurrentIndex(atoi(po));
-	std::vector<Vertex> clicks;
+	// steps: "x,y,z" = a click, "key:Up|Down|Tab|Enter|Esc|Backspace" = a key, "mode:0|1|2" = auto / stepping / manual
+	int delay = 800;
 	if (const char* c = std::getenv("SLAMKIT_TRACEV2_TEST_CLICKS"))
 		for (const QString& part : QString(c).split(';', Qt::SkipEmptyParts))
 		{
-			const QStringList xyz = part.split(',');
-			if (xyz.size() == 3)
-				clicks.push_back({xyz[0].toDouble(), xyz[1].toDouble(), xyz[2].toDouble()});
+			if (part.startsWith("key:"))
+			{
+				const QString k = part.mid(4);
+				const int key = k == "Up" ? Qt::Key_Up : k == "Down" ? Qt::Key_Down : k == "Tab" ? Qt::Key_Tab : k == "Enter" ? Qt::Key_Return
+				                : k == "Esc"                                                                    ? Qt::Key_Escape
+				                                                                                                : Qt::Key_Backspace;
+				QTimer::singleShot(delay, this, [this, key]() { onShortcut(key); });
+			}
+			else if (part.startsWith("mode:"))
+			{
+				const int m = part.mid(5).toInt();
+				QTimer::singleShot(delay, this, [this, m]() { setEditMode(m); });
+			}
+			else
+			{
+				const QStringList xyz = part.split(',');
+				if (xyz.size() != 3)
+					continue;
+				const Vertex P = {xyz[0].toDouble(), xyz[1].toDouble(), xyz[2].toDouble()};
+				QTimer::singleShot(delay, this, [this, P]() { handlePoint(P); });
+			}
+			delay += 1200;
 		}
-	int delay = 800;
-	for (const Vertex& P : clicks)
-	{
-		QTimer::singleShot(delay, this, [this, P]() { handlePoint(P); });
-		delay += 1200;
-	}
 	// _ZOOM = "x0,y0,x1,y1": the view on this box with the cloud in its colours (to look at the preview)
 	if (const char* z = std::getenv("SLAMKIT_TRACEV2_TEST_ZOOM"))
 	{

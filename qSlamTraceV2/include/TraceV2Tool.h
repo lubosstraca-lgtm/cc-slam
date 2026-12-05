@@ -72,6 +72,7 @@ private:
 		v2::Mode mode = v2::MODE_AUTO;
 		QString profileName;
 		std::vector<std::string> notes; //!< continuations refused etc. (for the info)
+		int seedIdx = 0;                 //!< a station of the clicked stretch (corrections run away from it)
 		QString extraTxt;                //!< kerb height / marking type (info and the result name)
 		QVariantMap extraMeta;           //!< the same for the metadata of the result
 	};
@@ -80,7 +81,16 @@ private:
 	void handlePoint(const edgecore::Vertex& P);
 	void onShortcut(int key);
 
-	void traceNew(const edgecore::Vertex& a, const edgecore::Vertex& b);
+	void traceNew(const edgecore::Vertex& a, const edgecore::Vertex& b, bool fixedAnchor = false);
+	//! the two cross-sections side by side (at both clicks): the exact points are picked there
+	bool pickSeedInSections(edgecore::Vertex& a, edgecore::Vertex& b);
+	void addManualVertex(const edgecore::Vertex& P);
+	void stepOn();          //!< arrow up: follow on at the active end (stepping: a few stations)
+	void dropLastVertex();  //!< arrow down: the last vertex at the active end
+	void pushUndo() { m_undo.push_back(m_cur); }
+	bool correctNear(const edgecore::Vertex& P, bool& handled);
+	void setEditMode(int m);
+	QString modeHint() const;
 	void continueAt(const edgecore::Vertex& P);
 	void commit();
 	void discard();
@@ -121,6 +131,8 @@ private:
 	std::vector<Current> m_undo;          //!< states of the current line before each change
 	std::vector<unsigned> m_done;         //!< committed holders (Backspace removes the last one)
 	int m_stage = 0;                      //!< 0 first click, 1 second click, 2 line active
+	int m_editMode = 0;                   //!< 0 auto, 1 stepping, 2 manual (vertices by hand)
+	bool m_activeFront = true;            //!< the end the arrows and manual vertices work at
 	edgecore::Vertex m_first{0, 0, 0};
 	unsigned m_groupID = 0;
 	int m_counter = 0;
@@ -155,6 +167,9 @@ private:
 	QCheckBox* m_both = nullptr;
 	QCheckBox* m_pieces = nullptr;
 	QCheckBox* m_smooth = nullptr;
+	QCheckBox* m_seedSec = nullptr;
+	QDoubleSpinBox* m_stepCount = nullptr;
+	class QButtonGroup* m_modeGroup = nullptr;
 	QCheckBox* m_cue[v2::CUE_COUNT] = {nullptr, nullptr, nullptr, nullptr};
 	QComboBox* m_intField = nullptr;
 	QLabel* m_info = nullptr;

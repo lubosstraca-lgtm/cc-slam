@@ -623,6 +623,11 @@ Follow follow(const Vertex& start, const Vertex& dirIn, const Params& p, int pie
 	};
 	while (len < p.maxLength)
 	{
+		if (p.maxStations >= 0 && int(R.st.size()) >= p.maxStations)
+		{
+			R.stop = "steps";
+			break;
+		}
 		const auto [c, dir] = predict(s);
 		const double gate = p.search * (1.0 + s / 0.5);
 		const Match M = probe(c, dir, gate, p.minConf);
@@ -907,12 +912,14 @@ void smoothStations(std::vector<Station>& st)
 	auto sameRun = [&](size_t a, size_t b) {
 		const size_t lo = std::min(a, b), hi = std::max(a, b);
 		for (size_t k = lo + 1; k <= hi; ++k)
-			if (st[k].piece != st[lo].piece || st[k].bridged)
+			if (st[k].piece != st[lo].piece || st[k].bridged || st[k].manual)
 				return false;
-		return true;
+		return !st[lo].manual;
 	};
 	for (size_t k = 0; k < n; ++k)
 	{
+		if (st[k].manual)
+			continue;
 		if (st[k].bridged && k + 1 < n && !sameRun(k, k + 1))
 			continue;
 		// neighbours within 1 m along the run (at most 4 each side)
@@ -1321,6 +1328,8 @@ Template learn(const PointSource& src, const Vertex& a, const Vertex& b, const P
 		}
 	if (debugOn())
 		fprintf(stderr, "learn: spacing %.4f cell %.4f slab %.3f mode %d kStep %d stepH %.3f faceH %.3f shiftA %.4f shiftB %.4f\n", T.spacing, T.cell, T.slab, int(mode), kStep, stepH, faceH, shiftA, shiftB);
+	if (p.fixedAnchor)
+		shiftA = shiftB = 0; // picked exactly in the cross-sections
 	T.anchorA = shiftA, T.anchorB = shiftB;
 	if (std::fabs(shiftA) > 1e-9 || std::fabs(shiftB) > 1e-9)
 	{
@@ -1597,6 +1606,255 @@ Result extend(const PointSource& src, Template& tpl, const Vertex& end, const Ve
 	finish(R, T);
 	R.ok = R.st.size() >= 1;
 	return R;
+}
+
+// ------------------------------------------------------------------------------------- editing
+
+namespace
+{
+void renumber(std::vector<Station>& st)
+{
+	std::vector<int> orig(st.size());
+	for (size_t k = 0; k < st.size(); ++k)
+		orig[k] = st[k].piece;
+	int cur = 0;
+	for (size_t k = 0; k < st.size(); ++k)
+	{
+		if (k && orig[k] != orig[k - 1])
+			++cur;
+		st[k].piece = cur;
+	}
+}
+
+//! a template for a line drawn by hand: learned from its last two vertices at that end
+bool ensureTemplate(const PointSource& src, Template& tpl, const std::vector<Station>& st, bool atFront, const Params& p, std::string& why)
+{
+	if (tpl.ok)
+		return true;
+	if (st.size() < 2)
+	{
+		why = "too short";
+		return false;
+	}
+	// the last stretch of at least 20 cm at that end, in the travel order of the line
+	const size_t e = atFront ? st.size() - 1 : 0;
+	size_t o = e;
+	for (size_t j = 1; j < st.size(); ++j)
+	{
+		o = atFront ? e - j : j;
+		if (norm(sub(st[o].pos, st[e].pos)) >= 0.2)
+			break;
+	}
+	Vertex a = st[o].pos, b = st[e].pos;
+	if (!atFront)
+		std::swap(a, b); // learn in the travel order (a -> b towards the front)
+	Params q = p;
+	q.fixedAnchor = true; // the vertices are on the line
+	tpl = learn(src, a, b, q);
+	if (!tpl.ok)
+	{
+		why = tpl.error;
+		return false;
+	}
+	return true;
+}
+} // namespace
+
+void renumberPieces(std::vector<Station>& st)
+{
+	renumber(st);
+}
+
+bool advance(const PointSource& src, Template& tpl, std::vector<Station>& st, bool atFront, const Params& p, std::string& why)
+{
+	if (st.empty())
+	{
+		why = "no line";
+		return false;
+	}
+	if (!ensureTemplate(src, tpl, st, atFront, p, why))
+		return false;
+	const Template T = atFront ? tpl : tpl.mirrored();
+	Template Tw = T;
+	const Station& E = atFront ? st.back() : st.front();
+	Vertex dir = atFront ? E.dir : mul(E.dir, -1);
+	if (st.size() >= 2)
+	{
+		const Station& F = atFront ? st[st.size() - 2] : st[1];
+		if (norm(sub(E.pos, F.pos)) > 0.05)
+			dir = unit(sub(E.pos, F.pos));
+	}
+	std::vector<Vertex> hist;
+	if (atFront)
+		for (size_t k = 0; k + 1 < st.size(); ++k)
+			hist.push_back(st[k].pos);
+	else
+		for (size_t k = st.size(); k-- > 1;)
+			hist.push_back(st[k].pos);
+	Follow F = followLine(src, Tw, E.pos, dir, p, 0, hist);
+	if (F.st.empty())
+	{
+		why = F.stop.empty() ? "end" : F.stop;
+		return false;
+	}
+	const int endPiece = E.piece;
+	if (atFront)
+		for (Station s : F.st)
+		{
+			s.piece += endPiece;
+			st.push_back(s);
+		}
+	else
+	{
+		// reversed into the travel order; a gap flag means "a gap before the station" in travel order, so it
+		// moves to the next station (the old end gets the flag of the first new one)
+		std::vector<Station> add;
+		bool gapBefore = false;
+		for (auto it = F.st.rbegin(); it != F.st.rend(); ++it)
+		{
+			Station s = *it;
+			const bool g = s.bridged;
+			s.dir = mul(s.dir, -1);
+			s.piece = endPiece - s.piece; // the nearest new stations continue the end's piece (renumbered below)
+			s.bridged = gapBefore;
+			gapBefore = g;
+			add.push_back(s);
+		}
+		st.front().bridged = gapBefore;
+		st.insert(st.begin(), add.begin(), add.end());
+	}
+	renumber(st);
+	for (int c = 0; c < CUE_COUNT; ++c)
+		tpl.rel[size_t(c)] = 0.5f * (tpl.rel[size_t(c)] + Tw.rel[size_t(c)]);
+	why = F.stop;
+	return true;
+}
+
+bool correctAt(const PointSource& src, Template& tpl, std::vector<Station>& st, const Vertex& click, bool towardFront, const Params& p, std::string& why)
+{
+	if (st.size() < 2)
+	{
+		why = "too short";
+		return false;
+	}
+	// the station nearest the click (in plan)
+	size_t k = 0;
+	double best = 1e300;
+	for (size_t j = 0; j < st.size(); ++j)
+	{
+		const double d = std::hypot(st[j].pos[0] - click[0], st[j].pos[1] - click[1]);
+		if (d < best)
+			best = d, k = j;
+	}
+	if (!ensureTemplate(src, tpl, st, towardFront, p, why))
+		return false;
+	// seen in the direction of the correction
+	std::vector<Station> work = st;
+	if (!towardFront)
+	{
+		std::vector<bool> f(work.size());
+		for (size_t j = 0; j < work.size(); ++j)
+			f[j] = work[j].bridged;
+		for (size_t j = 0; j < work.size(); ++j)
+			work[j].bridged = j + 1 < work.size() ? f[j + 1] : false;
+		std::reverse(work.begin(), work.end());
+		for (Station& s : work)
+			s.dir = mul(s.dir, -1);
+		k = st.size() - 1 - k;
+	}
+	Template T = towardFront ? tpl : tpl.mirrored();
+	// the direction from the good part before (the station at the click may itself be the wrong one)
+	Vertex dir = k > 0 ? work[k - 1].dir : work[k].dir;
+	for (size_t j = k; j-- > 0;)
+		if (norm(sub(click, work[j].pos)) > 0.3)
+		{
+			Vertex d = sub(click, work[j].pos);
+			d[2] = 0;
+			if (norm(d) > 1e-6)
+				dir = unit(d);
+			break;
+		}
+	const Geometry G = geometryOf(T);
+	const Match M = matchAt(src, T, click, dir, std::max(0.05, 2 * p.search), p, G);
+	if (!M.good)
+	{
+		why = M.noPoints ? "no points at the click" : "the click does not match the line";
+		return false;
+	}
+	Vertex h, v;
+	edgecore::sectionFrame(dir, h, v);
+	Station s0 = work[k];
+	s0.pos = add(click, add(mul(h, M.da), mul(v, M.db)));
+	s0.conf = M.conf, s0.w = M.w, s0.bridged = false, s0.manual = false;
+	std::vector<Vertex> hist;
+	for (size_t j = 0; j < k; ++j)
+		hist.push_back(work[j].pos);
+	Params q = p;
+	if (q.maxStations < 0)
+		q.maxStations = 400;
+	Follow F = followLine(src, T, s0.pos, dir, q, 0, hist);
+	// where the new stations meet the old remainder again (3 in a row within 2 cm)
+	std::vector<Vertex> oldRest;
+	for (size_t j = k + 1; j < work.size(); ++j)
+		oldRest.push_back(work[j].pos);
+	auto distToOld = [&](const Vertex& q2, size_t& at) {
+		double bd = 1e300;
+		for (size_t j = 0; j + 1 < oldRest.size(); ++j)
+		{
+			const Vertex ab = sub(oldRest[j + 1], oldRest[j]);
+			const double L2 = dot(ab, ab);
+			const double t = L2 > 1e-12 ? std::clamp(dot(sub(q2, oldRest[j]), ab) / L2, 0.0, 1.0) : 0.0;
+			const double d = norm(sub(q2, add(oldRest[j], mul(ab, t))));
+			if (d < bd)
+				bd = d, at = j + 1;
+		}
+		return bd;
+	};
+	size_t joinNew = F.st.size(), joinOld = oldRest.size();
+	int run = 0;
+	for (size_t j = 0; j < F.st.size(); ++j)
+	{
+		size_t at = 0;
+		if (!oldRest.empty() && distToOld(F.st[j].pos, at) < 0.02)
+		{
+			if (++run >= 3)
+			{
+				joinNew = j + 1;
+				joinOld = at;
+				break;
+			}
+		}
+		else
+			run = 0;
+	}
+	std::vector<Station> out(work.begin(), work.begin() + std::ptrdiff_t(k));
+	s0.piece = work[k].piece;
+	out.push_back(s0);
+	for (size_t j = 0; j < joinNew; ++j)
+	{
+		Station s = F.st[j];
+		s.piece += work[k].piece;
+		out.push_back(s);
+	}
+	for (size_t j = k + 1 + joinOld; j < work.size(); ++j)
+		out.push_back(work[j]);
+	if (!towardFront)
+	{
+		// back to the travel order: the gap before a station (in the reversed order) is the gap before
+		// the previous one in travel order
+		std::vector<bool> f(out.size());
+		for (size_t j = 0; j < out.size(); ++j)
+			f[j] = out[j].bridged;
+		for (size_t j = 0; j < out.size(); ++j)
+			out[j].bridged = j + 1 < out.size() ? f[j + 1] : false;
+		std::reverse(out.begin(), out.end());
+		for (Station& s : out)
+			s.dir = mul(s.dir, -1);
+	}
+	st.swap(out);
+	renumber(st);
+	why = joinNew < F.st.size() || joinOld < oldRest.size() ? "rejoined" : F.stop;
+	return true;
 }
 
 // ------------------------------------------------------------------------------------- profile
