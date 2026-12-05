@@ -1,4 +1,4 @@
-# SLAM vectorization - edges, shapes, rooms, openings, lines, sections, pipes, deviations, DXF export
+# SLAM vectorization - edges, shapes, rooms, openings, lines, sections, pipes, deviations, terrain breaklines, DXF export
 option( PLUGIN_STANDARD_QSLAMVECTOR "Install qSlamVector plugin" ON )
 
 if( PLUGIN_STANDARD_QSLAMVECTOR )
@@ -20,6 +20,8 @@ if( PLUGIN_STANDARD_QSLAMVECTOR )
 			${CMAKE_CURRENT_SOURCE_DIR}/include/ProfileEditor.h
 			${CMAKE_CURRENT_SOURCE_DIR}/src/ProfileEditor.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/include/ArcMeta.h
+			${CMAKE_CURRENT_SOURCE_DIR}/include/BreakTool.h
+			${CMAKE_CURRENT_SOURCE_DIR}/src/BreakTool.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/core/EdgeCore.h
 			${CMAKE_CURRENT_SOURCE_DIR}/core/EdgeCore.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/core/EdgeDxf.h
@@ -32,6 +34,8 @@ if( PLUGIN_STANDARD_QSLAMVECTOR )
 			${CMAKE_CURRENT_SOURCE_DIR}/core/WireCore.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/core/ProfileCore.h
 			${CMAKE_CURRENT_SOURCE_DIR}/core/ProfileCore.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/core/BreakCore.h
+			${CMAKE_CURRENT_SOURCE_DIR}/core/BreakCore.cpp
 	)
 	target_include_directories( ${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/core )
 

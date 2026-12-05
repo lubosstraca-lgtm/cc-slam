@@ -60,6 +60,11 @@ const LayerDef kLayers[] = {{"HRANY", "Hrany (priesečníky rovín)", 1},
                             {"PODORYS", "Pôdorys podlažia", 2},
                             {"REZY", "Rezy (digitalizované v profile)", 210},
                             {"KOTY", "Výškové kóty (body s textom)", 7},
+                            {"HRANA_SVAHU", "Terénne hrany: horná hrana svahu", 1},
+                            {"PATA_SVAHU", "Terénne hrany: päta svahu", 5},
+                            {"PRIEKOPA_OS", "Terénne hrany: os priekopy", 4},
+                            {"HREBEN", "Terénne hrany: hrebeň", 30},
+                            {"UDOLNICA", "Terénne hrany: údolnica", 3},
                             {"INE", "Ostatné polylínie", 7}};
 
 QString layerOf(const ccHObject* o)

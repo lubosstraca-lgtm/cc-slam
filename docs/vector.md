@@ -1,7 +1,7 @@
 # SLAM vektorizácia – plugin pre CloudCompare
 
 Vektorizácia SLAM mračien: hrany, útvary, miestnosti, otvory, pôdorys, línie, rezy, kóty, potrubia,
-odchýlky od roviny a export do DXF. Do 30. 11. 2026 bola súčasťou pluginu SLAM normály.
+odchýlky od roviny, terénne hrany a export do DXF. Do 30. 11. 2026 bola súčasťou pluginu SLAM normály.
 
 Mračno musí mať normály (plugin [SLAM normály](normals.md)). Terén pre hranu stena–terén a kóty
 berie z `Classification` = 2 (plugin [SLAM terén](ground.md), TreeSeg) alebo zo staršieho poľa
@@ -19,6 +19,7 @@ V menu *Plugins → SLAM vektorizácia* sú:
 | **Sledovanie línie, rezy, kóty** | automatické / ručné línie, rez s profilom, výškové kóty |
 | **Potrubia a valce** | os valca s priemerom |
 | **Odchýlky od roviny** | farebná mapa odchýlok + protokol |
+| **Terénne hrany…** | automaticky horná hrana a päta svahu, os priekopy, hrebeň, údolnica (nepotrebuje normály) |
 | **Lišta Orez výšky** | zobrazí / skryje lištu orezu (skryje strechu / strop vo všetkých mračnách, kým ho nevypneš) |
 | **Export do DXF…** | všetky výsledky do DXF s vrstvami |
 
@@ -278,12 +279,63 @@ Výsledky sú v DB strome v skupine **SLAM – <mračno>**, rozdelené do podvrs
 (HRANY, LINIE, ZNACENIE, PROFILY, POTRUBIA, STLPY, KOTY…). V paneli **SLAM** je sekcia **Vrstvy výsledkov** –
 počet objektov a vypínač každej vrstvy naraz vo všetkých skupinách. Vypnutá vrstva sa neexportuje do DXF.
 
+## Terénne hrany
+
+Automatická detekcia a vektorizácia terénnych zlomov: **horná hrana svahu** a **päta svahu** (násypy, zárezy,
+okraje priekop), **os priekopy**, na prírodnom teréne **hrebeň** a **údolnica**. Výsledok sú 3D polylínie.
+Malé výškové zmeny (obrubníky, koľaje, terénne vlny) sa ignorujú. Normály netreba.
+
+**Vstup**: terén v mračne – `Classification` = 2 z pluginu [SLAM terén](ground.md) (alebo staršie `SN Ground`).
+Hrany sa hľadajú len v teréne, preto **svahy strmšie ako *Max. sklon terénu*** v SLAM teréne (predvolene 40°)
+**nie sú terén** a hrana cez ne nevznikne – pre násypy 1:1 a strmšie zvýš pri klasifikácii terénu max. sklon.
+
+Vyber mračno → *SLAM → Vektorizácia → Terénne hrany…* (aj *Plugins → SLAM vektorizácia*, lišta a panel SLAM):
+
+| Parameter | Cesta / železnica | Prírodný terén | Význam |
+|---|---|---|---|
+| Bunka modelu | 0,05 m | 0,20 m | mriežka modelu terénu; pri veľkom území sa zväčší sama (max. ~30 mil. buniek) |
+| Mierka zlomu σ | 0,25 m | 1,0 m | čo je ešte hrana: ostrá hrana násypu 0,2–0,3 m, zaoblený terén 1–2 m |
+| Min. výška hrany Δh | 0,30 m | 0,50 m | o koľko sa terén za hranou odkloní od pokračovania druhej strany; pri priekope a údolnici hĺbka, pri hrebeni výška |
+| Min. zmena sklonu | 10° | 10° | rozdiel sklonov po oboch stranách hrany |
+| Min. dĺžka | 2 m | 5 m | kratšie úseky sa zahodia |
+| Max. medzera | 1 m | 2 m | medzera v teréne (tieň stĺpa, auto) do tejto šírky sa premostí, ak súhlasí smer aj typ |
+| Zjednodušenie | 3 cm | 5 cm | vrchol pribudne, kde sa hrana odchýli viac (Douglas-Peucker v 3D) |
+
+Prahy sú predbežné – doladia sa po testovaní na reálnych dátach. **Typy hrán** sa dajú vypnúť. Voľba
+*Mračno krivosti* pridá mriežku modelu terénu s poľom *Krivost napriec* (záporná = vypuklý zlom, kladná =
+vydutý) na ladenie prahov.
+
+Postup:
+1. **Model terénu**: v každej bunke priemer spodnej polovice bodov terénu (potláča trávu). Uzavreté diery užšie
+   ako 0,5 m sa vyplnia, väčšie (auto, budova) a okraj dát ostanú bez hrán.
+2. **Vyhladenie** v mierke σ a **krivosť napriec** hranou (vlastné číslo Hessovej matice s najväčšou absolútnou
+   hodnotou): záporná = horná hrana / hrebeň, kladná = päta / priekopa / údolnica.
+3. **Hrany**: maximum krivosti naprieč (poloha s presnosťou pod bunku), dva prahy odvodené z min. zmeny sklonu,
+   stenčenie na čiaru, spojenie úsekov cez medzery.
+4. **Filter významnosti**: každých 0,5 m priečny profil na nevyhladenom modeli – sklon po oboch stranách,
+   zmena sklonu a výška hrany. Úsek ostane, len kde sú splnené obe podmienky; kratšie výpadky do *max.
+   medzery* sa premostia.
+5. **Typ** z profilu: vypuklý zlom = horná hrana, alebo hrebeň (obe strany klesajú); vydutý = päta, alebo
+   priekopa (obe strany stúpajú a aspoň na jednej sa do 2,5 m svah skončí), inak údolnica.
+6. **Výška vrcholov**: medián modelu terénu v okolí 10 cm, vyhladený pozdĺž čiary (~0,5 m).
+
+Výsledok je skupina **SLAM – mračno – terénne hrany** s podvrstvami podľa vrstiev DXF (vypínajú sa aj v paneli
+SLAM, *Vrstvy výsledkov*); v názve čiary je dĺžka a Δh. Nové spustenie na tom istom mračne predošlú skupinu skryje
+(neexportuje sa), nezmaže. Otvorí sa
+okno **revízie**: zoznam hrán (typ, dĺžka, Δh, zlom), klik = výber a priblíženie v 3D, **Prijať** (hrubšia čiara,
+ďalšia v poradí), **Zamietnuť** (zmaže, aj kláves Delete), **Zmeniť typ**, **Spojiť** (dve hrany rovnakého typu,
+najbližšie konce) a **Export do DXF…**. Rozdelenie čiary klikom a predĺženie sledovaním línie zatiaľ nie sú.
+
+Vrstvy DXF: HRANA_SVAHU, PATA_SVAHU, PRIEKOPA_OS, HREBEN, UDOLNICA (aj v hlavnom *Export do DXF…* a v DGN
+exporte, kde sa priradia hladinám seedu).
+
 ## Spojenie rohov a export DXF
 
 - **Spojiť rohy**: konce susedných hrán sa predĺžia / skrátia do spoločného rohu (do 0,5 m) a spoja sa do
   súvislých polylínií. Pôvodné hrany sa skryjú (odstránenie výsledku ich vráti).
 - **Export DXF…**: DXF R12 v globálnych súradniciach, vrstvy HRANY, OBRYS_DOLE, OBRYS_HORE, ZVISLE_HRANY,
-  OTVORY, LINIE, POTRUBIA, PODORYS, REZY, KOTY; 3D alebo 2D pôdorys. **Čistá topológia**: konce čiar bližšie
+  OTVORY, LINIE, POTRUBIA, PODORYS, REZY, KOTY, terénne hrany (HRANA_SVAHU, PATA_SVAHU, PRIEKOPA_OS, HREBEN,
+  UDOLNICA); 3D alebo 2D pôdorys. **Čistá topológia**: konce čiar bližšie
   ako tolerancia (3 cm) sa zlúčia do jedného bodu a konce pri inej čiare sa na ňu presunú (T-spoj) – výkres
   bez medzier a presahov. Skryté objekty sa neexportujú.
 

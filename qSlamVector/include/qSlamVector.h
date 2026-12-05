@@ -13,7 +13,7 @@ class Index;
 }
 
 //! SLAM vectorization: edges, shapes, rooms, openings, floor plans, line tracing, sections, spot
-//! heights, pipes, plane deviations, permanent height clip and DXF export (split from SLAM normals)
+//! heights, pipes, plane deviations, terrain breaklines, permanent height clip and DXF export (split from SLAM normals)
 class qSlamVector : public QObject, public ccStdPluginInterface
 {
 	Q_OBJECT
@@ -34,6 +34,7 @@ private:
 	QAction* m_lineAction = nullptr;  //!< Sledovanie línie, rezy, kóty
 	QAction* m_pipeAction = nullptr;  //!< Potrubia a valce
 	QAction* m_devAction = nullptr;   //!< Odchýlky od roviny
+	QAction* m_breakAction = nullptr; //!< Terénne hrany (automatic terrain breaklines)
 	QAction* m_clipAction = nullptr;  //!< permanent height clip
 	QAction* m_dxfAction = nullptr;
 	EdgeTool* m_edgeTool = nullptr;

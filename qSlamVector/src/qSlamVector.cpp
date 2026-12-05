@@ -1,6 +1,7 @@
 #include "qSlamVector.h"
 #include "SlamUi.h"
 
+#include "BreakTool.h"
 #include "BuildInfo.h"
 #include "CloudUtil.h"
 #include "EdgeCore.h"
@@ -59,7 +60,7 @@ void qSlamVector::onNewSelection(const ccHObject::Container& selectedEntities)
 			hasCloud = true;
 			break;
 		}
-	for (QAction* a : {m_edgeAction, m_lineAction, m_pipeAction, m_devAction})
+	for (QAction* a : {m_edgeAction, m_lineAction, m_pipeAction, m_devAction, m_breakAction})
 		if (a)
 			a->setEnabled(hasCloud);
 }
@@ -85,6 +86,20 @@ QList<QAction*> qSlamVector::getActions()
 		m_devAction->setToolTip("Klik na stenu / podlahu → farebná mapa odchýlok od roviny + protokol");
 		m_devAction->setIcon(QIcon(QStringLiteral(":/CC/plugin/qSlamVector/images/dev.png")));
 		connect(m_devAction, &QAction::triggered, this, [this]() { doEdgeTool(EdgeTool::F_DEV); });
+		m_breakAction = new QAction("Terénne hrany…", this);
+		m_breakAction->setToolTip("Automatické terénne hrany z terénu (Classification = 2): horná hrana a päta svahu, os priekopy,\n"
+		                          "hrebeň, údolnica – 3D polylínie s revíziou a exportom do DXF. Malé výškové zmeny sa ignorujú.\n" +
+		                          slamkit::buildInfo());
+		m_breakAction->setIcon(QIcon(QStringLiteral(":/CC/plugin/qSlamVector/images/breaks.png")));
+		connect(m_breakAction, &QAction::triggered, this, [this]() {
+			const std::vector<ccPointCloud*> clouds = selectedClouds(m_app);
+			if (clouds.empty())
+			{
+				m_app->dispToConsole(kTag() + "Vyber mračno bodov", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+				return;
+			}
+			breaktool::run(m_app, clouds.front());
+		});
 		m_clipAction = new QAction(QString::fromUtf8("Lišta Orez výšky"), this);
 		m_clipAction->setToolTip(QString::fromUtf8("Zobrazí / skryje lištu „Orez výšky“: skryje body pod spodkom / nad vrchom vo všetkých mračnách\n"
 		                                           "(strecha, strop) a nechá ich skryté, kým orez nevypneš – aj počas nástrojov SLAM"));
@@ -121,9 +136,9 @@ QList<QAction*> qSlamVector::getActions()
 		connect(tb, &QToolBar::visibilityChanged, m_clipAction, &QAction::setChecked);
 	}
 	// all SLAM plugins together: menu "SLAM", toolbar "SLAM", panel "SLAM" (slamkit/cc/SlamUi.h)
-	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Vektorizácia"), 40, {m_edgeAction, m_lineAction, m_pipeAction, m_devAction, m_dxfAction});
+	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Vektorizácia"), 40, {m_edgeAction, m_lineAction, m_pipeAction, m_devAction, m_breakAction, m_dxfAction});
 	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Zobrazenie"), 70, {m_clipAction});
-	return {m_edgeAction, m_lineAction, m_pipeAction, m_devAction, m_clipAction, m_dxfAction};
+	return {m_edgeAction, m_lineAction, m_pipeAction, m_devAction, m_breakAction, m_clipAction, m_dxfAction};
 }
 
 void qSlamVector::doEdgeTool(int family)

@@ -2,6 +2,7 @@
   <qresource prefix="/CC/plugin/qSlamVector" >
     <file>images/icon.png</file>
     <file>images/dxf.png</file>
+    <file>images/breaks.png</file>
     <file>images/clip.png</file>
     <file>images/dev.png</file>
     <file>images/pipe.png</file>

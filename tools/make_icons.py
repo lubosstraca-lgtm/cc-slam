@@ -335,6 +335,21 @@ def g_intensity(d, c):
     d.line(P([(4, 56), (61, 56)]), fill=c.F, width=LW(2))
 
 
+def g_breaks(d, c):
+    # an embankment (field, slope, top) seen at an angle: the front cross-section and, receding from its
+    # two break points, the breaklines - the foot and the top edge of the slope
+    front = [(3, 56), (16, 56), (25, 34), (38, 34)]
+    ox, oy = 22, -10
+    back = [(x + ox, y + oy) for x, y in front]
+    d.polygon(P(front + back[::-1]), fill=c.S)
+    d.line(P(front), fill=c.F, width=LW(3))
+    d.line(P(back), fill=c.F, width=LW(2))
+    d.line(P([front[0], back[0]]), fill=c.F, width=LW(2))
+    d.line(P([front[-1], back[-1]]), fill=c.F, width=LW(2))
+    for k in (1, 2):
+        d.line(P([front[k], back[k]]), fill=c.A, width=LW(4.5))
+
+
 ICONS = [  # path, group, glyph, label
     ('qSlamNormals/images/icon.png', 'proc', g_normals, 'SLAM normály'),
     ('qSlamGround/images/icon.png', 'proc', g_ground_house, 'Klasifikácia terénu'),
@@ -346,6 +361,7 @@ ICONS = [  # path, group, glyph, label
     ('qSlamVector/images/dev.png', 'check', g_dev, 'Odchýlky od roviny'),
     ('qSlamVector/images/clip.png', 'view', g_clip, 'Orez výšky'),
     ('qSlamVector/images/dxf.png', 'vec', g_dxf, 'Export DXF'),
+    ('qSlamVector/images/breaks.png', 'vec', g_breaks, 'Terénne hrany'),
     ('qSlamTraceV2/images/icon.png', 'vec', g_line_v2, 'Sledovanie línií V2'),
     ('qSlamTraceV2/images/marking.png', 'vec', g_mark_v2, 'Vodorovné značenie V2'),
     ('qTreeSeg/images/icon.png', 'tree', g_treeseg, 'Segmentácia stromov'),

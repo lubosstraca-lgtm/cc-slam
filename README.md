@@ -9,7 +9,7 @@ zdieľajú kód (knižnica `slamkit`) a jeden spôsob zápisu výsledkov do mra�
 | **SLAM normály** (`QSLAMNORMALS_PLUGIN`) | Plugins → SLAM normály | normály ostré na hranách, orientované k skeneru | [docs/normals.md](docs/normals.md) |
 | **SLAM intenzita** (`QSLAMINTENSITY_PLUGIN`) | SLAM → Intenzita | vyrovnanie intenzity medzi prechodmi (vzdialenosť, uhol dopadu, zo surových dát OmniSLAM aj zatienenie krytom), nové pole `Intensity_norm` | [docs/intensity.md](docs/intensity.md) |
 | **SLAM terén** (`QSLAMGROUND_PLUGIN`) | Plugins → SLAM terén | klasifikácia terénu (trieda 2, výška nad terénom) | [docs/ground.md](docs/ground.md) |
-| **SLAM vektorizácia** (`QSLAMVECTOR_PLUGIN`) | Plugins → SLAM vektorizácia | hrany, útvary, miestnosti, otvory, pôdorys, línie, rezy, kóty, potrubia, odchýlky, orez výšky, DXF | [docs/vector.md](docs/vector.md) |
+| **SLAM vektorizácia** (`QSLAMVECTOR_PLUGIN`) | Plugins → SLAM vektorizácia | hrany, útvary, miestnosti, otvory, pôdorys, línie, rezy, kóty, potrubia, odchýlky, terénne hrany, orez výšky, DXF | [docs/vector.md](docs/vector.md) |
 | **Sledovanie línií V2** (`QSLAMTRACEV2_PLUGIN`) | SLAM → Vektorizácia | prerobené sledovanie línií a celých profilov: adaptívny krok, presné konce, všetky vlastnosti mračna v každom bode (pôvodné sledovanie ostáva) | [docs/tracev2.md](docs/tracev2.md) |
 | **Ghosty** (`QGHOSTFILTER_PLUGIN`) | Plugins → Ghosty | odrazy zo zrkadiel, vody a skla | [docs/ghosts.md](docs/ghosts.md) |
 | **X-ray** (`QXRAY_PLUGIN`) | Display → Shaders → X-ray | röntgenový pohľad, export obrazu s world súborom | [docs/xray.md](docs/xray.md) |
@@ -59,7 +59,7 @@ Pole a metadáta mračna, ktoré pluginy zapisujú a čítajú:
 |---|---|---|
 | normály mračna + metadáta `SlamNormals.Revision` | SLAM normály | SLAM vektorizácia (pri nových normálach si pripraví pracovné mračno znova), X-ray (váha podľa normál) |
 | `Intensity_norm` (+ `xt32_azimuth`, `housing_edge`) + metadáta `IntensityNorm.*` | SLAM intenzita | – (zatiaľ len na prezeranie; neskôr sledovanie línií, SLAM kontrola) |
-| `Classification` = 2 (terén), `HeightAboveGround` + metadáta `Ground.Source` | SLAM terén | TreeSeg (terén z mračna, trieda 2 ostane), SLAM vektorizácia (päta steny, kóty) |
+| `Classification` = 2 (terén), `HeightAboveGround` + metadáta `Ground.Source` | SLAM terén | TreeSeg (terén z mračna, trieda 2 ostane), SLAM vektorizácia (päta steny, kóty, terénne hrany) |
 | `Classification` 3–5 (vegetácia), `TreeID`, `TreeClass` | TreeSeg | – |
 | `Classification` 7 / 18 (šum), `Ghost` | Ghosty | SLAM terén (vynechá šum), TreeSeg (šum nie je strom) |
 | *Orez výšky* (lišta, Spodok / Vrch / podlažie ▲▼) | SLAM vektorizácia, Ghosty, editor stromov | všetky pluginy (klikanie cez hĺbku obrazu), X-ray |
