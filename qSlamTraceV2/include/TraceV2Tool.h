@@ -90,6 +90,19 @@ private:
 	void pushUndo() { m_undo.push_back(m_cur); }
 	bool correctNear(const edgecore::Vertex& P, bool& handled);
 	void setEditMode(int m);
+	// stage C: editing, uncertain stretches, around the corner
+	void editClick(const edgecore::Vertex& P);     //!< mode Úpravy: select a vertex / move the selected one
+	void selectVertex(int k, bool zoom = false);
+	void deleteSelected();                         //!< Delete
+	void splitSelected();                          //!< S
+	void deleteSelectedPiece();                    //!< X
+	void nextDoubt();                              //!< N: the next uncertain stretch (selected, view zoomed on it)
+	void acceptDoubt();                            //!< V: the selected uncertain stretch is all right
+	void showCorners();                            //!< R: directions round the corner at the active end
+	void takeCornerOption(int i);                  //!< 1 / 2 / 3
+	void afterEdit(const QString& msg);
+	void zoomTo(size_t a, size_t b);
+	std::vector<std::pair<size_t, size_t>> doubts() const;
 	QString modeHint() const;
 	void continueAt(const edgecore::Vertex& P);
 	void commit();
@@ -131,7 +144,9 @@ private:
 	std::vector<Current> m_undo;          //!< states of the current line before each change
 	std::vector<unsigned> m_done;         //!< committed holders (Backspace removes the last one)
 	int m_stage = 0;                      //!< 0 first click, 1 second click, 2 line active
-	int m_editMode = 0;                   //!< 0 auto, 1 stepping, 2 manual (vertices by hand)
+	int m_editMode = 0;                   //!< 0 auto, 1 stepping, 2 manual (vertices by hand), 3 editing
+	int m_sel = -1;                       //!< selected vertex (editing)
+	std::vector<v2::CornerOption> m_corners; //!< options round the corner being offered (R)
 	bool m_activeFront = true;            //!< the end the arrows and manual vertices work at
 	edgecore::Vertex m_first{0, 0, 0};
 	unsigned m_groupID = 0;

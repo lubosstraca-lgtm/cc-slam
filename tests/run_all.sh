@@ -41,6 +41,7 @@ run vector_shape2 -I$V tests/vector/run_shape2.cpp $V/EdgeCore.cpp
 run tracev2_lines -I$V -I$W tests/v2/run_v2.cpp $W/TraceV2.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run tracev2_seed -I$V -I$W tests/v2/run_seed_v2.cpp $W/TraceV2.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run tracev2_edit -I$V -I$W tests/v2/run_edit_v2.cpp $W/TraceV2.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
+run tracev2_corner -I$V -I$W tests/v2/run_corner_v2.cpp $W/TraceV2.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run tracev2_profile -I$V -I$W tests/v2/run_profile_v2.cpp $W/TraceV2.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 # SLAM ground (terrain levels; the terrain edge tool of the vectorization)
 run ground -I$V -I$G tests/ground/run_ground.cpp $V/EdgeCore.cpp $G/GroundCore.cpp

@@ -28,6 +28,7 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMap>
 #include <QMainWindow>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -209,11 +210,14 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 		auto* row = new QHBoxLayout;
 		row->addWidget(new QLabel(QString::fromUtf8("Režim:")));
 		m_modeGroup = new QButtonGroup(this);
-		const char* names[] = {"Auto (A)", "Krokovanie (K)", "Manuál (M)"};
+		const char* names[] = {"Auto (A)", "Krokovanie (K)", "Manuál (M)", "Úpravy (U)"};
 		const char* tips[] = {"Sleduje sa celá línia; klik za koncom = pokračovať, klik na zlé miesto = oprava, ↑ = sleduj ďalej.",
 		                      "Sleduje sa len kliknutý úsek; ↑ = ďalších pár staníc, ↓ = vráť posledný vrchol, Tab = druhý koniec.",
-		                      "Klik len vloží vrchol (nič sa nesleduje) – tam, kde sa automatika stratí. Potom Auto / Krokovanie a ↑ pokračuje."};
-		for (int k = 0; k < 3; ++k)
+		                      "Klik len vloží vrchol (nič sa nesleduje) – tam, kde sa automatika stratí. Potom Auto / Krokovanie a ↑ pokračuje.",
+		                      "Klik na vrchol = vyber, ďalší klik = presuň ho tam (susedia do 30 cm sa posunú plynulo).\n"
+		                      "← → = susedný vrchol, Delete = zmaž vrchol, S = rozdeľ líniu vo vrchole, X = zmaž celý kus,\n"
+		                      "N = ďalší neistý úsek, V = úsek je v poriadku, Esc = zruš výber."};
+		for (int k = 0; k < 4; ++k)
 		{
 			auto* b = new QToolButton;
 			b->setText(QString::fromUtf8(names[k]));
@@ -385,7 +389,9 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	addOverriddenShortcut(Qt::Key_Return);
 	addOverriddenShortcut(Qt::Key_Enter);
 	addOverriddenShortcut(Qt::Key_Backspace);
-	for (int k : {int(Qt::Key_Up), int(Qt::Key_Down), int(Qt::Key_Tab), int(Qt::Key_A), int(Qt::Key_K), int(Qt::Key_M)})
+	for (int k : {int(Qt::Key_Up), int(Qt::Key_Down), int(Qt::Key_Tab), int(Qt::Key_A), int(Qt::Key_K), int(Qt::Key_M), int(Qt::Key_U), int(Qt::Key_Left),
+	              int(Qt::Key_Right), int(Qt::Key_Delete), int(Qt::Key_S), int(Qt::Key_X), int(Qt::Key_N), int(Qt::Key_V), int(Qt::Key_R), int(Qt::Key_1),
+	              int(Qt::Key_2), int(Qt::Key_3)})
 		addOverriddenShortcut(Qt::Key(k));
 	connect(this, &ccOverlayDialog::shortcutTriggered, this, &TraceV2Tool::onShortcut);
 
@@ -714,6 +720,12 @@ void TraceV2Tool::onClick(int x, int y)
 void TraceV2Tool::handlePoint(const Vertex& P)
 {
 	const bool profile = what() == W_PROFILE;
+	m_corners.clear();
+	if (m_editMode == 3 && m_cur.active && !m_cur.profile)
+	{
+		editClick(P);
+		return;
+	}
 	if (!profile && (m_editMode == 2 || (m_stage == 2 && !m_cur.profile && stations().size() < 2)))
 	{
 		addManualVertex(P);
@@ -760,6 +772,21 @@ void TraceV2Tool::handlePoint(const Vertex& P)
 
 void TraceV2Tool::onShortcut(int key)
 {
+	if (key == Qt::Key_Escape && (m_sel >= 0 || !m_corners.empty()))
+	{
+		m_sel = -1;
+		m_corners.clear();
+		showPreview();
+		setInfo(summary() + "<br>" + modeHint());
+		return;
+	}
+	if (key >= Qt::Key_1 && key <= Qt::Key_3)
+	{
+		takeCornerOption(key - Qt::Key_1);
+		return;
+	}
+	if (key != Qt::Key_R)
+		m_corners.clear();
 	if (key == Qt::Key_Escape)
 	{
 		if (m_cur.active || m_stage == 1)
@@ -790,6 +817,29 @@ void TraceV2Tool::onShortcut(int key)
 		setEditMode(1);
 	else if (key == Qt::Key_M)
 		setEditMode(2);
+	else if (key == Qt::Key_U)
+		setEditMode(3);
+	else if (key == Qt::Key_Left || key == Qt::Key_Right)
+	{
+		if (m_cur.active && !m_cur.profile && !stations().empty())
+		{
+			const int n = int(stations().size());
+			const int k = m_sel < 0 ? (key == Qt::Key_Left ? n - 1 : 0) : std::clamp(m_sel + (key == Qt::Key_Left ? -1 : 1), 0, n - 1);
+			selectVertex(k);
+		}
+	}
+	else if (key == Qt::Key_Delete)
+		deleteSelected();
+	else if (key == Qt::Key_S)
+		splitSelected();
+	else if (key == Qt::Key_X)
+		deleteSelectedPiece();
+	else if (key == Qt::Key_N)
+		nextDoubt();
+	else if (key == Qt::Key_V)
+		acceptDoubt();
+	else if (key == Qt::Key_R)
+		showCorners();
 }
 
 // ------------------------------------------------------------------------------------------- tracing
@@ -1007,6 +1057,10 @@ QString TraceV2Tool::modeHint() const
 		return QString::fromUtf8("Krokovanie: <b>↑</b> = ďalších %1 staníc, <b>↓</b> = vráť vrchol, <b>Tab</b> = druhý koniec").arg(int(m_stepCount->value()));
 	case 2:
 		return QString::fromUtf8("Manuál: klik = vrchol (nesleduje sa), <b>↓</b> = vráť vrchol, <b>A</b> / <b>K</b> = späť na sledovanie");
+	case 3:
+		return m_sel < 0 ? QString::fromUtf8("Úpravy: klik na vrchol = vyber ho (<b>←</b> <b>→</b> susedný, <b>N</b> = ďalší neistý úsek)")
+		                 : QString::fromUtf8("Úpravy – vybraný vrchol %1: klik = presuň sem, <b>Delete</b> = zmaž, <b>S</b> = rozdeľ, <b>X</b> = zmaž kus, "
+		                                     "<b>Esc</b> = zruš výber").arg(m_sel + 1);
 	default:
 		return QString::fromUtf8("Auto: klik za koncom = pokračovať, klik na zlé miesto = oprava, <b>↑</b> = sleduj ďalej");
 	}
@@ -1014,7 +1068,9 @@ QString TraceV2Tool::modeHint() const
 
 void TraceV2Tool::setEditMode(int m)
 {
-	m_editMode = std::clamp(m, 0, 2);
+	m_editMode = std::clamp(m, 0, 3);
+	if (m_editMode != 3 && m_editMode != 0)
+		m_sel = -1;
 	if (m_modeGroup && m_modeGroup->button(m_editMode))
 		m_modeGroup->button(m_editMode)->setChecked(true);
 	setInfo((m_cur.active ? summary() + "<br>" : QString()) + modeHint());
@@ -1176,6 +1232,283 @@ bool TraceV2Tool::correctNear(const Vertex& P, bool& handled)
 	return true;
 }
 
+// ------------------------------------------------------------------------------------- stage C: editing
+
+std::vector<std::pair<size_t, size_t>> TraceV2Tool::doubts() const
+{
+	if (!m_cur.active || m_cur.profile)
+		return {};
+	return v2::doubtStretches(m_cur.line.st, m_conf->value());
+}
+
+void TraceV2Tool::afterEdit(const QString& msg)
+{
+	auto& st = m_cur.line.st;
+	m_cur.seedIdx = std::clamp(m_cur.seedIdx, 0, std::max(0, int(st.size()) - 1));
+	if (m_sel >= int(st.size()))
+		m_sel = int(st.size()) - 1;
+	refreshLine(m_cur.line);
+	updateExtras();
+	showPreview();
+	setInfo(summary() + (msg.isEmpty() ? QString() : "<br>" + msg) + "<br>" + modeHint());
+}
+
+void TraceV2Tool::zoomTo(size_t a, size_t b)
+{
+	const auto& st = stations();
+	if (!m_associatedWin || st.empty())
+		return;
+	a = std::min(a, st.size() - 1), b = std::min(b, st.size() - 1);
+	CCVector3 lo(1e30f, 1e30f, 1e30f), hi(-1e30f, -1e30f, -1e30f);
+	for (size_t k = a; k <= b; ++k)
+		for (int c = 0; c < 3; ++c)
+		{
+			lo.u[c] = std::min(lo.u[c], float(st[k].pos[size_t(c)]));
+			hi.u[c] = std::max(hi.u[c], float(st[k].pos[size_t(c)]));
+		}
+	const float m = 1.5f; // the stretch with its surroundings
+	ccBBox box(CCVector3(lo.x - m, lo.y - m, lo.z - 0.5f), CCVector3(hi.x + m, hi.y + m, hi.z + 0.5f), true);
+	m_associatedWin->updateConstellationCenterAndZoom(&box);
+}
+
+void TraceV2Tool::selectVertex(int k, bool zoom)
+{
+	const auto& st = stations();
+	if (!m_cur.active || m_cur.profile || k < 0 || k >= int(st.size()))
+		return;
+	m_sel = k;
+	if (zoom)
+		zoomTo(size_t(k), size_t(k));
+	showPreview();
+	const v2::Station& s = st[size_t(k)];
+	setInfo(summary() + QString::fromUtf8("<br>Vrchol %1 / %2%3%4, zhoda %5")
+	                        .arg(k + 1)
+	                        .arg(st.size())
+	                        .arg(s.manual ? QString::fromUtf8(" (ručný)") : QString())
+	                        .arg(s.bridged ? QString::fromUtf8(" (za medzerou)") : QString())
+	                        .arg(s.manual ? QString::fromUtf8("–") : QString::number(double(s.conf), 'f', 2)) +
+	        "<br>" + modeHint());
+}
+
+void TraceV2Tool::editClick(const Vertex& P)
+{
+	auto& st = m_cur.line.st;
+	if (st.empty())
+		return;
+	if (m_sel < 0)
+	{
+		size_t k = 0;
+		double best = 1e300;
+		for (size_t j = 0; j < st.size(); ++j)
+		{
+			const double d = std::hypot(st[j].pos[0] - P[0], st[j].pos[1] - P[1]);
+			if (d < best)
+				best = d, k = j;
+		}
+		if (best > 0.5)
+		{
+			setInfo(summary() + QString::fromUtf8("<br><font color='#c03030'>Pri kliku nie je vrchol línie</font> (do 50 cm).<br>") + modeHint());
+			return;
+		}
+		selectVertex(int(k));
+		return;
+	}
+	pushUndo();
+	const size_t k = size_t(m_sel);
+	const double d = vdist(P, st[k].pos);
+	v2::moveVertex(st, k, P, 0.3);
+	m_sel = -1;
+	afterEdit(QString::fromUtf8("Vrchol %1 presunutý o %2 cm. Backspace = vrátiť.").arg(k + 1).arg(100.0 * d, 0, 'f', 1));
+}
+
+void TraceV2Tool::deleteSelected()
+{
+	auto& st = m_cur.line.st;
+	if (!m_cur.active || m_cur.profile || m_sel < 0 || m_sel >= int(st.size()))
+		return;
+	if (st.size() <= 2)
+	{
+		setInfo(summary() + QString::fromUtf8("<br>Línia musí mať aspoň 2 vrcholy (Esc = zahodiť celú)."));
+		return;
+	}
+	pushUndo();
+	const int k = m_sel;
+	v2::deleteVertex(st, size_t(k));
+	if (k < m_cur.seedIdx)
+		--m_cur.seedIdx;
+	m_sel = std::min(k, int(st.size()) - 1);
+	afterEdit(QString::fromUtf8("Vrchol %1 zmazaný.").arg(k + 1));
+}
+
+void TraceV2Tool::splitSelected()
+{
+	auto& st = m_cur.line.st;
+	if (!m_cur.active || m_cur.profile || m_sel < 0)
+		return;
+	pushUndo();
+	const int k = m_sel;
+	if (!v2::splitAt(st, size_t(k)))
+	{
+		m_undo.pop_back();
+		setInfo(summary() + QString::fromUtf8("<br><font color='#c03030'>Tu sa nedá rozdeliť</font> – vyber vrchol vnútri kusu (nie koniec).<br>") + modeHint());
+		return;
+	}
+	if (k < m_cur.seedIdx)
+		++m_cur.seedIdx;
+	m_sel = -1;
+	afterEdit(QString::fromUtf8("Línia rozdelená vo vrchole %1 – uloží sa ako %2 samostatné kusy.").arg(k + 1).arg(st.back().piece + 1));
+}
+
+void TraceV2Tool::deleteSelectedPiece()
+{
+	auto& st = m_cur.line.st;
+	if (!m_cur.active || m_cur.profile || m_sel < 0 || m_sel >= int(st.size()))
+		return;
+	int pieces = 0;
+	for (const auto& s : st)
+		pieces = std::max(pieces, s.piece + 1);
+	if (pieces < 2)
+	{
+		setInfo(summary() + QString::fromUtf8("<br>Línia má jediný kus – najprv ju rozdeľ (S), alebo Esc = zahodiť celú.<br>") + modeHint());
+		return;
+	}
+	pushUndo();
+	const int piece = st[size_t(m_sel)].piece;
+	int before = 0;
+	for (int j = 0; j < m_cur.seedIdx && j < int(st.size()); ++j)
+		before += st[size_t(j)].piece == piece ? 1 : 0;
+	v2::deletePiece(st, size_t(m_sel));
+	m_cur.seedIdx -= before;
+	m_sel = -1;
+	afterEdit(QString::fromUtf8("Kus %1 zmazaný.").arg(piece + 1));
+}
+
+void TraceV2Tool::nextDoubt()
+{
+	const auto d = doubts();
+	if (d.empty())
+	{
+		setInfo(summary() + QString::fromUtf8("<br>Žiadne neisté úseky.<br>") + modeHint());
+		return;
+	}
+	// the first stretch after the selected vertex (round)
+	size_t i = 0;
+	if (m_sel >= 0)
+	{
+		i = d.size();
+		for (size_t j = 0; j < d.size(); ++j)
+			if (int(d[j].first) > m_sel)
+			{
+				i = j;
+				break;
+			}
+		if (i == d.size())
+			i = 0;
+	}
+	m_sel = int(d[i].first);
+	zoomTo(d[i].first, d[i].second);
+	showPreview();
+	const auto& st = stations();
+	double len = 0;
+	bool gap = false;
+	for (size_t k = d[i].first + 1; k <= d[i].second; ++k)
+		len += vdist(st[k].pos, st[k - 1].pos), gap = gap || st[k].bridged;
+	setInfo(summary() + QString::fromUtf8("<br><b>Neistý úsek %1 / %2</b>: vrcholy %3–%4, %5 m%6.<br>"
+	                                      "<b>V</b> = v poriadku, oprava: klik na správne miesto (Auto), presun vrcholu (Úpravy), <b>N</b> = ďalší.")
+	                            .arg(i + 1)
+	                            .arg(d.size())
+	                            .arg(d[i].first + 1)
+	                            .arg(d[i].second + 1)
+	                            .arg(len, 0, 'f', 2)
+	                            .arg(gap ? QString::fromUtf8(", premostená medzera") : QString()));
+}
+
+void TraceV2Tool::acceptDoubt()
+{
+	const auto d = doubts();
+	auto& st = m_cur.line.st;
+	if (d.empty() || m_sel < 0)
+		return;
+	for (const auto& r : d)
+		if (int(r.first) <= m_sel && m_sel <= int(r.second))
+		{
+			pushUndo();
+			for (size_t k = r.first; k <= r.second; ++k)
+				st[k].reviewed = true;
+			m_sel = int(r.second);
+			const size_t left = d.size() - 1;
+			afterEdit(QString::fromUtf8("Úsek označený ako v poriadku. Zostáva %1 neistých%2.").arg(left).arg(left ? QString::fromUtf8(" (N = ďalší)") : QString()));
+			return;
+		}
+}
+
+void TraceV2Tool::showCorners()
+{
+	if (!m_cur.active || m_cur.profile || m_cur.line.st.size() < 2)
+		return;
+	edgecore::PointSource* src = source();
+	if (!src)
+		return;
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	m_corners = v2::cornerOptions(*src, m_cur.tpl, m_cur.line.st, m_activeFront, params());
+	QApplication::restoreOverrideCursor();
+	showPreview();
+	if (m_corners.empty())
+	{
+		setInfo(summary() + QString::fromUtf8("<br><font color='#c03030'>Za rohom sa pri %1 konci pokračovanie nenašlo</font> – klikni za roh na líniu, "
+		                                      "alebo M = vrcholy ručne.")
+		                        .arg(m_activeFront ? QString::fromUtf8("prednom") : QString::fromUtf8("zadnom")));
+		return;
+	}
+	QString list;
+	const char* col[] = {"#20a020", "#2090d0", "#c040c0"};
+	for (size_t i = 0; i < m_corners.size(); ++i)
+	{
+		const auto& o = m_corners[i];
+		list += QString::fromUtf8("<br><span style='color:%1'><b>%2</b></span> – %3 %4°, zhoda %5")
+		            .arg(col[i])
+		            .arg(i + 1)
+		            .arg(o.turnDeg > 0 ? QString::fromUtf8("vľavo") : QString::fromUtf8("vpravo"))
+		            .arg(std::fabs(o.turnDeg), 0, 'f', 0)
+		            .arg(double(o.conf), 0, 'f', 2);
+	}
+	setInfo(summary() + QString::fromUtf8("<br><b>Za rohom</b> (šípky v náhľade):") + list + QString::fromUtf8("<br>Kláves <b>1</b>–<b>%1</b> = pokračuj tým smerom, Esc = nič.").arg(m_corners.size()));
+}
+
+void TraceV2Tool::takeCornerOption(int i)
+{
+	if (i < 0 || i >= int(m_corners.size()) || !m_cur.active || m_cur.profile)
+		return;
+	edgecore::PointSource* src = source();
+	if (!src)
+		return;
+	const v2::CornerOption o = m_corners[size_t(i)];
+	m_corners.clear();
+	v2::Params p = params();
+	pushUndo();
+	auto& st = m_cur.line.st;
+	const size_t before = st.size();
+	std::string why;
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	const bool ok = v2::takeCorner(*src, m_cur.tpl, st, m_activeFront, o, p, why);
+	QApplication::restoreOverrideCursor();
+	if (!ok)
+	{
+		m_undo.pop_back();
+		showPreview();
+		setInfo(summary() + QString::fromUtf8("<br><font color='#c03030'>Za roh sa nedá: %1</font>").arg(whyText(why)));
+		return;
+	}
+	if (!m_activeFront)
+		m_cur.seedIdx += int(st.size() - before);
+	if (p.smooth)
+		v2::smoothStations(st);
+	(m_activeFront ? m_cur.line.stopFront : m_cur.line.stopBack) = why;
+	afterEdit(QString::fromUtf8("Pokračované za rohom (%1 %2°). Backspace = vrátiť.")
+	              .arg(o.turnDeg > 0 ? QString::fromUtf8("vľavo") : QString::fromUtf8("vpravo"))
+	              .arg(std::fabs(o.turnDeg), 0, 'f', 0));
+}
+
 bool TraceV2Tool::pickSeedInSections(Vertex& a, Vertex& b)
 {
 	edgecore::PointSource* src = source();
@@ -1326,6 +1659,8 @@ const std::vector<v2::Station>& TraceV2Tool::stations() const
 
 void TraceV2Tool::discard()
 {
+	m_sel = -1;
+	m_corners.clear();
 	m_cur = Current();
 	m_undo.clear();
 	m_stage = 0;
@@ -1334,6 +1669,8 @@ void TraceV2Tool::discard()
 
 bool TraceV2Tool::undo()
 {
+	m_sel = -1;
+	m_corners.clear();
 	if (!m_undo.empty())
 	{
 		m_cur = m_undo.back();
@@ -1374,6 +1711,15 @@ void TraceV2Tool::commit()
 	const auto& st = stations();
 	if (st.size() < 2)
 		return;
+	if (!m_cur.profile)
+	{
+		// uncertain stretches left unchecked: kept with the result (to be looked at later)
+		const size_t nd = doubts().size();
+		if (nd)
+			m_cur.extraMeta["SN_uncertain"] = int(nd);
+		else
+			m_cur.extraMeta.remove("SN_uncertain");
+	}
 	ccHObject* root = m_app->dbRootObject();
 	ccHObject* group = (m_groupID && root) ? root->find(m_groupID) : nullptr;
 	const bool groupNew = !group;
@@ -1745,13 +2091,40 @@ void TraceV2Tool::showPreview()
 			}
 		}
 		else
+		{
 			for (const auto& piece : piecesOf(st))
 				if (ccPolyline* pl = makePolyline(piece, false, "V2 preview", ccColor::Rgba(255, 140, 0, 255), QString(), *m_cloud))
 					m_prevLines.push_back(pl);
+			// uncertain stretches red over the line (with the vertices on both sides)
+			for (const auto& r : doubts())
+			{
+				std::vector<Vertex> L;
+				const size_t a = r.first > 0 && st[r.first - 1].piece == st[r.first].piece ? r.first - 1 : r.first;
+				const size_t b = r.second + 1 < st.size() && st[r.second + 1].piece == st[r.second].piece ? r.second + 1 : r.second;
+				for (size_t k = a; k <= b; ++k)
+					L.push_back(st[k].pos);
+				if (L.size() >= 2)
+					if (ccPolyline* pl = makePolyline(L, false, "V2 doubt", ccColor::Rgba(230, 30, 30, 255), QString(), *m_cloud))
+						m_prevLines.push_back(pl);
+			}
+			// directions round the corner
+			const ccColor::Rgba oc[] = {ccColor::Rgba(40, 200, 40, 255), ccColor::Rgba(40, 150, 230, 255), ccColor::Rgba(210, 70, 210, 255)};
+			for (size_t i = 0; i < m_corners.size() && i < 3; ++i)
+			{
+				const auto& o = m_corners[i];
+				// an arrow: corner -> start -> ahead, with a head
+				Vertex h{-o.dir[1], o.dir[0], 0};
+				const Vertex t = {o.start[0] + 1.0 * o.dir[0], o.start[1] + 1.0 * o.dir[1], o.start[2] + 1.0 * o.dir[2]};
+				const Vertex l = {t[0] - 0.25 * o.dir[0] + 0.12 * h[0], t[1] - 0.25 * o.dir[1] + 0.12 * h[1], t[2]};
+				const Vertex rr = {t[0] - 0.25 * o.dir[0] - 0.12 * h[0], t[1] - 0.25 * o.dir[1] - 0.12 * h[1], t[2]};
+				if (ccPolyline* pl = makePolyline({o.corner, o.start, t, l, rr, t}, false, "V2 corner", oc[i], QString(), *m_cloud))
+					m_prevLines.push_back(pl);
+			}
+		}
 	}
 	for (ccPolyline* pl : m_prevLines)
 	{
-		pl->setWidth(pl->getName() == "V2 section" ? 1 : 3);
+		pl->setWidth(pl->getName() == "V2 section" ? 1 : pl->getName() == "V2 doubt" ? 6 : 3);
 		if (m_associatedWin)
 			m_associatedWin->addToOwnDB(pl);
 	}
@@ -1766,6 +2139,11 @@ void TraceV2Tool::showPreview()
 		};
 		if (m_stage == 1)
 			addMark(m_first, ccColor::Rgb(255, 255, 0));
+		std::vector<char> inDoubt(st.size(), 0);
+		if (m_cur.active && !m_cur.profile)
+			for (const auto& r : doubts())
+				for (size_t k = r.first; k <= r.second; ++k)
+					inDoubt[k] = 1;
 		if (m_cur.active)
 			for (size_t k = 0; k < st.size(); ++k)
 			{
@@ -1776,7 +2154,9 @@ void TraceV2Tool::showPreview()
 						best = c;
 				// the active end white (arrows, manual vertices work there), hand-placed vertices yellow
 				const bool activeEnd = !m_cur.profile && st.size() >= 1 && k == (m_activeFront ? st.size() - 1 : 0);
-				addMark(s.pos, activeEnd ? ccColor::Rgb(255, 255, 255)
+				addMark(s.pos, int(k) == m_sel ? ccColor::Rgb(255, 0, 255)
+				               : inDoubt[k] ? ccColor::Rgb(230, 30, 30)
+				               : activeEnd ? ccColor::Rgb(255, 255, 255)
 				               : s.manual ? ccColor::Rgb(255, 230, 0)
 				               : s.bridged ? ccColor::Rgb(150, 150, 150)
 				                           : kCueColor[best]);
@@ -1885,6 +2265,15 @@ QString TraceV2Tool::summary() const
 	if (!m_cur.extraTxt.isEmpty())
 		html += "<br>" + m_cur.extraTxt.toHtmlEscaped();
 	html += QString::fromUtf8("<br>Začiatok: %1 &nbsp;·&nbsp; Koniec: %2").arg(stopText(sb), stopText(sf));
+	if (!m_cur.profile)
+	{
+		const size_t nd = doubts().size();
+		if (nd)
+			html += QString::fromUtf8("<br><font color='#c03030'><b>Neisté úseky: %1</b></font> (červené) – <b>N</b> = prejsť, <b>V</b> = v poriadku").arg(nd);
+		const std::string& se = m_activeFront ? sf : sb;
+		if (se == "end")
+			html += QString::fromUtf8("<br>Línia skončila – <b>R</b> = hľadaj pokračovanie za rohom");
+	}
 	html += QString::fromUtf8("<br><b>Enter</b> = uložiť, <b>Esc</b> = zahodiť, klik za koncom = pokračovať, <b>Backspace</b> = späť.");
 	return html;
 }
@@ -1928,7 +2317,8 @@ void TraceV2Tool::runTestScript()
 	}
 	if (const char* po = std::getenv("SLAMKIT_TRACEV2_TEST_PROFILE_OUT"))
 		m_profileOut->setCurrentIndex(atoi(po));
-	// steps: "x,y,z" = a click, "key:Up|Down|Tab|Enter|Esc|Backspace" = a key, "mode:0|1|2" = auto / stepping / manual
+	// steps: "x,y,z" = a click, "key:Up|Down|Tab|Enter|Esc|Backspace|Left|Right|Delete|S|X|N|V|R|1|2|3" = a key,
+	// "mode:0|1|2|3" = auto / stepping / manual / editing
 	int delay = 800;
 	if (const char* c = std::getenv("SLAMKIT_TRACEV2_TEST_CLICKS"))
 		for (const QString& part : QString(c).split(';', Qt::SkipEmptyParts))
@@ -1936,9 +2326,12 @@ void TraceV2Tool::runTestScript()
 			if (part.startsWith("key:"))
 			{
 				const QString k = part.mid(4);
-				const int key = k == "Up" ? Qt::Key_Up : k == "Down" ? Qt::Key_Down : k == "Tab" ? Qt::Key_Tab : k == "Enter" ? Qt::Key_Return
-				                : k == "Esc"                                                                    ? Qt::Key_Escape
-				                                                                                                : Qt::Key_Backspace;
+				static const QMap<QString, int> keys = {{"Up", Qt::Key_Up},       {"Down", Qt::Key_Down},   {"Tab", Qt::Key_Tab},     {"Enter", Qt::Key_Return},
+				                                        {"Esc", Qt::Key_Escape},  {"Left", Qt::Key_Left},   {"Right", Qt::Key_Right}, {"Delete", Qt::Key_Delete},
+				                                        {"S", Qt::Key_S},         {"X", Qt::Key_X},         {"N", Qt::Key_N},         {"V", Qt::Key_V},
+				                                        {"R", Qt::Key_R},         {"1", Qt::Key_1},         {"2", Qt::Key_2},         {"3", Qt::Key_3},
+				                                        {"Backspace", Qt::Key_Backspace}};
+				const int key = keys.value(k, Qt::Key_Backspace);
 				QTimer::singleShot(delay, this, [this, key]() { onShortcut(key); });
 			}
 			else if (part.startsWith("mode:"))
@@ -1977,7 +2370,7 @@ void TraceV2Tool::runTestScript()
 		const QString text = QString(m_info->text()).replace("<br>", "\n").remove(QRegularExpression("<[^>]*>")).replace("&nbsp;", " ");
 		QString lines;
 		for (const auto& s : stations())
-			lines += QString("%1 %2 %3 %4 %5\n").arg(s.pos[0], 0, 'f', 4).arg(s.pos[1], 0, 'f', 4).arg(s.pos[2], 0, 'f', 4).arg(s.piece).arg(s.bridged ? 1 : 0);
+			lines += QString("%1 %2 %3 %4 %5 %6\n").arg(s.pos[0], 0, 'f', 4).arg(s.pos[1], 0, 'f', 4).arg(s.pos[2], 0, 'f', 4).arg(s.piece).arg(s.bridged ? 1 : 0).arg(s.manual ? 1 : 0);
 		if (std::getenv("SLAMKIT_TRACEV2_TEST_COMMIT"))
 			commit();
 		if (const char* out = std::getenv("SLAMKIT_TRACEV2_TEST_OUT"))

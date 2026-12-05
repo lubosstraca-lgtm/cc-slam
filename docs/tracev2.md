@@ -24,6 +24,22 @@ Mračno nemusí mať normály – sklon povrchu sa počíta z bodov rezu. Intenz
 konci posunie bod len čiastočne. Pri profile sa porovnáva napasovaný profil s tým istým profilom posunutým do
 strany, takže znížený obrubník pri vjazde sa sleduje ďalej, ale rovina za koncom obrubníka už nie.
 
+## Etapa C (5. 12.): neisté úseky, úpravy línie, za rohom
+
+- **Neisté úseky** – v náhľade červené: stanice so slabou zhodou (< min. zhoda + 0,08), nejednoznačnou (výrazné maximum
+  < 0,25), s orezaným posunom do strany, stanice, ktoré vyhladenie nevedelo zaradiť (> 2,5 cm od susedov), a premostené
+  medzery. Osamelá stanica sa počíta len ak je naozaj slabá (zhoda < min + 0,04 alebo max. < 0,2); prvá a posledná nie.
+  **N** = ďalší neistý úsek (vyberie jeho prvý vrchol a priblíži pohľad), **V** = úsek je v poriadku (zmizne).
+  Počet neoverených sa uloží do metadát výsledku `SN_uncertain`. (Na reálnom riedkom výreze Záhorskej ~1 úsek na líniu.)
+- **Úpravy (U)**: klik na vrchol = výber (fialový), ďalší klik = presun tam (susedia toho istého kusu do 30 cm sa
+  posunú plynulo, ručné vrcholy nie; presunuté vrcholy sú ručné – žlté, vyhladenie ich nehýbe). **← →** = susedný
+  vrchol, **Delete** = zmaž vrchol, **S** = rozdeľ líniu vo vrchole (dva kusy → dve polyčiary), **X** = zmaž celý kus,
+  **Esc** = zruš výber. ← → / Delete / S / X fungujú v každom režime, ak je vybraný vrchol.
+- **Za rohom (R)**: na aktívnom konci sa šablóna hľadá v smeroch ±20–150° (po 5°, z bodov až 45 cm za koncom, dve
+  stanice 35 a 75 cm, prísnejšia podpora 50 %, nie na starej línii); ponúknu sa max. 3 smery (šípky zelená / modrá /
+  fialová), **1–3** = pokračuj. Vloží sa roh (priesečník starej a novej línie) ako ručný vrchol a sleduje sa ďalej
+  (v Krokovaní len N staníc). Test: obrubník 90° – roh do 4 mm, za rohom do 3 mm.
+
 ## Etapa B (5. 12.): seed v rezoch, režimy, krokovanie, oprava klikom
 
 - **Seed v dvoch rezoch** (zaškrtávatko v Parametroch): po 2. kliku sa otvoria priečne rezy pri oboch klikoch

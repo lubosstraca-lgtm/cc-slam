@@ -129,6 +129,9 @@ struct Station
 	int piece = 0;                    //!< pieces of a dashed line
 	std::vector<double> extra;        //!< profile: offsets of the vertex groups (dx..., dy...)
 	bool manual = false;              //!< placed by hand (not measured, never moved by smoothing)
+	float sharp = 1;                  //!< how clearly the match stood out against other shifts (0..1)
+	bool doubt = false;               //!< weak / ambiguous / clipped match or a jump the smoothing could not follow
+	bool reviewed = false;            //!< an uncertain stretch the user has looked at and kept
 };
 
 struct Result
@@ -183,6 +186,38 @@ bool correctAt(const PointSource& src, Template& tpl, std::vector<Station>& st, 
 
 //! pieces numbered 0, 1, 2... in travel order (after edits)
 void renumberPieces(std::vector<Station>& st);
+
+//! uncertain stretches [first, last] (stations): doubtful matches and bridged gaps of a line (not hand-placed
+//! vertices); doubtful stations closer than `join` (m) form one stretch
+//! (one doubtful station alone counts only when it is really weak; the very first / last station never)
+std::vector<std::pair<size_t, size_t>> doubtStretches(const std::vector<Station>& st, double minConf = 0.55, double join = 0.3);
+
+//! a vertex moved by hand to P: the neighbours of the same piece within `radius` (m) follow with a linear
+//! fall-off (dense stations stay a smooth line); a hand-placed neighbour is never moved and stops the fall-off.
+//! The moved stations become hand-placed.
+void moveVertex(std::vector<Station>& st, size_t k, const Vertex& P, double radius = 0.3);
+//! removes a vertex (a piece that becomes one vertex keeps it)
+void deleteVertex(std::vector<Station>& st, size_t k);
+//! splits the line at vertex k: the piece ends there and the next one starts there (the vertex is doubled)
+bool splitAt(std::vector<Station>& st, size_t k);
+//! removes the whole piece containing vertex k
+void deletePiece(std::vector<Station>& st, size_t k);
+
+//! "around the corner": where the line stopped, the template is searched in other directions (a kerb
+//! turning into a driveway, a wall corner). Options sorted by the match, at most 3.
+struct CornerOption
+{
+	Vertex corner{0, 0, 0}; //!< the corner point (the old and the new direction intersected)
+	Vertex start{0, 0, 0};  //!< the first measured point of the new direction
+	Vertex ahead{0, 0, 0};  //!< a second measured point (the arrow of the preview)
+	Vertex dir{1, 0, 0};    //!< the new direction (away from the end)
+	double turnDeg = 0;     //!< + = left (counterclockwise in plan, seen in the direction away from the end)
+	float conf = 0;
+};
+std::vector<CornerOption> cornerOptions(const PointSource& src, const Template& tpl, const std::vector<Station>& st, bool atFront, const Params& p);
+//! takes an option: the corner and the new start become stations at that end and the line follows on
+//! (by p.maxStations at most)
+bool takeCorner(const PointSource& src, Template& tpl, std::vector<Station>& st, bool atFront, const CornerOption& o, const Params& p, std::string& why);
 
 // ------------------------------------------------------------------------------------------------
 // A drawn profile (kerb, jersey barrier, guardrail...) followed as one object: the whole polyline is

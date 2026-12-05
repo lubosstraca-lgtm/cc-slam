@@ -618,6 +618,8 @@ Follow follow(const Vertex& start, const Vertex& dirIn, const Params& p, int pie
 		S.w = M.w;
 		S.piece = piece;
 		S.extra = M.extra;
+		S.sharp = M.sharp;
+		S.doubt = M.conf < float(p.minConf) + 0.08f || M.sharp < 0.25f;
 		R.st.push_back(S);
 		onAccept(M);
 	};
@@ -634,7 +636,7 @@ Follow follow(const Vertex& start, const Vertex& dirIn, const Params& p, int pie
 		++R.probes;
 		if (debugOn())
 			fprintf(stderr, "  probe s %.3f at %.2f %.2f %.2f conf %.2f sharp %.2f da %.3f db %.3f good %d pts %zu\n", s, c[0], c[1], c[2], M.conf, M.sharp, M.da, M.db, int(M.good), M.points);
-		bool ok = M.good;
+		bool ok = M.good, clipped = false;
 		Vertex q{0, 0, 0};
 		if (ok)
 		{
@@ -645,7 +647,7 @@ Follow follow(const Vertex& start, const Vertex& dirIn, const Params& p, int pie
 			if (mv > 3 * lim)
 				ok = false;
 			else if (mv > lim)
-				Mc.da *= lim / mv, Mc.db *= lim / mv;
+				Mc.da *= lim / mv, Mc.db *= lim / mv, clipped = true;
 			if (ok)
 			{
 				q = place(c, dir, Mc);
@@ -655,6 +657,8 @@ Follow follow(const Vertex& start, const Vertex& dirIn, const Params& p, int pie
 		if (ok)
 		{
 			accept(q, M, s);
+			if (clipped)
+				R.st.back().doubt = true;
 			// longer again when the line is clear and straight
 			if (M.conf > p.minConf + 0.15 && std::fabs(kappa) * s < 0.05)
 				s = std::min(p.stepMax, s * 1.6);
@@ -1000,6 +1004,8 @@ void smoothStations(std::vector<Station>& st)
 			az = (Yz[0] * S[2] - S[1] * Yz[1]) / D;
 		}
 		// only noise is removed: a larger move would be a real bend the window cannot follow
+		if (std::hypot(ay, az) > 0.025)
+			st[k].doubt = true; // the station stands out of its neighbours
 		if (std::hypot(ay, az) > 0.05)
 			continue;
 		out[k] = add(st[k].pos, add(mul(w, ay), Vertex{0, 0, az}));
@@ -1522,6 +1528,9 @@ Result trace(const PointSource& src, Template& tpl, const Vertex& a, const Verte
 	R.measured = R.st.size();
 	if (p.smooth)
 		smoothStations(R.st);
+	if (std::getenv("V2_DOUBT"))
+		for (auto [i, j] : doubtStretches(R.st, p.minConf))
+			fprintf(stderr, "  DOUBT %.2f %.2f -> %.2f %.2f (%zu st)%s idx %zu/%zu conf %.2f sharp %.2f\n", R.st[i].pos[0], R.st[i].pos[1], R.st[j].pos[0], R.st[j].pos[1], j - i + 1, R.st[j].bridged ? " gap" : "", i, R.st.size(), R.st[i].conf, R.st[i].sharp);
 	finish(R, tpl);
 	return R;
 }
@@ -1854,6 +1863,287 @@ bool correctAt(const PointSource& src, Template& tpl, std::vector<Station>& st, 
 	st.swap(out);
 	renumber(st);
 	why = joinNew < F.st.size() || joinOld < oldRest.size() ? "rejoined" : F.stop;
+	return true;
+}
+
+// ------------------------------------------------------------------------------------- uncertain stretches, editing
+
+std::vector<std::pair<size_t, size_t>> doubtStretches(const std::vector<Station>& st, double minConf, double join)
+{
+	std::vector<std::pair<size_t, size_t>> out;
+	const size_t n = st.size();
+	std::vector<char> f(n, 0);
+	for (size_t k = 0; k < n; ++k)
+	{
+		if (st[k].manual || st[k].reviewed)
+			continue;
+		if (st[k].doubt)
+			f[k] = 1;
+		// a bridged gap lies before the station: both its ends
+		if (st[k].bridged && k > 0 && st[k - 1].piece == st[k].piece)
+			f[k] = 1, f[k - 1] = (st[k - 1].manual || st[k - 1].reviewed) ? f[k - 1] : 1;
+	}
+	double along = 0, lastAt = -1e9;
+	for (size_t k = 0; k < n; ++k)
+	{
+		if (k)
+			along += norm(sub(st[k].pos, st[k - 1].pos));
+		if (!f[k])
+			continue;
+		const bool overGap = st[k].bridged && !out.empty() && out.back().second + 1 == k;
+		if (!out.empty() && (along - lastAt <= join || overGap) && st[out.back().second].piece == st[k].piece)
+			out.back().second = k;
+		else
+			out.push_back({k, k});
+		lastAt = along;
+	}
+	// one doubtful station alone is noise unless it is really weak; the very ends are seen anyway
+	out.erase(std::remove_if(out.begin(), out.end(),
+	                         [&](const std::pair<size_t, size_t>& r) {
+		                         if (r.first != r.second)
+			                         return false;
+		                         const Station& s = st[r.first];
+		                         if (r.first == 0 || r.first + 1 == n)
+			                         return true;
+		                         return !(s.conf < minConf + 0.04 || s.sharp < 0.2f);
+	                         }),
+	          out.end());
+	return out;
+}
+
+void moveVertex(std::vector<Station>& st, size_t k, const Vertex& P, double radius)
+{
+	if (k >= st.size())
+		return;
+	const Vertex delta = sub(P, st[k].pos);
+	std::vector<Vertex> orig(st.size());
+	for (size_t j = 0; j < st.size(); ++j)
+		orig[j] = st[j].pos;
+	auto shift = [&](size_t j, double w) {
+		st[j].pos = add(orig[j], mul(delta, w));
+		st[j].manual = true;
+		st[j].doubt = false;
+	};
+	shift(k, 1.0);
+	if (radius > 0)
+	{
+		double acc = 0;
+		for (size_t j = k; j-- > 0;)
+		{
+			if (st[j].piece != st[k].piece || st[j].manual || st[j + 1].bridged)
+				break;
+			acc += norm(sub(orig[j + 1], orig[j]));
+			if (acc >= radius)
+				break;
+			shift(j, 1.0 - acc / radius);
+		}
+		acc = 0;
+		for (size_t j = k + 1; j < st.size(); ++j)
+		{
+			if (st[j].piece != st[k].piece || st[j].manual || st[j].bridged)
+				break;
+			acc += norm(sub(orig[j], orig[j - 1]));
+			if (acc >= radius)
+				break;
+			shift(j, 1.0 - acc / radius);
+		}
+	}
+}
+
+void deleteVertex(std::vector<Station>& st, size_t k)
+{
+	if (k >= st.size())
+		return;
+	if (k + 1 < st.size() && st[k + 1].piece == st[k].piece)
+		st[k + 1].bridged = st[k + 1].bridged || st[k].bridged;
+	st.erase(st.begin() + std::ptrdiff_t(k));
+	renumber(st);
+}
+
+bool splitAt(std::vector<Station>& st, size_t k)
+{
+	if (k == 0 || k + 1 >= st.size() || st[k - 1].piece != st[k].piece || st[k + 1].piece != st[k].piece)
+		return false;
+	Station c = st[k];
+	c.bridged = false;
+	st.insert(st.begin() + std::ptrdiff_t(k + 1), c);
+	for (size_t j = k + 1; j < st.size(); ++j)
+		++st[j].piece;
+	renumber(st);
+	return true;
+}
+
+void deletePiece(std::vector<Station>& st, size_t k)
+{
+	if (k >= st.size())
+		return;
+	const int piece = st[k].piece;
+	st.erase(std::remove_if(st.begin(), st.end(), [piece](const Station& s) { return s.piece == piece; }), st.end());
+	renumber(st);
+}
+
+// ------------------------------------------------------------------------------------- around the corner
+
+std::vector<CornerOption> cornerOptions(const PointSource& src, const Template& tplIn, const std::vector<Station>& st, bool atFront, const Params& p)
+{
+	std::vector<CornerOption> out;
+	if (st.size() < 2)
+		return out;
+	Template tpl = tplIn;
+	std::string why;
+	if (!ensureTemplate(src, tpl, st, atFront, p, why))
+		return out;
+	const Template T = atFront ? tpl : tpl.mirrored();
+	const Geometry G = geometryOf(T);
+	const size_t e = atFront ? st.size() - 1 : 0;
+	const Vertex E = st[e].pos;
+	// the direction at the end: from ~0.3 m back (same piece)
+	size_t o = e;
+	for (size_t j = 1; j < st.size(); ++j)
+	{
+		const size_t c = atFront ? e - j : j;
+		if (st[c].piece != st[e].piece)
+			break;
+		o = c;
+		if (norm(sub(st[c].pos, E)) >= 0.3)
+			break;
+	}
+	if (o == e)
+		return out;
+	double th0, gr0;
+	headingOf(unit(sub(E, st[o].pos)), th0, gr0);
+	const Vertex d0 = dirOf(th0, 0);
+	auto nearOld = [&](const Vertex& q) {
+		for (const Station& s : st)
+			if (std::hypot(s.pos[0] - q[0], s.pos[1] - q[1]) < 0.15)
+				return true;
+		return false;
+	};
+	struct Cand
+	{
+		double th = 0;
+		float score = -1;
+		Vertex q1{0, 0, 0}, q2{0, 0, 0};
+	};
+	std::vector<Cand> cs;
+	Params q = p;
+	q.minSupport = std::max(p.minSupport, 0.5);
+	for (int deg = -150; deg <= 150; deg += 5)
+	{
+		Cand C;
+		C.th = deg;
+		if (std::abs(deg) < 20)
+		{
+			cs.push_back(C);
+			continue;
+		}
+		const Vertex d = dirOf(th0 + deg * kPi / 180.0, gr0 * std::cos(deg * kPi / 180.0));
+		Vertex h, v;
+		edgecore::sectionFrame(d, h, v);
+		for (double t : {0.0, 0.15, 0.30, 0.45})
+		{
+			const Vertex Ct = add(E, mul(d0, t));
+			const Vertex c1 = add(Ct, mul(d, 0.35)), c2 = add(Ct, mul(d, 0.75));
+			const Match M1 = matchAt(src, T, c1, d, 0.10, q, G);
+			if (!M1.good)
+				continue;
+			const Match M2 = matchAt(src, T, c2, d, 0.10, q, G);
+			if (!M2.good)
+				continue;
+			const Vertex q1 = add(c1, add(mul(h, M1.da), mul(v, M1.db)));
+			const Vertex q2 = add(c2, add(mul(h, M2.da), mul(v, M2.db)));
+			const Vertex dq = sub(q2, q1);
+			if (norm(dq) < 0.2 || dot(unit(dq), d) < std::cos(15.0 * kPi / 180.0) || nearOld(q1) || nearOld(q2))
+				continue;
+			const float sc = 0.5f * (M1.conf + M2.conf);
+			if (sc > C.score)
+				C.score = sc, C.q1 = q1, C.q2 = q2;
+		}
+		cs.push_back(C);
+	}
+	// local maxima of the score over the turn, at least 25 deg apart
+	std::vector<size_t> idx;
+	for (size_t i = 0; i < cs.size(); ++i)
+	{
+		if (cs[i].score < float(p.minConf))
+			continue;
+		const float l = i ? cs[i - 1].score : -1, r = i + 1 < cs.size() ? cs[i + 1].score : -1;
+		if (cs[i].score >= l && cs[i].score >= r)
+			idx.push_back(i);
+	}
+	std::sort(idx.begin(), idx.end(), [&](size_t a, size_t b) { return cs[a].score > cs[b].score; });
+	for (size_t i : idx)
+	{
+		const Cand& C = cs[i];
+		bool far = true;
+		for (const CornerOption& x : out)
+			if (std::fabs(std::remainder((x.turnDeg - C.th) * kPi / 180.0, 2 * kPi)) < 25.0 * kPi / 180.0 || norm(sub(x.start, C.q1)) < 0.1)
+				far = false;
+		if (!far)
+			continue;
+		CornerOption O;
+		O.start = C.q1, O.ahead = C.q2, O.conf = C.score;
+		O.dir = unit(sub(C.q2, C.q1));
+		double th1, g1;
+		headingOf(O.dir, th1, g1);
+		O.turnDeg = std::remainder(th1 - th0, 2 * kPi) * 180.0 / kPi;
+		// the corner: the old direction and the new line intersected in plan
+		const double ax = d0[0], ay = d0[1], bx = std::cos(th1), by = std::sin(th1);
+		const double det = ax * (-by) - ay * (-bx);
+		O.corner = E;
+		if (std::fabs(det) > 0.2)
+		{
+			const double rx = C.q1[0] - E[0], ry = C.q1[1] - E[1];
+			const double a = (rx * (-by) - ry * (-bx)) / det; // along the old direction
+			const double b = (ax * ry - ay * rx) / det;       // along the new one from q1 (negative = before it)
+			if (a > 0.0 && a < 0.8 && b < 0.05 && b > -1.0)
+			{
+				const double f = a / std::max(1e-6, a - b);
+				O.corner = {E[0] + ax * a, E[1] + ay * a, E[2] + (C.q1[2] - E[2]) * f};
+			}
+		}
+		out.push_back(O);
+		if (out.size() >= 3)
+			break;
+	}
+	return out;
+}
+
+bool takeCorner(const PointSource& src, Template& tpl, std::vector<Station>& st, bool atFront, const CornerOption& o, const Params& p, std::string& why)
+{
+	if (st.empty())
+	{
+		why = "no line";
+		return false;
+	}
+	const Station& E = atFront ? st.back() : st.front();
+	std::vector<Station> add2;
+	if (norm(sub(o.corner, E.pos)) > 0.02)
+	{
+		Station c;
+		c.pos = o.corner;
+		c.manual = true;
+		c.conf = 1;
+		c.piece = E.piece;
+		c.dir = atFront ? o.dir : mul(o.dir, -1);
+		add2.push_back(c);
+	}
+	Station s;
+	s.pos = o.start;
+	s.conf = o.conf;
+	s.piece = E.piece;
+	s.dir = atFront ? o.dir : mul(o.dir, -1);
+	s.manual = true; // measured, but the smoothing must not pull it round the corner
+	add2.push_back(s);
+	if (atFront)
+		st.insert(st.end(), add2.begin(), add2.end());
+	else
+		st.insert(st.begin(), add2.rbegin(), add2.rend());
+	std::string w2;
+	if (!advance(src, tpl, st, atFront, p, w2))
+		why = w2.empty() ? "end" : w2;
+	else
+		why = w2;
 	return true;
 }
 
