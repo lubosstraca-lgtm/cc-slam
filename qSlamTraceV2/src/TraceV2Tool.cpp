@@ -25,6 +25,9 @@
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QFormLayout>
+#include <QDir>
+#include <QFileInfo>
+#include <QFileDialog>
 #include <QInputDialog>
 #include <QMessageBox>
 #include <QGroupBox>
@@ -139,7 +142,8 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
     , m_app(app)
 {
 	const bool marking = kind == K_MARKING;
-	setWindowTitle(marking ? QString::fromUtf8("Vodorovné značenie V2") : QString::fromUtf8("Sledovanie línií V2"));
+	const bool wire = kind == K_WIRE;
+	setWindowTitle(marking ? QString::fromUtf8("Vodorovné značenie V2") : wire ? QString::fromUtf8("Vedenie V2") : QString::fromUtf8("Sledovanie línií V2"));
 	auto spin = [](double lo, double hi, double val, int dec, double st, const QString& suffix, const QString& tip) {
 		auto* s = new QDoubleSpinBox;
 		s->setRange(lo, hi);
@@ -190,7 +194,8 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	auto* v = new QVBoxLayout(m_content);
 	v->setContentsMargins(6, 6, 6, 6);
 
-	auto* title = new QLabel(marking ? QString::fromUtf8("<b>Vodorovné značenie V2</b>") : QString::fromUtf8("<b>Sledovanie línií V2</b>"));
+	auto* title = new QLabel(marking ? QString::fromUtf8("<b>Vodorovné značenie V2</b>") : wire ? QString::fromUtf8("<b>Vedenie V2</b> – vzdušné a trakčné vedenie")
+	                                                                                           : QString::fromUtf8("<b>Sledovanie línií V2</b>"));
 	v->addWidget(title);
 
 	m_whatRow = new QWidget;
@@ -200,6 +205,8 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	m_what = new QComboBox;
 	if (marking)
 		m_what->addItem(QString::fromUtf8("Vodorovné značenie"), int(W_MARKING));
+	else if (wire)
+		m_what->addItem(QString::fromUtf8("Vodič"), int(W_WIRE));
 	else
 	{
 		m_what->addItem(QString::fromUtf8("Automaticky (hrana / rozhranie)"), int(W_AUTO));
@@ -211,7 +218,7 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	                                     "rozhranie (asfalt / tráva). Vodorovné značenie má vlastný nástroj „Vodorovné značenie V2“."));
 	form->addRow(QString::fromUtf8("Sledovať:"), m_what);
 	v->addWidget(m_whatRow);
-	m_whatRow->setVisible(!marking);
+	m_whatRow->setVisible(!marking && !wire);
 	{
 		auto* row = new QHBoxLayout;
 		row->addWidget(new QLabel(QString::fromUtf8("Režim:")));
@@ -291,6 +298,49 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 		f->addRow(QString::fromUtf8("Značenie:"), m_markOut);
 	}
 	v->addWidget(m_markBox);
+	m_wireBox = new QWidget;
+	{
+		auto* f = new QFormLayout(m_wireBox);
+		f->setContentsMargins(0, 0, 0, 0);
+		f->setLabelAlignment(Qt::AlignRight);
+		m_wAbove = new QCheckBox(QString::fromUtf8("Trolej: aj nosné lano nad ním"));
+		m_wAbove->setToolTip(QString::fromUtf8("Nad kliknutým vodičom (0,3–2,5 m) sa hľadá ďalší vodič – nosné lano reťazovky.\n"
+		                                       "Ak sa nájde, kliknutý vodič sa uloží ako TROLEJ a lano ako NOSNE_LANO."));
+		m_wDroppers = new QCheckBox(QString::fromUtf8("… a vešiaky medzi nimi"));
+		m_wDroppers->setToolTip(QString::fromUtf8("Zvislé vešiaky medzi trolejom a nosným lanom (vrstva VESIAKY)."));
+		connect(m_wAbove, &QCheckBox::toggled, m_wDroppers, &QWidget::setEnabled);
+		f->addRow(m_wAbove);
+		f->addRow(m_wDroppers);
+		auto* prow = new QHBoxLayout;
+		m_wPoles = new QCheckBox(QString::fromUtf8("Podpery: stĺpy / portály do"));
+		m_wPoles->setToolTip(QString::fromUtf8("V každej podpere vodiča (zlom v pôdoryse – cik-cak troleja, rohový stĺp – alebo najvyššie miesto\n"
+		                                       "medzi dvoma previsami) sa hľadá stĺp / noha portálu: zvislá konštrukcia od terénu takmer po vodič.\n"
+		                                       "Uloží sa ako zvislá čiara päta → vrch (vrstva STLPY) s výškou a šírkou; ten istý stĺp len raz."));
+		m_wReach = new QDoubleSpinBox;
+		m_wReach->setRange(2, 30);
+		m_wReach->setDecimals(1);
+		m_wReach->setValue(12);
+		m_wReach->setSuffix(" m");
+		m_wReach->setToolTip(QString::fromUtf8("Ako ďaleko od vodiča (v pôdoryse) môže stáť jeho stĺp (pri viacerých koľajach aj 10 m a viac)."));
+		prow->addWidget(m_wPoles);
+		prow->addWidget(m_wReach);
+		prow->addStretch();
+		connect(m_wPoles, &QCheckBox::toggled, m_wReach, &QWidget::setEnabled);
+		f->addRow(prow);
+		m_wHeight = new QCheckBox(QString::fromUtf8("Výška nad terénom (podpery, najnižšie body polí)"));
+		m_wHeight->setToolTip(QString::fromUtf8("Pod vodičom sa nájde najnižší bod (stĺpec ±25 cm) – výška vodiča nad terénom / koľajou."));
+		f->addRow(m_wHeight);
+		m_wRadius = spin(0.0, 0.2, 0.0, 3, 0.005, " m", QString::fromUtf8("Body vodiča sú najviac takto od jeho stredu. 0 = zistí sa pri kliku."));
+		m_wRadius->setSpecialValueText(QString::fromUtf8("z kliku"));
+		f->addRow(QString::fromUtf8("Hrúbka vodiča ±:"), m_wRadius);
+		auto* csv = new QPushButton(QString::fromUtf8("Merania do CSV…"));
+		csv->setToolTip(QString::fromUtf8("Podpery a polia všetkých vodičov uložených v tomto nástroji: súradnice, výška nad terénom, dĺžka poľa,\n"
+		                                  "previs, najnižší bod, stĺp (päta, výška)."));
+		connect(csv, &QPushButton::clicked, this, [this] { exportWireCsv(); });
+		f->addRow(csv);
+	}
+	v->addWidget(m_wireBox);
+	m_wireBox->setVisible(wire);
 
 	auto* gp = new QWidget;
 	auto* pf = new QFormLayout(gp);
@@ -368,7 +418,21 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	cl->addLayout(irow);
 	cl->addWidget(hint(QString::fromUtf8("V každom bode sa váži, ktorá vlastnosť líniu najlepšie určuje (výrazné maximum, zhoda s ostatnými, "
 	                                     "šum pri učení). Body náhľadu sú zafarbené podľa vlastnosti, ktorá tam viedla.")));
-	v->addWidget(section(QString::fromUtf8("Vlastnosti mračna"), gc, "cues", false));
+	{
+		QWidget* cuesBox = section(QString::fromUtf8("Vlastnosti mračna"), gc, "cues", false);
+		v->addWidget(cuesBox);
+		cuesBox->setVisible(!wire);
+	}
+	if (wire)
+	{
+		// a wire has its own measure: no section width, cues, straightening, dashed pieces, section seed
+		for (QWidget* w : std::initializer_list<QWidget*>{m_stepMin, m_half, m_search, m_tol, m_align, m_simplify, m_pieces, m_seedSec})
+		{
+			if (QWidget* l = pf->labelForField(w))
+				l->setVisible(false);
+			w->setVisible(false);
+		}
+	}
 
 	m_info = new QLabel;
 	m_info->setWordWrap(true);
@@ -387,8 +451,11 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	auto* bClose = new QPushButton(QString::fromUtf8("Zavrieť"));
 	br->addWidget(bOk), br->addWidget(bNo), br->addWidget(bUndo), br->addStretch(), br->addWidget(bClose);
 	v->addLayout(br);
-	v->addWidget(hint(QString::fromUtf8("2 kliky na líniu (smer = od 1. k 2.) → sleduje sa. Klik za koncom = pokračovať (len ak tam línia sedí). "
-	                                    "Enter = uložiť, Esc = zahodiť, Backspace = späť.")));
+	v->addWidget(hint(wire ? QString::fromUtf8("Klik na vodič → sleduje sa oboma smermi cez podpery. Klik na iný vodič = tento sa uloží a sleduje sa ten. "
+	                                           "Klik pred koncom vodiča = pokračovať odtiaľ, klik na zle sledované miesto = oprava. Enter = uložiť, "
+	                                           "Esc = zahodiť, Backspace = späť.")
+	                       : QString::fromUtf8("2 kliky na líniu (smer = od 1. k 2.) → sleduje sa. Klik za koncom = pokračovať (len ak tam línia sedí). "
+	                                           "Enter = uložiť, Esc = zahodiť, Backspace = späť.")));
 	connect(bOk, &QPushButton::clicked, this, &TraceV2Tool::commit);
 	connect(bNo, &QPushButton::clicked, this, [this]() { onShortcut(Qt::Key_Escape); });
 	connect(bUndo, &QPushButton::clicked, this, [this]() { onShortcut(Qt::Key_Backspace); });
@@ -455,6 +522,7 @@ void TraceV2Tool::updateUi()
 	const int w = what();
 	m_profileBox->setVisible(w == W_PROFILE);
 	m_markBox->setVisible(m_kind == K_MARKING);
+	m_wireBox->setVisible(m_kind == K_WIRE);
 	m_seedSec->setEnabled(w != W_PROFILE);
 	m_tol->setEnabled(w == W_PROFILE);
 	for (int c = 0; c < v2::CUE_COUNT; ++c)
@@ -467,15 +535,22 @@ void TraceV2Tool::loadSettings()
 	QSettings s;
 	s.beginGroup(settingsGroup());
 	const bool marking = m_kind == K_MARKING;
-	const int wi = m_what->findData(s.value("what", marking ? int(W_MARKING) : int(W_AUTO)).toInt());
+	const bool wire = m_kind == K_WIRE;
+	const int wi = m_what->findData(s.value("what", marking ? int(W_MARKING) : wire ? int(W_WIRE) : int(W_AUTO)).toInt());
 	m_what->setCurrentIndex(wi >= 0 ? wi : 0);
-	m_stepMax->setValue(s.value("stepMax", marking ? 1.0 : 0.5).toDouble());
+	m_stepMax->setValue(s.value("stepMax", marking || wire ? 1.0 : 0.5).toDouble());
 	m_stepMin->setValue(s.value("stepMin", 0.02).toDouble());
 	m_half->setValue(s.value("half", 0.30).toDouble());
 	m_search->setValue(s.value("search", 0.06).toDouble());
-	m_gap->setValue(s.value("gap", marking ? 15.0 : 3.0).toDouble());
-	m_conf->setValue(s.value("conf", 0.55).toDouble());
-	m_turn->setValue(s.value("turn", 30.0).toDouble());
+	m_gap->setValue(s.value("gap", marking ? 15.0 : wire ? 20.0 : 3.0).toDouble());
+	m_conf->setValue(s.value("conf", wire ? 0.5 : 0.55).toDouble());
+	m_turn->setValue(s.value("turn", wire ? 25.0 : 30.0).toDouble());
+	m_wAbove->setChecked(s.value("wireAbove", true).toBool());
+	m_wDroppers->setChecked(s.value("wireDroppers", true).toBool());
+	m_wPoles->setChecked(s.value("wirePoles", true).toBool());
+	m_wReach->setValue(s.value("wireReach", 12.0).toDouble());
+	m_wHeight->setChecked(s.value("wireHeight", true).toBool());
+	m_wRadius->setValue(s.value("wireRadius", 0.0).toDouble());
 	m_tol->setValue(s.value("tol", 0.015).toDouble());
 	m_simplify->setValue(s.value("alignTol", 0.02).toDouble());
 	m_align->setCurrentIndex(std::clamp(s.value("align", 2).toInt(), 0, 2));
@@ -503,6 +578,12 @@ void TraceV2Tool::saveSettings() const
 	s.setValue("gap", m_gap->value());
 	s.setValue("conf", m_conf->value());
 	s.setValue("turn", m_turn->value());
+	s.setValue("wireAbove", m_wAbove->isChecked());
+	s.setValue("wireDroppers", m_wDroppers->isChecked());
+	s.setValue("wirePoles", m_wPoles->isChecked());
+	s.setValue("wireReach", m_wReach->value());
+	s.setValue("wireHeight", m_wHeight->isChecked());
+	s.setValue("wireRadius", m_wRadius->value());
 	s.setValue("tol", m_tol->value());
 	s.setValue("alignTol", m_simplify->value());
 	s.setValue("align", m_align->currentIndex());
@@ -660,10 +741,11 @@ bool TraceV2Tool::start()
 	fillProfiles();
 	m_stage = m_cur.active ? 2 : 0;
 	const bool hasI = m_intField->currentIndex() > 0, hasC = m_cloud->hasColors();
-	setInfo(QString::fromUtf8("Mračno <b>%1</b>: %2, %3.<br>Klikni <b>prvý bod</b> na línii.")
+	setInfo(QString::fromUtf8("Mračno <b>%1</b>: %2, %3.<br>%4")
 	            .arg(m_cloud->getName())
 	            .arg(hasI ? QString::fromUtf8("intenzita „%1“").arg(m_intField->currentText()) : QString::fromUtf8("<i>bez intenzity</i>"))
-	            .arg(hasC ? QString::fromUtf8("farby") : QString::fromUtf8("<i>bez farieb</i>")));
+	            .arg(hasC ? QString::fromUtf8("farby") : QString::fromUtf8("<i>bez farieb</i>"))
+	            .arg(m_kind == K_WIRE ? QString::fromUtf8("Klikni na <b>vodič</b> (trolej, lano, vodič vedenia).") : QString::fromUtf8("Klikni <b>prvý bod</b> na línii.")));
 	showPreview();
 	const bool ok = ccOverlayDialog::start();
 	{
@@ -753,6 +835,11 @@ void TraceV2Tool::handlePoint(const Vertex& P)
 		editClick(P);
 		return;
 	}
+	if (m_kind == K_WIRE)
+	{
+		wireClick(P);
+		return;
+	}
 	if (m_editMode == 2 && m_cur.active && m_cur.profile)
 	{
 		addProfileStationAt(P);
@@ -825,7 +912,7 @@ void TraceV2Tool::onShortcut(int key)
 		if (m_cur.active || m_stage == 1)
 		{
 			discard();
-			setInfo(QString::fromUtf8("Zahodené. Klikni <b>prvý bod</b> na línii."));
+			setInfo(m_kind == K_WIRE ? QString::fromUtf8("Zahodené. Klikni na <b>vodič</b>.") : QString::fromUtf8("Zahodené. Klikni <b>prvý bod</b> na línii."));
 		}
 		else
 			stop(true);
@@ -1219,6 +1306,7 @@ void TraceV2Tool::stepOn()
 	std::string why;
 	QApplication::setOverrideCursor(Qt::WaitCursor);
 	const bool ok = m_cur.profile ? v2::advanceProfile(*src, m_cur.prof, m_activeFront, p, m_tol->value(), why)
+	                : m_cur.wire  ? v2::advanceWire(*src, m_cur.wtpl, st, m_activeFront, wireParams(), why)
 	                              : v2::advance(*src, m_cur.tpl, st, m_activeFront, p, why);
 	QApplication::restoreOverrideCursor();
 	if (!ok)
@@ -1301,6 +1389,7 @@ bool TraceV2Tool::correctNear(const Vertex& P, bool& handled)
 	std::string why;
 	QApplication::setOverrideCursor(Qt::WaitCursor);
 	const bool ok = m_cur.profile ? v2::correctProfileAt(*src, m_cur.prof, originAt(P), towardFront, p, m_tol->value(), why)
+	                : m_cur.wire  ? v2::correctWireAt(*src, m_cur.wtpl, st, P, towardFront, wireParams(), why)
 	                              : v2::correctAt(*src, m_cur.tpl, st, P, towardFront, p, why);
 	QApplication::restoreOverrideCursor();
 	if (!ok)
@@ -1320,6 +1409,400 @@ bool TraceV2Tool::correctNear(const Vertex& P, bool& handled)
 	                        .arg(towardFront ? QString::fromUtf8("prednému") : QString::fromUtf8("zadnému"))
 	                        .arg(why == "rejoined" ? QString::fromUtf8(", línia sa napojila na pôvodnú") : QString()));
 	return true;
+}
+
+// ------------------------------------------------------------------------------------- overhead wires
+
+v2::WireParams TraceV2Tool::wireParams() const
+{
+	v2::WireParams wp;
+	wp.stepMax = m_stepMax->value();
+	wp.maxGap = m_gap->value();
+	wp.minConf = m_conf->value();
+	wp.maxTurnDeg = m_turn->value();
+	wp.radius = m_wRadius->value();
+	wp.both = m_both->isChecked();
+	wp.smooth = m_smooth->isChecked();
+	wp.maxStations = m_editMode == 1 ? int(m_stepCount->value()) : -1;
+	return wp;
+}
+
+void TraceV2Tool::startWire(const Vertex& P)
+{
+	edgecore::PointSource* src = source();
+	if (!src)
+		return;
+	v2::WireParams wp = wireParams();
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	v2::WireTpl T = v2::learnWire(*src, P, wp);
+	v2::Result R;
+	if (T.ok)
+	{
+		if (m_editMode == 1)
+			wp.maxStations = 0; // stepping: only the clicked place, then the arrow
+		R = v2::traceWire(*src, T, wp);
+	}
+	QApplication::restoreOverrideCursor();
+	if (!T.ok || R.st.empty())
+	{
+		const std::string e = T.ok ? R.error : T.error;
+		setInfo(QString::fromUtf8("<font color='#c03030'><b>Tu nie je vodič</b></font> (%1). Klikni presne na vodič – nie na stĺp, výložník či strom.")
+		            .arg(e == "not a wire" ? QString::fromUtf8("body pri kliku netvoria tenkú čiaru") : whyText(e)));
+		return;
+	}
+	Current C;
+	C.active = true;
+	C.wire = true;
+	C.wtpl = T;
+	C.line = R;
+	C.mode = v2::MODE_EDGE;
+	double best = 1e300;
+	for (size_t k = 0; k < R.st.size(); ++k)
+		if (vdist(R.st[k].pos, T.at) < best)
+			best = vdist(R.st[k].pos, T.at), C.seedIdx = int(k);
+	m_cur = C;
+	m_undo.clear();
+	m_stage = 2;
+	m_sel = -1;
+	m_activeFront = true;
+	updateExtras();
+	showPreview();
+	setInfo(summary() + "<br>" + modeHint());
+}
+
+bool TraceV2Tool::extendWire(const Vertex& P)
+{
+	auto& st = m_cur.line.st;
+	if (st.size() < 2)
+		return false;
+	// ahead of one of the ends, near the line it would continue
+	int end = -1;
+	for (int e = 0; e < 2 && end < 0; ++e)
+	{
+		const size_t k = e ? st.size() - 1 : 0, k2 = e ? std::max<size_t>(0, st.size() - 2) : 1;
+		Vertex d = vsub(st[k].pos, st[k2].pos);
+		d[2] = 0;
+		const double n = std::hypot(d[0], d[1]);
+		if (n < 1e-6)
+			continue;
+		const double ux = d[0] / n, uy = d[1] / n;
+		const double dx = P[0] - st[k].pos[0], dy = P[1] - st[k].pos[1];
+		const double along = dx * ux + dy * uy, across = std::fabs(-dx * uy + dy * ux);
+		if (along > 0.3 && along < 150 && across < 0.6 + 0.05 * along && std::fabs(P[2] - st[k].pos[2]) < 1.0 + 0.05 * along)
+			end = e;
+	}
+	if (end < 0)
+		return false;
+	edgecore::PointSource* src = source();
+	if (!src)
+		return false;
+	const bool front = end == 1;
+	v2::WireParams wp = wireParams();
+	wp.both = true;
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	v2::WireTpl T = v2::learnWire(*src, P, wp);
+	v2::Result N;
+	if (T.ok)
+		N = v2::traceWire(*src, T, wp);
+	QApplication::restoreOverrideCursor();
+	if (!T.ok || N.st.size() < 2)
+		return false;
+	const Vertex E = front ? st.back().pos : st.front().pos;
+	// the new stations in the order away from the end
+	std::vector<v2::Station> add = N.st;
+	if (vdist(add.back().pos, E) < vdist(add.front().pos, E))
+	{
+		std::reverse(add.begin(), add.end());
+		for (auto& s : add)
+			s.dir = vneg(s.dir);
+	}
+	Vertex u = vsub(add.back().pos, E);
+	u[2] = 0;
+	const double un = std::max(1e-9, std::hypot(u[0], u[1]));
+	std::vector<v2::Station> beyond;
+	for (const auto& s : add)
+		if (((s.pos[0] - E[0]) * u[0] + (s.pos[1] - E[1]) * u[1]) / un > 0.3)
+			beyond.push_back(s);
+	if (beyond.empty())
+		return false;
+	pushUndo();
+	const int piece = front ? st.back().piece : st.front().piece;
+	for (auto& s : beyond)
+		s.piece = piece, s.bridged = false;
+	if (front)
+	{
+		beyond.front().bridged = true;
+		st.insert(st.end(), beyond.begin(), beyond.end());
+		m_cur.line.stopFront = N.stopFront;
+	}
+	else
+	{
+		std::reverse(beyond.begin(), beyond.end());
+		for (auto& s : beyond)
+			s.dir = vneg(s.dir);
+		st.front().bridged = true;
+		m_cur.seedIdx += int(beyond.size());
+		st.insert(st.begin(), beyond.begin(), beyond.end());
+	}
+	m_cur.wtpl.expect = 0.5 * (m_cur.wtpl.expect + T.expect);
+	afterEdit(QString::fromUtf8("Vodič pokračuje od kliku (+%1 m).").arg(polyLength([&] {
+		std::vector<Vertex> L;
+		for (const auto& s : beyond)
+			L.push_back(s.pos);
+		return L;
+	}()), 0, 'f', 1));
+	return true;
+}
+
+void TraceV2Tool::wireClick(const Vertex& P)
+{
+	if (!m_cur.active)
+	{
+		startWire(P);
+		return;
+	}
+	if (m_editMode == 2)
+	{
+		addManualVertex(P);
+		return;
+	}
+	bool handled = false;
+	if (correctNear(P, handled))
+		return;
+	if (extendWire(P))
+		return;
+	// another wire: this one is saved
+	commit();
+	startWire(P);
+}
+
+ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
+{
+	edgecore::PointSource* src = source();
+	const v2::Result& R = m_cur.line;
+	v2::WireParams wp = wireParams();
+	wp.maxStations = -1;
+	wp.both = true;
+	++m_wireCount;
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	// the messenger above a contact wire
+	v2::Result up;
+	bool hasUp = false;
+	if (src && m_wAbove->isChecked())
+	{
+		Vertex seed;
+		if (v2::findWireAbove(*src, m_cur.wtpl, R.st, seed))
+		{
+			v2::WireTpl T2 = v2::learnWire(*src, seed, wp);
+			if (T2.ok)
+			{
+				up = v2::traceWire(*src, T2, wp);
+				hasUp = up.ok && up.length > 0.3 * R.length;
+			}
+		}
+	}
+	layer = hasUp ? "TROLEJ" : "VEDENIE";
+	const v2::WireShape W = v2::wireShape(R.st);
+	const QString what = hasUp ? QString::fromUtf8("Trolej") : QString::fromUtf8("Vodič");
+	auto* holder = new ccHObject(QString::fromUtf8("%1 V2 %2  (%3 m, %4 polí)").arg(what).arg(m_counter).arg(R.length, 0, 'f', 1).arg(W.spans.size()));
+	holder->setMetaData("SN_layer", layer);
+	holder->setMetaData("SN_traceV2", true);
+	for (auto it = m_cur.extraMeta.begin(); it != m_cur.extraMeta.end(); ++it)
+		holder->setMetaData(it.key(), it.value());
+	int n = 0;
+	const auto pieces = piecesOf(R.st);
+	for (const auto& piece : pieces)
+	{
+		++n;
+		const QString pname = pieces.size() > 1 ? QString::fromUtf8("%1 – kus %2 (%3 m)").arg(what).arg(n).arg(polyLength(piece), 0, 'f', 1)
+		                                        : QString::fromUtf8("%1 (%2 m)").arg(what).arg(polyLength(piece), 0, 'f', 1);
+		if (ccPolyline* pl = makePolyline(piece, false, pname, ccColor::Rgba(255, 140, 0, 255), layer, *m_cloud))
+		{
+			for (auto it = m_cur.extraMeta.begin(); it != m_cur.extraMeta.end(); ++it)
+				pl->setMetaData(it.key(), it.value());
+			holder->addChild(pl);
+		}
+	}
+	QStringList txt;
+	txt << QString::fromUtf8("%1 polí").arg(W.spans.size());
+	auto glob = [this](const Vertex& v) { return m_cloud->toGlobal3d(CCVector3(float(v[0]), float(v[1]), float(v[2]))); };
+	auto num = [](double v, int dec) { return QString::number(v, 'f', dec).replace('.', ','); };
+	if (hasUp)
+	{
+		for (const auto& piece : piecesOf(up.st))
+			if (ccPolyline* pl = makePolyline(piece, false, QString::fromUtf8("Nosné lano (%1 m)").arg(polyLength(piece), 0, 'f', 1), ccColor::Rgba(60, 170, 255, 255), "NOSNE_LANO",
+			                                  *m_cloud))
+				holder->addChild(pl);
+		double dz = 0;
+		int nd = 0;
+		for (const auto& s : R.st)
+		{
+			double bd = 1e300, z = 0;
+			for (const auto& u : up.st)
+			{
+				const double d = std::hypot(u.pos[0] - s.pos[0], u.pos[1] - s.pos[1]);
+				if (d < bd)
+					bd = d, z = u.pos[2];
+			}
+			if (bd < 0.5)
+				dz += z - s.pos[2], ++nd;
+		}
+		txt << QString::fromUtf8("nosné lano %1 m nad ním (priemer)").arg(nd ? dz / nd : 0.0, 0, 'f', 2);
+		if (m_wDroppers->isChecked() && src)
+		{
+			const auto dr = v2::findDroppers(*src, R.st, up.st);
+			if (!dr.empty())
+			{
+				auto* g = new ccHObject(QString::fromUtf8("Vešiaky (%1)").arg(dr.size()));
+				g->setMetaData("SN_layer", "VESIAKY");
+				for (const Vertex& d : dr)
+				{
+					double bd = 1e300, z = d[2];
+					for (size_t j = 0; j + 1 < up.st.size(); ++j)
+					{
+						const double dd = std::hypot(up.st[j].pos[0] - d[0], up.st[j].pos[1] - d[1]);
+						if (dd < bd)
+							bd = dd, z = up.st[j].pos[2];
+					}
+					if (ccPolyline* pl = makePolyline({d, {d[0], d[1], z}}, false, QString::fromUtf8("Vešiak"), ccColor::Rgba(160, 160, 160, 255), "VESIAKY", *m_cloud))
+						g->addChild(pl);
+				}
+				holder->addChild(g);
+				txt << QString::fromUtf8("%1 vešiakov").arg(dr.size());
+			}
+		}
+	}
+	// heights above the ground, supports
+	const QString id = QString::number(m_wireCount);
+	double minH = 1e300;
+	int poles = 0;
+	ccHObject* poleGroup = nullptr;
+	for (size_t i = 0; i < W.supports.size(); ++i)
+	{
+		const size_t k = W.supports[i];
+		const Vertex at = R.st[k].pos;
+		double h = 0;
+		Vertex g;
+		const bool hasH = src && m_wHeight->isChecked() && v2::heightAboveGround(*src, at, h, g);
+		if (hasH)
+			minH = std::min(minH, h);
+		QString poleCols = ";;;";
+		if (src && m_wPoles->isChecked())
+		{
+			const auto P = v2::polesNear(*src, at, m_wReach->value());
+			// the pole of this support stands across the wire from it (not the next support's pole along)
+			const Vertex d = R.st[k].dir;
+			const double dn = std::max(1e-9, std::hypot(d[0], d[1]));
+			const v2::Pole* found = nullptr;
+			double bestAlong = 3.0;
+			for (const v2::Pole& q : P)
+			{
+				const double along = std::fabs(((q.foot[0] - at[0]) * d[0] + (q.foot[1] - at[1]) * d[1]) / dn);
+				if (along < bestAlong)
+					bestAlong = along, found = &q;
+			}
+			if (found)
+			{
+				const v2::Pole& pole = *found;
+				bool known = false;
+				for (const Vertex& q : m_polesDone)
+					known = known || std::hypot(q[0] - pole.foot[0], q[1] - pole.foot[1]) < 0.6;
+				const CCVector3d f = glob(pole.foot);
+				poleCols = QString("%1;%2;%3;%4").arg(num(f.x, 3), num(f.y, 3), num(f.z, 3), num(pole.height, 2));
+				if (!known)
+				{
+					m_polesDone.push_back(pole.foot);
+					if (!poleGroup)
+					{
+						poleGroup = new ccHObject(QString::fromUtf8("Podpery"));
+						poleGroup->setMetaData("SN_layer", "STLPY");
+					}
+					if (ccPolyline* pl = makePolyline({pole.foot, pole.top}, false,
+					                                  QString::fromUtf8("Stĺp %1 (v. %2 m, š. %3 m%4)")
+					                                      .arg(m_polesDone.size())
+					                                      .arg(pole.height, 0, 'f', 2)
+					                                      .arg(pole.width, 0, 'f', 2)
+					                                      .arg(pole.lattice ? QString::fromUtf8(", priehradový") : QString()),
+					                                  ccColor::Rgba(255, 60, 60, 255), "STLPY", *m_cloud))
+					{
+						pl->setMetaData("SN_poleHeight", pole.height);
+						pl->setMetaData("SN_poleWidth", pole.width);
+						pl->setMetaData("SN_poleLattice", pole.lattice);
+						pl->setWidth(3);
+						poleGroup->addChild(pl);
+						++poles;
+					}
+				}
+			}
+		}
+		const CCVector3d gw = glob(at);
+		m_wireRows << QString("%1;%2;podpera %3;%4;%5;%6;%7;;;%8")
+		                  .arg(id, layer)
+		                  .arg(i + 1)
+		                  .arg(num(gw.x, 3), num(gw.y, 3), num(gw.z, 3))
+		                  .arg(hasH ? num(h, 2) : QString())
+		                  .arg(poleCols);
+	}
+	if (poleGroup)
+		holder->addChild(poleGroup);
+	for (size_t i = 0; i < W.spans.size(); ++i)
+	{
+		const v2::WireSpan& S = W.spans[i];
+		double h = 0;
+		Vertex g;
+		const bool hasH = src && m_wHeight->isChecked() && v2::heightAboveGround(*src, S.lowest, h, g);
+		if (hasH)
+			minH = std::min(minH, h);
+		const CCVector3d gw = glob(S.lowest);
+		m_wireRows << QString("%1;%2;pole %3;%4;%5;%6;%7;%8;%9;;;;")
+		                  .arg(id, layer)
+		                  .arg(i + 1)
+		                  .arg(num(gw.x, 3), num(gw.y, 3), num(gw.z, 3))
+		                  .arg(hasH ? num(h, 2) : QString())
+		                  .arg(num(S.length, 2), num(S.sag, 3));
+	}
+	if (minH < 1e299)
+	{
+		txt << QString::fromUtf8("najnižšie %1 m nad terénom").arg(minH, 0, 'f', 2);
+		holder->setMetaData("SN_wireMinHeight", minH);
+	}
+	if (poles)
+		txt << QString::fromUtf8("%1 nových stĺpov").arg(poles);
+	if (!m_cur.extraTxt.isEmpty())
+		txt << m_cur.extraTxt;
+	QApplication::restoreOverrideCursor();
+	report = txt.join(", ") + QString::fromUtf8(" (merania: tlačidlo „Merania do CSV…“)");
+	return holder;
+}
+
+void TraceV2Tool::exportWireCsv(QString path)
+{
+	if (m_wireRows.isEmpty())
+	{
+		setInfo(QString::fromUtf8("Zatiaľ nie je uložený žiadny vodič."));
+		return;
+	}
+	if (path.isEmpty())
+	{
+		QSettings st;
+		const QString dir = st.value("qSlamTraceV2Wire/csvDir", QDir::homePath()).toString();
+		path = QFileDialog::getSaveFileName(this, QString::fromUtf8("Merania vedenia"), dir + "/vedenie.csv", "CSV (*.csv)");
+		if (path.isEmpty())
+			return;
+		st.setValue("qSlamTraceV2Wire/csvDir", QFileInfo(path).absolutePath());
+	}
+	QFile f(path);
+	if (!f.open(QIODevice::WriteOnly | QIODevice::Text))
+	{
+		setInfo(QString::fromUtf8("<font color='#c03030'>Súbor sa nedá zapísať</font>: %1").arg(path));
+		return;
+	}
+	QTextStream ts(&f);
+	ts << QString::fromUtf8("\xEF\xBB\xBF"); // BOM: Excel opens UTF-8
+	ts << QString::fromUtf8("vodič;vrstva;bod;X;Y;Z;výška nad terénom;dĺžka poľa;previs;stĺp X;stĺp Y;stĺp päta Z;stĺp výška\n");
+	for (const QString& r : m_wireRows)
+		ts << r << "\n";
+	setInfo(QString::fromUtf8("Merania uložené: %1 (%2 riadkov).").arg(path).arg(m_wireRows.size()));
 }
 
 // ------------------------------------------------------------------------------------- stage C: editing
@@ -1545,6 +2028,7 @@ void TraceV2Tool::showCorners()
 		return;
 	QApplication::setOverrideCursor(Qt::WaitCursor);
 	m_corners = m_cur.profile ? v2::profileCornerOptions(*src, m_cur.prof, m_activeFront, params(), m_tol->value())
+	            : m_cur.wire  ? v2::wireCornerOptions(*src, m_cur.wtpl, m_cur.line.st, m_activeFront, wireParams())
 	                          : v2::cornerOptions(*src, m_cur.tpl, m_cur.line.st, m_activeFront, params());
 	QApplication::restoreOverrideCursor();
 	showPreview();
@@ -1586,6 +2070,7 @@ void TraceV2Tool::takeCornerOption(int i)
 	std::string why;
 	QApplication::setOverrideCursor(Qt::WaitCursor);
 	const bool ok = m_cur.profile ? v2::takeProfileCorner(*src, m_cur.prof, m_activeFront, o, p, m_tol->value(), why)
+	                : m_cur.wire  ? v2::takeWireCorner(*src, m_cur.wtpl, st, m_activeFront, o, wireParams(), why)
 	                              : v2::takeCorner(*src, m_cur.tpl, st, m_activeFront, o, p, why);
 	QApplication::restoreOverrideCursor();
 	if (!ok)
@@ -2029,7 +2514,7 @@ bool TraceV2Tool::undo()
 	if (m_cur.active || m_stage == 1)
 	{
 		discard();
-		setInfo(QString::fromUtf8("Zahodené. Klikni <b>prvý bod</b> na línii."));
+		setInfo(m_kind == K_WIRE ? QString::fromUtf8("Zahodené. Klikni na <b>vodič</b>.") : QString::fromUtf8("Zahodené. Klikni <b>prvý bod</b> na línii."));
 		return true;
 	}
 	// the last stored result
@@ -2079,7 +2564,7 @@ void TraceV2Tool::commit()
 	++m_counter;
 	const double tol = m_simplify->value();
 	auto simplify = [this, tol](const std::vector<Vertex>& L) { return m_align->currentIndex() > 0 ? edgecore::simplifyPolyline(L, tol) : L; };
-	QString layer;
+	QString layer, wireReport;
 	ccHObject* holder = nullptr;
 	const double len = m_cur.profile ? m_cur.prof.length : m_cur.line.length;
 	if (m_cur.profile)
@@ -2162,6 +2647,8 @@ void TraceV2Tool::commit()
 		}
 		holder->setMetaData("SN_traceV2", true);
 	}
+	else if (m_cur.wire)
+		holder = commitWire(layer, wireReport);
 	else
 	{
 		const v2::Result& R = m_cur.line;
@@ -2255,7 +2742,10 @@ void TraceV2Tool::commit()
 	const QString msg = QString::fromUtf8("Uložené: %1").arg(holder->getName());
 	m_app->dispToConsole(tag() + msg);
 	discard();
-	setInfo(msg + QString::fromUtf8(". Klikni <b>prvý bod</b> ďalšej línie."));
+	if (m_kind == K_WIRE)
+		setInfo(msg + QString::fromUtf8(".<br>") + wireReport + QString::fromUtf8("<br>Klikni na ďalší <b>vodič</b>."));
+	else
+		setInfo(msg + QString::fromUtf8(". Klikni <b>prvý bod</b> ďalšej línie."));
 	m_app->updateUI();
 }
 
@@ -2296,6 +2786,27 @@ void TraceV2Tool::updateExtras()
 	m_cur.extraMeta.clear();
 	if (!m_cur.active || m_cur.profile)
 		return;
+	if (m_cur.wire)
+	{
+		const v2::WireShape W = v2::wireShape(m_cur.line.st);
+		if (W.spans.empty())
+			return;
+		double sag = 0, lo = 1e300, hi = 0, zLow = 1e300;
+		for (const auto& S : W.spans)
+		{
+			sag = std::max(sag, S.sag);
+			lo = std::min(lo, S.length), hi = std::max(hi, S.length);
+			zLow = std::min(zLow, S.lowest[2]);
+		}
+		m_cur.extraTxt = QString::fromUtf8("%1 polí (%2–%3 m), previs do %4 cm")
+		                     .arg(W.spans.size())
+		                     .arg(lo, 0, 'f', 1)
+		                     .arg(hi, 0, 'f', 1)
+		                     .arg(100.0 * sag, 0, 'f', 1);
+		m_cur.extraMeta["SN_wireSpans"] = int(W.spans.size());
+		m_cur.extraMeta["SN_wireSagMax"] = sag;
+		return;
+	}
 	const auto& st = m_cur.line.st;
 	if (st.size() < 2)
 		return;
@@ -2586,7 +3097,9 @@ QString TraceV2Tool::summary() const
 	else
 	{
 		const char* names[] = {"automaticky", "hrana povrchov", "značenie", "rozhranie"};
-		what = m_kind == K_MARKING ? QString::fromUtf8("Značenie") : QString::fromUtf8("Línia – %1").arg(QString::fromUtf8(names[std::clamp(int(m_cur.mode), 0, 3)]));
+		what = m_kind == K_MARKING ? QString::fromUtf8("Značenie")
+		       : m_cur.wire        ? QString::fromUtf8("Vodič")
+		                           : QString::fromUtf8("Línia – %1").arg(QString::fromUtf8(names[std::clamp(int(m_cur.mode), 0, 3)]));
 		len = m_cur.line.length, pieces = m_cur.line.pieces, sb = m_cur.line.stopBack, sf = m_cur.line.stopFront;
 	}
 	// weights of the properties along the line
@@ -2604,7 +3117,7 @@ QString TraceV2Tool::summary() const
 		++n;
 	}
 	QString cues;
-	if (!m_cur.profile && n)
+	if (!m_cur.profile && !m_cur.wire && n)
 		for (int c = 0; c < v2::CUE_COUNT; ++c)
 		{
 			const double x = w[size_t(c)] / double(n);
@@ -2743,6 +3256,8 @@ void TraceV2Tool::runTestScript()
 			lines += QString("%1 %2 %3 %4 %5 %6\n").arg(s.pos[0], 0, 'f', 4).arg(s.pos[1], 0, 'f', 4).arg(s.pos[2], 0, 'f', 4).arg(s.piece).arg(s.bridged ? 1 : 0).arg(s.manual ? 1 : 0);
 		if (std::getenv("SLAMKIT_TRACEV2_TEST_COMMIT"))
 			commit();
+		if (const char* csv = std::getenv("SLAMKIT_TRACEV2_TEST_CSV"))
+			exportWireCsv(QString::fromLocal8Bit(csv));
 		if (const char* out = std::getenv("SLAMKIT_TRACEV2_TEST_OUT"))
 		{
 			QFile f(QString::fromLocal8Bit(out));

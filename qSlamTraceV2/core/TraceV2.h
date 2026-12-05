@@ -80,6 +80,8 @@ struct Params
 	double minSupport = 0.3; //!< share of what defined the line (cue weights at the clicks) that must agree at a station
 	int maxStations = -1;    //!< stations added by one following (-1 = no limit, 0 = only the clicked stretch): stepping
 	bool fixedAnchor = false; //!< the clicks are exactly on the line (picked in the cross-sections): no anchor search
+	double vSlack = 0;        //!< (m) wires: the height may change this much more than the side shift (a support's
+	                          //!< kink in height), not limited by the turn; 0 = lines
 };
 
 //! channels behind the cues: shape (2D), slope, intensity, lightness + 2 colour opponents
@@ -267,4 +269,87 @@ bool addProfileStation(const PointSource& src, ProfileResult& R, const Vertex& c
 bool profileFromSection(const std::vector<edgecore::SectionPt>& pts, const std::vector<std::array<double, 2>>& picks, edgecore::VecProfile& out,
                         std::array<double, 2>& origin, std::string& why, double margin = 0.15, double tol = 0.01);
 
+
+// ======================================================================================= overhead wires
+// A conductor (contact wire, messenger, power line, cross-span wire) followed station by station: in a
+// cross-section perpendicular to it the conductor is a small compact cluster of points; the cluster
+// nearest the prediction is taken (mean shift), the stepping, gaps, editing are those of a line.
+
+struct WireParams
+{
+	double stepMax = 1.0;    //!< (m)
+	double maxGap = 20.0;    //!< (m) unseen stretch crossed (trees, a support's clutter)
+	double maxLength = 3000; //!< (m) per direction
+	double minConf = 0.5;
+	double maxTurnDeg = 25;  //!< sharper = an angle support: the wire ends there (R = around the corner)
+	double radius = 0;       //!< (m) the conductor's points within this of its centre, 0 = from the click
+	int maxStations = -1;
+	bool both = true;
+	bool smooth = true;
+};
+
+struct WireTpl
+{
+	bool ok = false;
+	std::string error;
+	Vertex at{0, 0, 0};   //!< the conductor at the click
+	Vertex dir{1, 0, 0};  //!< its direction there
+	double radius = 0.04; //!< (m)
+	double slab = 0.15;   //!< (m) half thickness of the sections along the wire
+	double expect = 12;   //!< points of the conductor expected in a section (running)
+	double perMetre = 0;  //!< points of the conductor per metre at the click
+};
+
+//! the conductor at a click: its centre and direction (error "not a wire" for a pole, an arm, a tree)
+WireTpl learnWire(const PointSource& src, const Vertex& click, const WireParams& wp = {});
+//! the line parameters the wire uses for following / editing
+Params wireLineParams(const WireParams& wp);
+//! followed both ways from the click (st in travel order)
+Result traceWire(const PointSource& src, WireTpl& T, const WireParams& wp = {});
+//! the same editing as for a line
+bool advanceWire(const PointSource& src, WireTpl& T, std::vector<Station>& st, bool atFront, const WireParams& wp, std::string& why);
+bool correctWireAt(const PointSource& src, WireTpl& T, std::vector<Station>& st, const Vertex& click, bool towardFront, const WireParams& wp, std::string& why);
+std::vector<CornerOption> wireCornerOptions(const PointSource& src, const WireTpl& T, const std::vector<Station>& st, bool atFront, const WireParams& wp);
+bool takeWireCorner(const PointSource& src, WireTpl& T, std::vector<Station>& st, bool atFront, const CornerOption& o, const WireParams& wp, std::string& why);
+
+//! supports and spans of a followed wire: a support where the wire's direction in plan breaks (contact
+//! wire zigzag, an angle) or its height has a local maximum between two sags; per span a parabola z(s)
+struct WireSpan
+{
+	size_t a = 0, b = 0;  //!< stations of its supports
+	double length = 0;    //!< (m) in plan
+	double sag = 0;       //!< (m) below the chord of the supports, the largest
+	Vertex lowest{0, 0, 0};
+	bool fitted = false;  //!< enough measured stations for the parabola
+};
+struct WireShape
+{
+	std::vector<size_t> supports;  //!< station indices (the ends included)
+	std::vector<WireSpan> spans;
+};
+WireShape wireShape(const std::vector<Station>& st, double minSpan = 15.0);
+
+//! the height above the ground under a point: the lowest point in a vertical column (radius r) below it
+//! (up to maxDrop); false when there is nothing below
+bool heightAboveGround(const PointSource& src, const Vertex& at, double& h, Vertex& ground, double r = 0.25, double maxDrop = 40.0);
+
+//! another conductor above the wire (a messenger above a contact wire): searched 0.3..maxUp above it
+//! at several stations; its point under / above the station `k` most consistently found
+bool findWireAbove(const PointSource& src, const WireTpl& T, const std::vector<Station>& st, Vertex& seed, double maxUp = 2.5);
+//! droppers between a contact wire and its messenger: vertical streaks of points between the two
+std::vector<Vertex> findDroppers(const PointSource& src, const std::vector<Station>& low, const std::vector<Station>& high, double minGap = 2.0);
+
+//! a support structure (pole, mast, portal leg) near a point of a wire: vertical structures within
+//! `reach` in plan rising from the ground to near the wire
+struct Pole
+{
+	Vertex foot{0, 0, 0}, top{0, 0, 0};
+	double height = 0;  //!< (m) foot to top
+	double width = 0;   //!< (m) of its cross-section (median over the height)
+	bool lattice = false; //!< a wide, open cross-section
+	double fill = 0;    //!< share of the height with points
+};
+std::vector<Pole> polesNear(const PointSource& src, const Vertex& at, double reach = 8.0);
+
 } // namespace v2
+

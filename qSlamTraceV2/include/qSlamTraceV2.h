@@ -22,10 +22,13 @@ public:
 	QList<QAction*> getActions() override;
 
 private:
-	void startTool(bool marking, ccPointCloud* forced = nullptr);
+	//! kind: 0 lines, 1 road marking, 2 overhead wires
+	void startTool(int kind, ccPointCloud* forced = nullptr);
 
 	QAction* m_action = nullptr;
 	QAction* m_markAction = nullptr;
+	QAction* m_wireAction = nullptr;
 	TraceV2Tool* m_tool = nullptr;
 	TraceV2Tool* m_markTool = nullptr;
+	TraceV2Tool* m_wireTool = nullptr;
 };

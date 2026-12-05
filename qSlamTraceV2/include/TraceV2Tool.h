@@ -37,7 +37,8 @@ public:
 	enum Kind
 	{
 		K_LINES = 0,
-		K_MARKING
+		K_MARKING,
+		K_WIRE //!< overhead wires: contact wire + messenger, power lines, supports
 	};
 	TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind = K_LINES);
 	~TraceV2Tool() override;
@@ -59,7 +60,8 @@ private:
 		W_EDGE,
 		W_MARKING,
 		W_BOUNDARY,
-		W_PROFILE
+		W_PROFILE,
+		W_WIRE
 	};
 	//! the line being traced (not yet in the DB)
 	struct Current
@@ -76,6 +78,8 @@ private:
 		QString extraTxt;                //!< kerb height / marking type (info and the result name)
 		QVariantMap extraMeta;           //!< the same for the metadata of the result
 		bool fromSection = false;        //!< profile: from points picked in the section (lines, not a profile object)
+		bool wire = false;               //!< an overhead wire (the line's stations, its own template)
+		v2::WireTpl wtpl;
 	};
 
 	void onClick(int x, int y);
@@ -121,6 +125,13 @@ private:
 	edgecore::Vertex originAt(const edgecore::Vertex& click) const; //!< a profile: its origin for a click on one of its vertices
 	void addProfileStationAt(const edgecore::Vertex& P);           //!< manual mode with a profile
 	QString modeHint() const;
+	// overhead wires
+	v2::WireParams wireParams() const;
+	void startWire(const edgecore::Vertex& P);
+	void wireClick(const edgecore::Vertex& P);
+	bool extendWire(const edgecore::Vertex& P); //!< a click ahead of an end of the wire: it goes on from there
+	ccHObject* commitWire(QString& layer, QString& report);
+	void exportWireCsv(QString path = QString());
 	void continueAt(const edgecore::Vertex& P);
 	void commit();
 	void discard();
@@ -146,7 +157,10 @@ private:
 	static QString whyText(const std::string& s);
 	void fitPanel();
 
-	QString settingsGroup() const { return m_kind == K_MARKING ? QStringLiteral("qSlamTraceV2Mark") : QStringLiteral("qSlamTraceV2"); }
+	QString settingsGroup() const
+	{
+		return m_kind == K_MARKING ? QStringLiteral("qSlamTraceV2Mark") : m_kind == K_WIRE ? QStringLiteral("qSlamTraceV2Wire") : QStringLiteral("qSlamTraceV2");
+	}
 	//! a polyline for the result, straightened as chosen (straight stretches / arcs), with the DXF arcs kept
 	ccPolyline* outputPolyline(const std::vector<edgecore::Vertex>& L, bool closed, const QString& name, const QColor& color, const QString& layer) const;
 	void updateExtras();
@@ -198,6 +212,17 @@ private:
 	QDoubleSpinBox* m_simplify = nullptr;
 	QComboBox* m_align = nullptr;
 	QWidget* m_whatRow = nullptr;
+	// wires
+	QWidget* m_wireBox = nullptr;
+	QDoubleSpinBox* m_wRadius = nullptr;
+	QDoubleSpinBox* m_wReach = nullptr;
+	QCheckBox* m_wAbove = nullptr;
+	QCheckBox* m_wDroppers = nullptr;
+	QCheckBox* m_wPoles = nullptr;
+	QCheckBox* m_wHeight = nullptr;
+	std::vector<edgecore::Vertex> m_polesDone; //!< supports already saved (not twice for the next wire)
+	QStringList m_wireRows;                     //!< measurements of the saved wires (CSV)
+	int m_wireCount = 0;
 	QDoubleSpinBox* m_tol = nullptr;
 	QCheckBox* m_both = nullptr;
 	QCheckBox* m_pieces = nullptr;

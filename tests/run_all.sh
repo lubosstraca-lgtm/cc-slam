@@ -43,6 +43,7 @@ run tracev2_seed -I$V -I$W tests/v2/run_seed_v2.cpp $W/TraceV2.cpp $V/ProfileCor
 run tracev2_edit -I$V -I$W tests/v2/run_edit_v2.cpp $W/TraceV2.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run tracev2_corner -I$V -I$W tests/v2/run_corner_v2.cpp $W/TraceV2.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run tracev2_profsec -I$V -I$W tests/v2/run_profsec_v2.cpp $W/TraceV2.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
+run tracev2_wire -I$V -I$W tests/v2/run_wire_v2.cpp $W/TraceV2.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run tracev2_profile -I$V -I$W tests/v2/run_profile_v2.cpp $W/TraceV2.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 # SLAM intensity (raw XT32 pcap reader, normalisation over passes; intensity_file needs data: built only)
 run intensity -I$I tests/intensity/run_intensity.cpp $I/HesaiRaw.cpp $I/IntensityCore.cpp $SK/Trajectory.cpp

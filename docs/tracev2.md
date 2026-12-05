@@ -24,6 +24,31 @@ Mračno nemusí mať normály – sklon povrchu sa počíta z bodov rezu. Intenz
 konci posunie bod len čiastočne. Pri profile sa porovnáva napasovaný profil s tým istým profilom posunutým do
 strany, takže znížený obrubník pri vjazde sa sleduje ďalej, ale rovina za koncom obrubníka už nie.
 
+## Vedenie V2 (5. 12.): trakčné a vzdušné vedenie
+
+Samostatný nástroj **Vedenie V2** (SLAM → Vektorizácia), sledovanie línií vodiče nehľadá. Jeden klik na vodič:
+- **učenie pri kliku** (`learnWire`): body do 0,9 m, PCA priamky cez okolie kliku (5 iterácií, tolerancia 6 → 3,5 cm);
+  vodič = tenká čiara (λ1 / (λ2 + λ3) ≥ 25, dĺžka ≥ 0,6 m, sklon < 37°), inak „nie je vodič“ (stĺp, výložník, strom).
+  Hrúbka = 2,5 × RMS + 1 cm (2–8 cm), hrúbka rezu pozdĺž vodiča tak, aby v ňom bolo ~14 bodov.
+- **sledovanie** (`traceWire`): tá istá slučka ako línia (krok do 1 m, medzery do 20 m, hľadanie dopredu), stanica =
+  rez kolmo na vodič, v ňom kompaktné zhluky (mean shift s polomerom hrúbky z predikcie aj z hustých buniek), zhoda =
+  zaplnenie × izolácia (body v medzikruží r..4r znižujú – strom, výložník); výška sa môže meniť o 25 cm viac než bok
+  (`Params::vSlack` – zlom vo výške v podpere), bližší vodič má prednosť. Krokovanie, oprava, neisté úseky, N / V,
+  R (rohový stĺp), Úpravy – rovnaké ako pri línii (`advanceWire`, `correctWireAt`, `wireCornerOptions`, `takeWireCorner`).
+- **podpery a polia** (`wireShape`): podpera = zlom smeru v pôdoryse (cik-cak troleja) a / alebo zlom sklonu (vrchol
+  medzi prevismi), ±5 m, aspoň 15 m od seba; pole = parabola z(s) cez merané stanice → previs, najnižší bod.
+- **nosné lano** (`findWireAbove`): nad vodičom 0,3–2,5 m každých 6 m, zhoda výšky (medián) → sleduje sa ako vodič;
+  **vešiaky** (`findDroppers`): body pozdĺž úsečky trolej → lano (aj šikmej), ≥ 50 % zaplnené, aspoň 2 m od seba.
+- **stĺpy** (`polesNear`): rez 1,5–3,5 m pod vodičom do dosahu (12 m), zhluky ≤ 2 m, stĺpec od terénu (≥ 4 m, ≥ 60 %
+  zaplnený, vrch takmer po vodič); k podpere stĺp, ktorý stojí naprieč (do 3 m pozdĺž vodiča); ten istý len raz.
+- **výška nad terénom** (`heightAboveGround`): najnižší bod v stĺpci ±25 cm pod vodičom (cez výložníky až po terén).
+- Výstup: TROLEJ (ak sa našlo nosné lano) / VEDENIE, NOSNE_LANO, VESIAKY, STLPY (zvislá čiara päta → vrch); merania
+  podpier a polí do CSV (bodkočiarka, desatinná čiarka, BOM).
+- Overené na D1d4 (železničná reťazovka, 47 M bodov): trolej 180–190 m cez 7 podpier, výška 5,5–5,9 m, nosné lano,
+  vešiaky ~7 m. Test `tests/v2/run_wire_v2.cpp`: reťazovka s cik-cakom ±0,25 m, strom 8 m, druhá koľaj 4,5 m – trolej do
+  7 mm celých 150 m, podpery každých 30 m, lano do 5 mm, 23 vešiakov, stĺp, výška 5,61 (5,60); elektrické vedenie 80 m
+  polia s previsom 2,2 m a rohovým stĺpom 12° (R) – previs 2,20–2,21 m.
+
 ## Etapa D (5. 12.): viac bodov v reze, profil do knižnice, profil s novým ovládaním
 
 - **Viac bodov v reze** (Seed v dvoch rezoch): vľavo sa dá kliknúť ľubovoľný počet bodov (pravý klik = odobrať).

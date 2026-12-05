@@ -2,6 +2,7 @@
   <qresource prefix="/CC/plugin/qSlamTraceV2" >
     <file>images/icon.png</file>
     <file>images/marking.png</file>
+    <file>images/wire.png</file>
     <file>info.json</file>
   </qresource>
 </RCC>

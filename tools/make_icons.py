@@ -130,6 +130,21 @@ def g_mark_v2(d, c):
     text(d, 32, 16, 'V2', 22, c.F)
 
 
+def g_wire_v2(d, c):
+    # two poles with a sagging contact wire and its messenger, a "V2" mark
+    d.line(P([(8, 60), (8, 18)]), fill=c.F, width=LW(3.5))
+    d.line(P([(56, 60), (56, 18)]), fill=c.F, width=LW(3.5))
+    d.line(P([(8, 22), (20, 22)]), fill=c.F, width=LW(2.5))
+    d.line(P([(56, 22), (44, 22)]), fill=c.F, width=LW(2.5))
+    pts = [(8 + 48 * t / 20.0, 24 + 9 * math.sin(math.pi * t / 20.0)) for t in range(21)]
+    d.line(P(pts), fill=c.S, width=LW(2.5))
+    d.line(P([(8, 38), (56, 38)]), fill=c.A, width=LW(3))
+    for x in (20, 32, 44):
+        d.line(P([(x, 24 + 9 * math.sin(math.pi * (x - 8) / 48.0)), (x, 38)]), fill=c.S, width=LW(1.5))
+    dots(d, [(8, 38), (20, 38), (32, 38), (44, 38), (56, 38)], c.A, 2.6)
+    text(d, 32, 10, 'V2', 18, c.F)
+
+
 def g_pipe(d, c):
     d.polygon(P([(18, 14), (46, 14), (42, 52), (22, 52)]), fill=c.S)
     d.line(P([(18, 14), (22, 52)]), fill=c.F, width=LW(3))
@@ -348,6 +363,7 @@ ICONS = [  # path, group, glyph, label
     ('qSlamVector/images/dxf.png', 'vec', g_dxf, 'Export DXF'),
     ('qSlamTraceV2/images/icon.png', 'vec', g_line_v2, 'Sledovanie línií V2'),
     ('qSlamTraceV2/images/marking.png', 'vec', g_mark_v2, 'Vodorovné značenie V2'),
+    ('qSlamTraceV2/images/wire.png', 'vec', g_wire_v2, 'Vedenie V2'),
     ('qTreeSeg/images/icon.png', 'tree', g_treeseg, 'Segmentácia stromov'),
     ('qTreeSeg/images/export.png', 'tree', g_tree_export, 'Export stromov'),
     ('qTreeSeg/images/edit.png', 'tree', g_tree_edit, 'Editor stromov'),

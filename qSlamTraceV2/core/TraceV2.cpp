@@ -1,5 +1,7 @@
 #include "TraceV2.h"
 
+#include "SymEigen3.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -644,12 +646,16 @@ Follow follow(const Vertex& start, const Vertex& dirIn, const Params& p, int pie
 		{
 			// a short step cannot move the line far across: a little more is clipped, much more is wrong
 			const double lim = std::max(0.006, 0.5 * s * std::tan(maxTurn));
-			const double mv = std::hypot(M.da, M.db);
+			const double mv = p.vSlack > 0 ? std::fabs(M.da) : std::hypot(M.da, M.db);
 			Match Mc = M;
 			if (mv > 3 * lim)
 				ok = false;
 			else if (mv > lim)
-				Mc.da *= lim / mv, Mc.db *= lim / mv, clipped = true;
+			{
+				Mc.da *= lim / mv, clipped = true;
+				if (p.vSlack <= 0)
+					Mc.db *= lim / mv;
+			}
 			if (ok)
 			{
 				q = place(c, dir, Mc);
@@ -2163,8 +2169,9 @@ std::vector<CornerOption> cornerOptionsG(const SideMaker& mk, const std::vector<
 			const double b = (ax * ry - ay * rx) / det;       // along the new one from q1 (negative = before it)
 			if (a > 0.0 && a < 0.8 && b < 0.05 && b > -1.0)
 			{
-				const double f = a / std::max(1e-6, a - b);
-				O.corner = {E[0] + ax * a, E[1] + ay * a, E[2] + (C.q1[2] - E[2]) * f};
+				// the height: both lines extended to the corner (a wire's support is a peak between two sags)
+				const double zA = E[2] + gr0 * a, zB = C.q1[2] + g1 * b;
+				O.corner = {E[0] + ax * a, E[1] + ay * a, 0.5 * (zA + zB)};
 			}
 		}
 		out.push_back(O);
@@ -3051,6 +3058,828 @@ bool profileFromSection(const std::vector<edgecore::SectionPt>& pts, const std::
 	}
 	why = "the points are not connected in the section";
 	return false;
+}
+
+// ======================================================================================= overhead wires
+
+namespace
+{
+using P2w = std::array<double, 2>;
+
+//! the cluster of a conductor in a section: mean shift (radius r) from a start
+bool meanShift(const std::vector<P2w>& q, double r, double& x, double& y, size_t& n)
+{
+	for (int it = 0; it < 15; ++it)
+	{
+		double sx = 0, sy = 0;
+		n = 0;
+		for (const auto& p : q)
+			if (std::hypot(p[0] - x, p[1] - y) <= r)
+				sx += p[0], sy += p[1], ++n;
+		if (n < 2)
+			return false;
+		const double nx = sx / double(n), ny = sy / double(n);
+		const double mv = std::hypot(nx - x, ny - y);
+		x = nx, y = ny;
+		if (mv < 0.0005)
+			break;
+	}
+	return true;
+}
+
+struct WireMode
+{
+	double x = 0, y = 0;
+	size_t core = 0, ann = 0;
+	float conf = 0;
+};
+
+//! compact clusters (conductors) among section points within `gate` of (0, 0)
+std::vector<WireMode> wireModes(const std::vector<P2w>& q, const WireTpl& T, double gate)
+{
+	const double r = T.radius;
+	std::vector<P2w> starts{{0, 0}};
+	{
+		// dense cells as further starts
+		const double c = 2 * r;
+		std::vector<std::pair<int, P2w>> cells;
+		std::vector<std::pair<long long, int>> key;
+		for (const auto& p : q)
+			key.push_back({(long long)(std::floor(p[0] / c)) * 100003LL + (long long)(std::floor(p[1] / c)), 0});
+		std::sort(key.begin(), key.end());
+		for (size_t i = 0; i < key.size();)
+		{
+			size_t j = i;
+			while (j < key.size() && key[j].first == key[i].first)
+				++j;
+			const long long k = key[i].first;
+			long long ix = k / 100003LL, iy = k % 100003LL;
+			if (iy < 0)
+				iy += 100003LL, --ix;
+			if (iy > 50000)
+				iy -= 100003LL, ++ix;
+			cells.push_back({int(j - i), {(double(ix) + 0.5) * c, (double(iy) + 0.5) * c}});
+			i = j;
+		}
+		std::sort(cells.begin(), cells.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+		for (size_t i = 0; i < cells.size() && starts.size() < 16; ++i)
+			if (cells[i].first >= 2 && std::hypot(cells[i].second[0], cells[i].second[1]) <= gate + r)
+				starts.push_back(cells[i].second);
+	}
+	std::vector<WireMode> modes;
+	for (const auto& s0 : starts)
+	{
+		double x = s0[0], y = s0[1];
+		size_t n = 0;
+		if (!meanShift(q, r, x, y, n))
+			continue;
+		bool dup = false;
+		for (const auto& m : modes)
+			if (std::hypot(m.x - x, m.y - y) < r)
+				dup = true;
+		if (dup)
+			continue;
+		WireMode m;
+		m.x = x, m.y = y;
+		for (const auto& p : q)
+		{
+			const double d = std::hypot(p[0] - x, p[1] - y);
+			if (d <= r)
+				++m.core;
+			else if (d <= 4 * r)
+				++m.ann;
+		}
+		const double fill = std::min(1.0, double(m.core) / std::max(2.0, 0.5 * T.expect));
+		const double iso = double(m.core) / (double(m.core) + 0.5 * double(m.ann));
+		m.conf = float(fill * iso);
+		modes.push_back(m);
+	}
+	return modes;
+}
+
+std::vector<P2w> wireSection(const PointSource& src, const WireTpl& T, const Vertex& c, const Vertex& dir, double win, Vertex& h, Vertex& v, double winV = -1)
+{
+	if (winV < 0)
+		winV = win;
+	edgecore::sectionFrame(dir, h, v);
+	const Vertex t = unit(dir);
+	std::vector<edgecore::TracePt> pts;
+	src.query(c, std::sqrt(T.slab * T.slab + win * win + winV * winV), pts);
+	std::vector<P2w> q;
+	q.reserve(pts.size());
+	for (const edgecore::TracePt& p : pts)
+	{
+		const Vertex d = {p.x - c[0], p.y - c[1], p.z - c[2]};
+		if (std::fabs(dot(d, t)) > T.slab)
+			continue;
+		const double x = dot(d, h), y = dot(d, v);
+		if (std::fabs(x) <= win && std::fabs(y) <= winV)
+			q.push_back({x, y});
+	}
+	return q;
+}
+
+Match wireAt(const PointSource& src, const WireTpl& T, const Vertex& c, const Vertex& dir, double gate, double minConf, double vSlack = 0)
+{
+	Match M;
+	Vertex h, v;
+	const std::vector<P2w> q = wireSection(src, T, c, dir, gate + 4 * T.radius, h, v, gate + 4 * T.radius + vSlack);
+	M.points = q.size();
+	if (q.size() < 3)
+	{
+		M.noPoints = true;
+		return M;
+	}
+	const auto modes = wireModes(q, T, gate + vSlack);
+	// the nearest good one (a conductor beside it is taken only when clearly better)
+	int best = -1, second = -1;
+	double bs = -1, ss = -1;
+	for (size_t i = 0; i < modes.size(); ++i)
+	{
+		// the height may change more than the side (a support's kink): reachable within the slack, but the
+		// nearer conductor still preferred (a registration arm, a cantilever just above the contact wire)
+		const double d = std::hypot(modes[i].x, std::max(0.0, std::fabs(modes[i].y) - vSlack));
+		if (d > gate + T.radius)
+			continue;
+		const double dp = std::hypot(modes[i].x, modes[i].y * gate / (gate + vSlack));
+		const double sc = modes[i].conf * std::exp(-0.5 * (dp / std::max(gate, 1e-3)) * (dp / std::max(gate, 1e-3)));
+		if (sc > bs)
+			ss = bs, second = best, bs = sc, best = int(i);
+		else if (sc > ss)
+			ss = sc, second = int(i);
+	}
+	if (best < 0)
+		return M;
+	const WireMode& B = modes[size_t(best)];
+	M.da = B.x, M.db = B.y;
+	M.conf = B.conf;
+	M.sharp = second >= 0 ? float(std::clamp(1.0 - ss / std::max(bs, 1e-9), 0.0, 1.0)) : 1.0f;
+	// a second conductor right beside it (< 25 cm) and nearly as good: ambiguous
+	if (second >= 0 && std::hypot(modes[size_t(second)].x - B.x, modes[size_t(second)].y - B.y) > 0.25)
+		M.sharp = std::max(M.sharp, 0.5f);
+	M.w[0] = 1;
+	M.good = M.conf >= minConf && B.core >= 3;
+	M.extra = {double(B.core)};
+	return M;
+}
+
+SideMaker wireSides(const PointSource& src, WireTpl& T)
+{
+	return [&src, &T](bool, const Params& q, Side& S, std::string&) {
+		auto W = std::make_shared<WireTpl>(T);
+		const double vs = q.vSlack;
+		S.probe = [&src, W, vs](const Vertex& c, const Vertex& d, double gate, double minConf) { return wireAt(src, *W, c, d, gate, minConf, vs); };
+		S.onAccept = [W](const Match& M) {
+			if (!M.extra.empty())
+				W->expect = std::max(3.0, 0.9 * W->expect + 0.1 * M.extra[0]);
+		};
+		S.store = [](Station& s) { s.extra.clear(); };
+		S.done = [&T, W] { T.expect = W->expect; };
+		return true;
+	};
+}
+
+double sideStep(const Vertex& a, const Vertex& b)
+{
+	return std::hypot(b[0] - a[0], b[1] - a[1]);
+}
+} // namespace
+
+Params wireLineParams(const WireParams& wp)
+{
+	Params p;
+	p.mode = MODE_EDGE;
+	p.stepMax = wp.stepMax;
+	p.stepMin = 0.05;
+	p.search = 0.05;
+	p.maxGap = wp.maxGap;
+	p.maxLength = wp.maxLength;
+	p.minConf = wp.minConf;
+	p.maxTurnDeg = wp.maxTurnDeg;
+	p.both = wp.both;
+	p.keepGaps = false;
+	p.smooth = wp.smooth;
+	p.maxStations = wp.maxStations;
+	p.vSlack = 0.25;
+	return p;
+}
+
+WireTpl learnWire(const PointSource& src, const Vertex& click, const WireParams& wp)
+{
+	WireTpl T;
+	std::vector<edgecore::TracePt> pts;
+	src.query(click, 0.9, pts);
+	if (pts.size() < 8)
+	{
+		T.error = "no points";
+		return T;
+	}
+	auto V = [](const edgecore::TracePt& q) { return Vertex{q.x, q.y, q.z}; };
+	// the nearest point to the click
+	size_t i0 = 0;
+	double d0 = 1e300;
+	for (size_t i = 0; i < pts.size(); ++i)
+	{
+		const double d = norm(sub(V(pts[i]), click));
+		if (d < d0)
+			d0 = d, i0 = i;
+	}
+	if (d0 > 0.15)
+	{
+		T.error = "no points at the click";
+		return T;
+	}
+	Vertex c = V(pts[i0]), d{1, 0, 0};
+	bool have = false;
+	std::vector<Vertex> sel;
+	double lMin = 0, lMax = 0, rms = 0;
+	double ev[3] = {0, 0, 0};
+	for (int it = 0; it < 5; ++it)
+	{
+		sel.clear();
+		const double tol = it < 2 ? 0.06 : 0.035;
+		for (const edgecore::TracePt& p : pts)
+		{
+			const Vertex q = V(p);
+			const Vertex r = sub(q, c);
+			if (!have)
+			{
+				if (norm(r) <= 0.15)
+					sel.push_back(q);
+				continue;
+			}
+			const double a = dot(r, d);
+			if (std::fabs(a) > 0.8)
+				continue;
+			if (norm(sub(r, mul(d, a))) <= tol)
+				sel.push_back(q);
+		}
+		if (sel.size() < 6)
+		{
+			T.error = "not a wire";
+			return T;
+		}
+		Vertex m{0, 0, 0};
+		for (const Vertex& q : sel)
+			m = add(m, q);
+		m = mul(m, 1.0 / double(sel.size()));
+		double A[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+		for (const Vertex& q : sel)
+		{
+			const Vertex r = sub(q, m);
+			for (int a = 0; a < 3; ++a)
+				for (int b = 0; b < 3; ++b)
+					A[a][b] += r[size_t(a)] * r[size_t(b)];
+		}
+		double W[3][3];
+		slamnrm::eigenSym3(A, ev, W);
+		d = unit(Vertex{W[0][2], W[1][2], W[2][2]});
+		// keep the line through the click's neighbourhood
+		c = add(m, mul(d, dot(sub(c, m), d)));
+		have = true;
+	}
+	lMin = 1e300, lMax = -1e300, rms = 0;
+	for (const Vertex& q : sel)
+	{
+		const Vertex r = sub(q, c);
+		const double a = dot(r, d);
+		lMin = std::min(lMin, a), lMax = std::max(lMax, a);
+		const double e = norm(sub(r, mul(d, a)));
+		rms += e * e;
+	}
+	rms = std::sqrt(rms / double(sel.size()));
+	const double lin = ev[2] / std::max(1e-12, ev[1] + ev[0]);
+	if (lin < 25 || lMax - lMin < 0.6 || std::fabs(d[2]) > 0.6)
+	{
+		T.error = "not a wire";
+		return T;
+	}
+	if (d[0] < 0 || (d[0] == 0 && d[1] < 0))
+		d = mul(d, -1);
+	T.at = add(c, mul(d, dot(sub(click, c), d)));
+	T.dir = d;
+	T.radius = wp.radius > 0 ? wp.radius : std::clamp(2.5 * rms + 0.01, 0.02, 0.08);
+	T.perMetre = double(sel.size()) / std::max(0.3, lMax - lMin);
+	T.slab = std::clamp(7.0 / T.perMetre, 0.05, 0.5);
+	T.expect = std::max(3.0, T.perMetre * 2 * T.slab);
+	T.ok = true;
+	return T;
+}
+
+Result traceWire(const PointSource& src, WireTpl& T, const WireParams& wp)
+{
+	Result R;
+	if (!T.ok)
+	{
+		R.error = T.error.empty() ? "not a wire" : T.error;
+		return R;
+	}
+	const Params p = wireLineParams(wp);
+	Side S;
+	std::string why;
+	wireSides(src, T)(true, p, S, why);
+	// re-centred at the click
+	Station s0;
+	s0.pos = T.at;
+	s0.dir = T.dir;
+	s0.conf = 1;
+	s0.sharp = 1;
+	{
+		const Match M = S.probe(T.at, T.dir, 0.05, 0.0);
+		if (M.good || M.conf > 0)
+		{
+			Vertex h, v;
+			edgecore::sectionFrame(T.dir, h, v);
+			s0.pos = add(T.at, add(mul(h, M.da), mul(v, M.db)));
+			s0.conf = M.conf;
+		}
+	}
+	Follow F = follow(s0.pos, T.dir, p, 0, {}, S.probe, S.onAccept);
+	S.done();
+	Follow B;
+	if (wp.both)
+	{
+		Side S2;
+		wireSides(src, T)(false, p, S2, why);
+		B = follow(s0.pos, mul(T.dir, -1), p, 0, {}, S2.probe, S2.onAccept);
+		S2.done();
+		R.stopBack = B.stop;
+	}
+	else
+		R.stopBack = "start";
+	R.stopFront = F.stop;
+	R.probes = F.probes + B.probes;
+	int backPieces = 0;
+	for (const Station& s : B.st)
+		backPieces = std::max(backPieces, s.piece);
+	bool gapBefore = false;
+	for (auto it = B.st.rbegin(); it != B.st.rend(); ++it)
+	{
+		Station s = *it;
+		const bool g = s.bridged;
+		s.dir = mul(s.dir, -1);
+		s.piece = backPieces - s.piece;
+		s.bridged = gapBefore;
+		gapBefore = g;
+		s.extra.clear();
+		R.st.push_back(s);
+	}
+	s0.piece = backPieces;
+	s0.bridged = gapBefore;
+	R.st.push_back(s0);
+	for (Station s : F.st)
+	{
+		s.piece += backPieces;
+		s.extra.clear();
+		R.st.push_back(s);
+	}
+	renumber(R.st);
+	R.measured = R.st.size();
+	if (wp.smooth)
+		smoothStations(R.st);
+	R.ok = R.st.size() >= 2;
+	if (!R.ok)
+		R.error = "too short";
+	R.length = 0;
+	for (size_t k = 1; k < R.st.size(); ++k)
+		R.length += norm(sub(R.st[k].pos, R.st[k - 1].pos));
+	R.pieces = R.st.empty() ? 0 : R.st.back().piece + 1;
+	return R;
+}
+
+bool advanceWire(const PointSource& src, WireTpl& T, std::vector<Station>& st, bool atFront, const WireParams& wp, std::string& why)
+{
+	return advanceG(wireSides(src, T), st, atFront, wireLineParams(wp), why);
+}
+
+bool correctWireAt(const PointSource& src, WireTpl& T, std::vector<Station>& st, const Vertex& click, bool towardFront, const WireParams& wp, std::string& why)
+{
+	return correctAtG(wireSides(src, T), st, click, towardFront, wireLineParams(wp), why);
+}
+
+std::vector<CornerOption> wireCornerOptions(const PointSource& src, const WireTpl& T, const std::vector<Station>& st, bool atFront, const WireParams& wp)
+{
+	WireTpl W = T;
+	return cornerOptionsG(wireSides(src, W), st, atFront, wireLineParams(wp));
+}
+
+bool takeWireCorner(const PointSource& src, WireTpl& T, std::vector<Station>& st, bool atFront, const CornerOption& o, const WireParams& wp, std::string& why)
+{
+	return takeCornerG(wireSides(src, T), st, atFront, o, wireLineParams(wp), why);
+}
+
+// ------------------------------------------------------------------------------------- wire shape
+
+namespace
+{
+//! the point of the polyline (stations) at plan distance `s` from its start
+Vertex atPlan(const std::vector<Station>& st, const std::vector<double>& cum, double s)
+{
+	if (s <= cum.front())
+		return st.front().pos;
+	if (s >= cum.back())
+		return st.back().pos;
+	const size_t k = size_t(std::upper_bound(cum.begin(), cum.end(), s) - cum.begin());
+	const double t = (s - cum[k - 1]) / std::max(1e-9, cum[k] - cum[k - 1]);
+	return add(st[k - 1].pos, mul(sub(st[k].pos, st[k - 1].pos), t));
+}
+} // namespace
+
+WireShape wireShape(const std::vector<Station>& st, double minSpan)
+{
+	WireShape W;
+	const size_t n = st.size();
+	if (n < 2)
+		return W;
+	std::vector<double> cum(n, 0);
+	for (size_t k = 1; k < n; ++k)
+		cum[k] = cum[k - 1] + sideStep(st[k - 1].pos, st[k].pos);
+	const double L = cum.back();
+	// a support: the direction in plan breaks (zigzag of a contact wire, an angle) and / or the slope
+	// jumps up (the wire hangs from it on both sides); measured over +-5 m (+-a quarter span at most)
+	const double w = std::clamp(0.25 * minSpan, 2.0, 5.0);
+	std::vector<double> score(n, 0);
+	for (size_t k = 0; k < n; ++k)
+	{
+		if (cum[k] < w || cum[k] > L - w)
+			continue;
+		const Vertex A = atPlan(st, cum, cum[k] - w), C = atPlan(st, cum, cum[k] + w), Bp = st[k].pos;
+		const double t0 = std::atan2(Bp[1] - A[1], Bp[0] - A[0]), t1 = std::atan2(C[1] - Bp[1], C[0] - Bp[0]);
+		const double kinkPlan = std::fabs(std::remainder(t1 - t0, 2 * kPi)) * 180.0 / kPi;
+		const double g0 = (Bp[2] - A[2]) / w, g1 = (C[2] - Bp[2]) / w;
+		const double kinkZ = std::max(0.0, g0 - g1); // up then down
+		score[k] = kinkPlan / 0.5 + kinkZ / 0.006;
+	}
+	// local maxima, strongest first, at least minSpan apart
+	std::vector<size_t> cand;
+	for (size_t k = 1; k + 1 < n; ++k)
+		if (score[k] >= 1.0 && score[k] >= score[k - 1] && score[k] >= score[k + 1])
+			cand.push_back(k);
+	std::sort(cand.begin(), cand.end(), [&](size_t a, size_t b) { return score[a] > score[b]; });
+	std::vector<size_t> sup;
+	for (size_t k : cand)
+	{
+		bool farOk = cum[k] >= 0.5 * minSpan && cum[k] <= L - 0.5 * minSpan;
+		for (size_t j : sup)
+			farOk = farOk && std::fabs(cum[j] - cum[k]) >= minSpan;
+		if (farOk)
+			sup.push_back(k);
+	}
+	sup.push_back(0);
+	sup.push_back(n - 1);
+	std::sort(sup.begin(), sup.end());
+	sup.erase(std::unique(sup.begin(), sup.end()), sup.end());
+	W.supports = sup;
+	for (size_t i = 0; i + 1 < sup.size(); ++i)
+	{
+		WireSpan S;
+		S.a = sup[i], S.b = sup[i + 1];
+		S.length = cum[S.b] - cum[S.a];
+		// parabola z(s) through the measured stations of the span
+		double Sx[5] = {0, 0, 0, 0, 0}, Y[3] = {0, 0, 0};
+		int m = 0;
+		const double s0 = cum[S.a];
+		for (size_t k = S.a; k <= S.b; ++k)
+		{
+			if (st[k].bridged)
+				continue;
+			const double x = cum[k] - s0, z = st[k].pos[2];
+			double xp = 1;
+			for (int e = 0; e < 5; ++e)
+				Sx[e] += xp, xp *= x;
+			Y[0] += z, Y[1] += z * x, Y[2] += z * x * x;
+			++m;
+		}
+		const Vertex Pa = st[S.a].pos, Pb = st[S.b].pos;
+		auto chordZ = [&](double x) { return Pa[2] + (Pb[2] - Pa[2]) * x / std::max(1e-9, S.length); };
+		double best = 0;
+		S.lowest = Pa[2] < Pb[2] ? Pa : Pb;
+		if (m >= 5 && S.length > 1.0)
+		{
+			const double A[3][3] = {{Sx[0], Sx[1], Sx[2]}, {Sx[1], Sx[2], Sx[3]}, {Sx[2], Sx[3], Sx[4]}};
+			auto det3 = [](const double M[3][3]) {
+				return M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+			};
+			const double D = det3(A);
+			if (std::fabs(D) > 1e-12)
+			{
+				double sol[3];
+				for (int c = 0; c < 3; ++c)
+				{
+					double M2[3][3];
+					for (int r = 0; r < 3; ++r)
+						for (int q = 0; q < 3; ++q)
+							M2[r][q] = q == c ? Y[r] : A[r][q];
+					sol[c] = det3(M2) / D;
+				}
+				S.fitted = true;
+				double zLow = 1e300, xLow = 0;
+				for (double x = 0; x <= S.length + 1e-9; x += std::max(0.1, S.length / 200))
+				{
+					const double z = sol[0] + sol[1] * x + sol[2] * x * x;
+					best = std::max(best, chordZ(x) - z);
+					if (z < zLow)
+						zLow = z, xLow = x;
+				}
+				S.lowest = atPlan(st, cum, s0 + xLow);
+				S.lowest[2] = zLow;
+			}
+		}
+		if (!S.fitted)
+			for (size_t k = S.a; k <= S.b; ++k)
+			{
+				best = std::max(best, chordZ(cum[k] - s0) - st[k].pos[2]);
+				if (st[k].pos[2] < S.lowest[2])
+					S.lowest = st[k].pos;
+			}
+		S.sag = best;
+		W.spans.push_back(S);
+	}
+	return W;
+}
+
+bool heightAboveGround(const PointSource& src, const Vertex& at, double& h, Vertex& ground, double r, double maxDrop)
+{
+	bool found = false;
+	double zLow = 1e300;
+	std::vector<edgecore::TracePt> pts;
+	for (double dz = 0.3; dz <= maxDrop; dz += 1.5 * r)
+	{
+		pts.clear();
+		src.query({at[0], at[1], at[2] - dz}, 1.6 * r, pts);
+		for (const edgecore::TracePt& p : pts)
+			if (std::hypot(p.x - at[0], p.y - at[1]) <= r && p.z < at[2] - 0.15 && p.z < zLow)
+			{
+				zLow = p.z, found = true;
+				ground = {p.x, p.y, p.z};
+			}
+		// below the lowest point found, a column empty for 8 m: that was the ground (an arm or a cantilever
+		// under the wire is a few metres above it, the column goes on down to the ground)
+		if (found && at[2] - dz < zLow - 8.0)
+			break;
+	}
+	if (found)
+		h = at[2] - zLow;
+	return found;
+}
+
+bool findWireAbove(const PointSource& src, const WireTpl& T, const std::vector<Station>& st, Vertex& seed, double maxUp)
+{
+	if (st.size() < 2)
+		return false;
+	struct Hit
+	{
+		double x, y;
+		size_t k;
+	};
+	std::vector<Hit> hits;
+	double acc = 1e9;
+	size_t tried = 0;
+	for (size_t k = 0; k < st.size(); ++k)
+	{
+		if (k)
+			acc += sideStep(st[k - 1].pos, st[k].pos);
+		if (acc < 6.0 || st[k].bridged)
+			continue;
+		acc = 0;
+		++tried;
+		Vertex h, v;
+		const Vertex c = add(st[k].pos, Vertex{0, 0, 0.5 * (0.3 + maxUp)});
+		WireTpl W = T;
+		const std::vector<P2w> q0 = wireSection(src, W, c, st[k].dir, 0.5 * (maxUp - 0.3) + 0.6, h, v);
+		std::vector<P2w> q;
+		for (const auto& p : q0)
+			if (std::fabs(p[0]) <= 0.6 && p[1] >= -0.5 * (maxUp - 0.3) && p[1] <= 0.5 * (maxUp - 0.3))
+				q.push_back(p);
+		if (q.size() < 3)
+			continue;
+		auto modes = wireModes(q, W, 0.5 * (maxUp - 0.3) + 0.6);
+		// the most conductor-like one (not a dropper: a dropper is a vertical streak, its iso is low)
+		int best = -1;
+		for (size_t i = 0; i < modes.size(); ++i)
+			if (modes[i].conf >= 0.5 && std::fabs(modes[i].x) <= 0.6 && (best < 0 || modes[i].conf > modes[size_t(best)].conf))
+				best = int(i);
+		if (best >= 0)
+			hits.push_back({modes[size_t(best)].x, modes[size_t(best)].y + 0.5 * (0.3 + maxUp), k});
+	}
+	if (hits.size() < 3 || double(hits.size()) < 0.4 * double(tried))
+		return false;
+	// the consistent height above (median), the hit nearest to it
+	std::vector<double> ys;
+	for (const auto& h : hits)
+		ys.push_back(h.y);
+	std::nth_element(ys.begin(), ys.begin() + std::ptrdiff_t(ys.size() / 2), ys.end());
+	const double med = ys[ys.size() / 2];
+	size_t agree = 0;
+	const Hit* bh = nullptr;
+	for (const auto& h : hits)
+		if (std::fabs(h.y - med) < 0.4)
+		{
+			++agree;
+			if (!bh || std::fabs(h.y - med) < std::fabs(bh->y - med))
+				bh = &h;
+		}
+	if (!bh || agree < 3)
+		return false;
+	Vertex hh, vv;
+	edgecore::sectionFrame(st[bh->k].dir, hh, vv);
+	seed = add(st[bh->k].pos, add(mul(hh, bh->x), mul(vv, bh->y)));
+	return true;
+}
+
+std::vector<Vertex> findDroppers(const PointSource& src, const std::vector<Station>& low, const std::vector<Station>& high, double minGap)
+{
+	std::vector<Vertex> out;
+	if (low.size() < 2 || high.size() < 2)
+		return out;
+	// the messenger's point above a point in plan: the nearest point of its polyline
+	auto highAt = [&](const Vertex& q, Vertex& m) {
+		double bd = 1e300;
+		for (size_t j = 0; j + 1 < high.size(); ++j)
+		{
+			const Vertex a = high[j].pos, b = high[j + 1].pos;
+			const double dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy;
+			const double t = L2 > 1e-12 ? std::clamp(((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / L2, 0.0, 1.0) : 0.0;
+			const Vertex pp = add(a, mul(sub(b, a), t));
+			const double d = std::hypot(q[0] - pp[0], q[1] - pp[1]);
+			if (d < bd)
+				bd = d, m = pp;
+		}
+		return bd;
+	};
+	struct Cand
+	{
+		double s;
+		Vertex at;
+		double fill;
+	};
+	std::vector<Cand> cs;
+	double s = 0;
+	std::vector<edgecore::TracePt> pts;
+	for (size_t k = 0; k + 1 < low.size(); ++k)
+	{
+		const Vertex a = low[k].pos, b = low[k + 1].pos;
+		const double L = sideStep(a, b);
+		for (double t = 0; t < L; t += 0.1)
+		{
+			const Vertex q = add(a, mul(sub(b, a), t / std::max(L, 1e-9)));
+			Vertex m{0, 0, 0};
+			if (highAt(q, m) > 0.6 || m[2] - q[2] < 0.3)
+				continue;
+			// the dropper runs from the contact wire up to the messenger (slanted when the messenger is not
+			// right above it): points within 4 cm of that segment, without 8 cm at both ends
+			const Vertex d = sub(m, q);
+			const double len = norm(d);
+			const Vertex u = mul(d, 1.0 / len);
+			const double t0 = 0.08, t1 = len - 0.08;
+			const int nb = std::max(1, int((t1 - t0) / 0.05));
+			std::vector<char> occ(size_t(nb), 0);
+			pts.clear();
+			src.query(add(q, mul(d, 0.5)), 0.5 * len + 0.05, pts);
+			for (const auto& p : pts)
+			{
+				const Vertex r = {p.x - q[0], p.y - q[1], p.z - q[2]};
+				const double tt = dot(r, u);
+				if (tt < t0 || tt > t1 || norm(sub(r, mul(u, tt))) > 0.04)
+					continue;
+				occ[size_t(std::min(nb - 1, int((tt - t0) / 0.05)))] = 1;
+			}
+			int filled = 0;
+			for (char o : occ)
+				filled += o;
+			const double fill = double(filled) / nb;
+			if (fill >= 0.5)
+				cs.push_back({s + t, q, fill});
+		}
+		s += L;
+	}
+	// one dropper per group (the best one), groups at least minGap apart
+	for (size_t i = 0; i < cs.size();)
+	{
+		size_t j = i, best = i;
+		while (j < cs.size() && cs[j].s - cs[i].s < 0.5)
+		{
+			if (cs[j].fill > cs[best].fill)
+				best = j;
+			++j;
+		}
+		if (out.empty() || sideStep(out.back(), cs[best].at) >= minGap)
+			out.push_back(cs[best].at);
+		i = j;
+	}
+	return out;
+}
+
+std::vector<Pole> polesNear(const PointSource& src, const Vertex& at, double reach)
+{
+	std::vector<Pole> out;
+	// a slice 1.5..3.5 m below the wire: poles, masts, portal legs cut there (trees too, but wide)
+	std::vector<edgecore::TracePt> pts;
+	const Vertex c = {at[0], at[1], at[2] - 2.5};
+	src.query(c, std::hypot(reach, 1.0), pts);
+	const double cell = 0.1;
+	std::vector<std::pair<long long, P2w>> cells;
+	{
+		std::vector<long long> keys;
+		std::vector<P2w> xy;
+		for (const edgecore::TracePt& p : pts)
+			if (std::fabs(p.z - c[2]) <= 1.0 && std::hypot(p.x - at[0], p.y - at[1]) <= reach)
+			{
+				const long long ix = (long long)std::floor((p.x - at[0]) / cell) + 1000, iy = (long long)std::floor((p.y - at[1]) / cell) + 1000;
+				keys.push_back(ix * 4000 + iy);
+			}
+		std::sort(keys.begin(), keys.end());
+		keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+		for (long long k : keys)
+			cells.push_back({k, {at[0] + (double(k / 4000 - 1000) + 0.5) * cell, at[1] + (double(k % 4000 - 1000) + 0.5) * cell}});
+	}
+	// connected groups of cells (8-neighbours, one empty cell bridged: a lattice is open)
+	std::vector<int> grp(cells.size(), -1);
+	int ng = 0;
+	auto findCell = [&](long long k) {
+		auto it = std::lower_bound(cells.begin(), cells.end(), k, [](const std::pair<long long, P2w>& a, long long b) { return a.first < b; });
+		return it != cells.end() && it->first == k ? int(it - cells.begin()) : -1;
+	};
+	for (size_t i = 0; i < cells.size(); ++i)
+	{
+		if (grp[i] >= 0)
+			continue;
+		std::vector<size_t> stack{i};
+		grp[i] = ng;
+		while (!stack.empty())
+		{
+			const size_t u = stack.back();
+			stack.pop_back();
+			const long long ix = cells[u].first / 4000, iy = cells[u].first % 4000;
+			for (int ox = -2; ox <= 2; ++ox)
+				for (int oy = -2; oy <= 2; ++oy)
+				{
+					const int j = findCell((ix + ox) * 4000 + (iy + oy));
+					if (j >= 0 && grp[size_t(j)] < 0)
+						grp[size_t(j)] = ng, stack.push_back(size_t(j));
+				}
+		}
+		++ng;
+	}
+	for (int g = 0; g < ng; ++g)
+	{
+		double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300, cx = 0, cy = 0;
+		int n = 0;
+		for (size_t i = 0; i < cells.size(); ++i)
+			if (grp[i] == g)
+			{
+				const P2w& q = cells[i].second;
+				x0 = std::min(x0, q[0]), x1 = std::max(x1, q[0]), y0 = std::min(y0, q[1]), y1 = std::max(y1, q[1]);
+				cx += q[0], cy += q[1], ++n;
+			}
+		const double ext = std::max(x1 - x0, y1 - y0) + cell;
+		if (n < 2 || ext > 2.0)
+			continue; // a tree crown, a wall
+		cx /= n, cy /= n;
+		const double rad = std::max(0.25, 0.5 * ext + 0.1);
+		// the column: occupied every 0.4 m from the slice down to the ground and up to the top
+		auto occupied = [&](double z, double& zMin) {
+			std::vector<edgecore::TracePt> q;
+			src.query({cx, cy, z}, std::hypot(rad, 0.2), q);
+			bool any = false;
+			for (const edgecore::TracePt& p : q)
+				if (std::hypot(p.x - cx, p.y - cy) <= rad && std::fabs(p.z - z) <= 0.2)
+					any = true, zMin = std::min(zMin, double(p.z));
+			return any;
+		};
+		double zMin = 1e300, foot = c[2], top = c[2];
+		int filled = 0, total = 0, emptyRun = 0;
+		for (double z = c[2]; z > c[2] - 30; z -= 0.4)
+		{
+			++total;
+			if (occupied(z, zMin))
+				++filled, emptyRun = 0, foot = z;
+			else if (++emptyRun >= 5)
+				break;
+		}
+		emptyRun = 0;
+		double dummy = 1e300;
+		for (double z = c[2] + 0.4; z < c[2] + 15; z += 0.4)
+		{
+			++total;
+			if (occupied(z, dummy))
+				++filled, emptyRun = 0, top = z + 0.2;
+			else if (++emptyRun >= 3)
+				break;
+		}
+		Pole P;
+		P.foot = {cx, cy, zMin < 1e299 ? std::min(zMin, foot) : foot};
+		P.top = {cx, cy, top};
+		P.height = P.top[2] - P.foot[2];
+		P.width = ext;
+		P.lattice = ext >= 0.45;
+		P.fill = total ? double(filled) / total : 0;
+		// a pole stands on the ground and reaches near the wire
+		if (P.height >= 4.0 && P.fill >= 0.6 && P.top[2] >= at[2] - 1.5)
+			out.push_back(P);
+	}
+	std::sort(out.begin(), out.end(), [&](const Pole& a, const Pole& b) { return sideStep(a.foot, at) < sideStep(b.foot, at); });
+	return out;
 }
 
 } // namespace v2
