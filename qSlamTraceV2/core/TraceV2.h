@@ -298,6 +298,12 @@ struct WireTpl
 	double slab = 0.15;   //!< (m) half thickness of the sections along the wire
 	double expect = 12;   //!< points of the conductor expected in a section (running)
 	double perMetre = 0;  //!< points of the conductor per metre at the click
+	// another conductor joining / crossing (stop "fork"): stations in a row with it within 45 cm; muted
+	// (after the click inside such a place, after a choice) until the wire is alone again for a while
+	bool forkMuted = true;
+	int otherRun = 0, aloneRun = 0;
+	bool mid = false;     //!< "through the middle": the station between the two conductors while both are there
+	bool forks = true;    //!< stop at forks at all
 };
 
 //! the conductor at a click: its centre and direction (error "not a wire" for a pole, an arm, a tree)
@@ -328,6 +334,18 @@ struct WireShape
 	std::vector<WireSpan> spans;
 };
 WireShape wireShape(const std::vector<Station>& st, double minSpan = 15.0);
+//! spans for given supports (station indices, sorted, the ends included)
+WireShape wireShapeWith(const std::vector<Station>& st, std::vector<size_t> supports);
+
+//! the drawn line of a wire (one piece): per span its real shape - a parabola in height and a straight
+//! line in plan where they fit the stations within 1 cm, the stations themselves elsewhere - then
+//! simplified (mode 0: tolerance; mode 1: about every `spacing` metres); supports and the lowest point
+//! of each span always stay
+std::vector<Vertex> wireDrawn(const std::vector<Station>& st, const WireShape& W, int mode, double tol, double spacing);
+
+//! 3D simplification: a vertex stays where the line leaves the chord by more than tolH in plan or tolV in
+//! height; `fixed` vertices always stay. Returns the indices kept.
+std::vector<size_t> simplify3(const std::vector<Vertex>& L, double tolH, double tolV, const std::vector<char>& fixed = {});
 
 //! the height above the ground under a point: the lowest point in a vertical column (radius r) below it
 //! (up to maxDrop); false when there is nothing below
@@ -336,8 +354,41 @@ bool heightAboveGround(const PointSource& src, const Vertex& at, double& h, Vert
 //! another conductor above the wire (a messenger above a contact wire): searched 0.3..maxUp above it
 //! at several stations; its point under / above the station `k` most consistently found
 bool findWireAbove(const PointSource& src, const WireTpl& T, const std::vector<Station>& st, Vertex& seed, double maxUp = 2.5);
-//! droppers between a contact wire and its messenger: vertical streaks of points between the two
-std::vector<Vertex> findDroppers(const PointSource& src, const std::vector<Station>& low, const std::vector<Station>& high, double minGap = 2.0);
+//! all conductors running along above the wire (0.3..maxUp up, up to `side` beside it), the most
+//! consistently found first: seeds to follow (the messenger is the one with droppers to the wire)
+std::vector<Vertex> wiresAbove(const PointSource& src, const WireTpl& T, const std::vector<Station>& st, double maxUp = 2.5, double side = 1.5);
+//! droppers between a contact wire and its messenger: streaks of points between the two (vertical or
+//! slanted when the messenger is beside), each fitted by a line through its points
+struct Dropper
+{
+	Vertex bottom{0, 0, 0}, top{0, 0, 0};
+	double length = 0;
+	double tiltDeg = 0; //!< from the vertical
+};
+std::vector<Dropper> findDroppers(const PointSource& src, const std::vector<Station>& low, const std::vector<Station>& high, double minGap = 2.0);
+
+//! where the wire stopped at a fork (stop "fork": another conductor joins, crosses or splits off):
+//! the conductors ahead, followed over ~12 m
+struct WireBranch
+{
+	std::vector<Vertex> pts; //!< ahead of the end, ~every metre
+	std::vector<double> along; //!< (m) of each point ahead of the end
+	double turnDeg = 0;      //!< in plan against the wire, + = left
+	double rise = 0;         //!< (m) height change over the branch
+	double gradeDeg = 0;     //!< its slope
+};
+struct WireFork
+{
+	std::vector<WireBranch> branches; //!< nearest the wire's own direction first
+	bool crossing = false;            //!< the other conductor was there behind the end too (it crosses)
+	Vertex at{0, 0, 0};
+	double angleDeg = 0;              //!< between the first two branches (in space)
+};
+WireFork wireFork(const PointSource& src, const WireTpl& T, const std::vector<Station>& st, bool atFront);
+//! goes on along a branch (its points become stations; forks muted until the wire is alone again);
+//! mid = between the two first branches while both are there
+bool takeWireBranch(const PointSource& src, WireTpl& T, std::vector<Station>& st, bool atFront, const WireFork& F, int branch, bool mid,
+                    const WireParams& wp, std::string& why);
 
 //! a support structure (pole, mast, portal leg) near a point of a wire: vertical structures within
 //! `reach` in plan rising from the ground to near the wire
@@ -348,8 +399,19 @@ struct Pole
 	double width = 0;   //!< (m) of its cross-section (median over the height)
 	bool lattice = false; //!< a wide, open cross-section
 	double fill = 0;    //!< share of the height with points
+	double tilt = 0;    //!< (m) the axis at the top off the foot, horizontally (centres of the cross-sections)
+	double tiltDir = 0; //!< (rad) its direction in plan
 };
 std::vector<Pole> polesNear(const PointSource& src, const Vertex& at, double reach = 8.0);
+
+//! a portal over the wire at a support: a beam across above it (up to 6 m) carried by two legs
+struct Portal
+{
+	Vertex footA{0, 0, 0}, topA{0, 0, 0}, footB{0, 0, 0}, topB{0, 0, 0};
+	double span = 0;   //!< (m) between the legs
+	double height = 0; //!< (m) the beam above the lower foot
+};
+bool portalAt(const PointSource& src, const Vertex& support, const Vertex& wireDir, Portal& out);
 
 } // namespace v2
 

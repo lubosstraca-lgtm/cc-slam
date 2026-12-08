@@ -80,6 +80,19 @@ private:
 		bool fromSection = false;        //!< profile: from points picked in the section (lines, not a profile object)
 		bool wire = false;               //!< an overhead wire (the line's stations, its own template)
 		v2::WireTpl wtpl;
+		// wire: supports added / removed by hand (P), the messenger picked by hand (L), forks met on the way,
+		// branches traced as well ("both")
+		std::vector<edgecore::Vertex> supAdd, supDel;
+		bool upManual = false;
+		edgecore::Vertex upSeed{0, 0, 0};
+		struct ForkMark
+		{
+			edgecore::Vertex at{0, 0, 0};
+			bool crossing = false;
+			double angle = 0;
+		};
+		std::vector<ForkMark> forks;
+		std::vector<std::vector<v2::Station>> branches;
 	};
 
 	void onClick(int x, int y);
@@ -131,6 +144,13 @@ private:
 	void wireClick(const edgecore::Vertex& P);
 	bool extendWire(const edgecore::Vertex& P); //!< a click ahead of an end of the wire: it goes on from there
 	ccHObject* commitWire(QString& layer, QString& report);
+	v2::WireShape wireShapeCur(const std::vector<v2::Station>& st) const; //!< supports with the ones set by hand
+	void showFork(bool atFront);   //!< the wire stopped at a fork: its branches offered (1..4)
+	void takeFork(int i);
+	void toggleSupport();          //!< P: a support at the selected vertex on / off
+	std::vector<edgecore::Vertex> wireDrawnOf(const std::vector<v2::Station>& st) const; //!< the drawn line of a wire piece
+	void fillWireTable(const QList<QStringList>& rows, const std::vector<edgecore::Vertex>& at);
+	void zoomAt(const edgecore::Vertex& P, double margin = 3.0);
 	void exportWireCsv(QString path = QString());
 	void continueAt(const edgecore::Vertex& P);
 	void commit();
@@ -162,7 +182,9 @@ private:
 		return m_kind == K_MARKING ? QStringLiteral("qSlamTraceV2Mark") : m_kind == K_WIRE ? QStringLiteral("qSlamTraceV2Wire") : QStringLiteral("qSlamTraceV2");
 	}
 	//! a polyline for the result, straightened as chosen (straight stretches / arcs), with the DXF arcs kept
-	ccPolyline* outputPolyline(const std::vector<edgecore::Vertex>& L, bool closed, const QString& name, const QColor& color, const QString& layer) const;
+	ccPolyline* outputPolyline(const std::vector<edgecore::Vertex>& L, bool closed, const QString& name, const QColor& color, const QString& layer,
+	                           const std::vector<char>* fixed = nullptr) const;
+	mutable int m_outVerts = 0; //!< vertices of the output (real ones: arcs counted by their vertices) since the last reset
 	void updateExtras();
 
 	Kind m_kind = K_LINES;
@@ -180,6 +202,10 @@ private:
 	int m_selVi = -1;                     //!< profile: the vertex of the cross-section picked with it
 	QWidget* m_saveRow = nullptr;          //!< "save as a profile" (shown for a profile)
 	std::vector<v2::CornerOption> m_corners; //!< options round the corner being offered (R)
+	bool m_forkOn = false;                   //!< a fork being offered (1..4)
+	bool m_forkFront = true;
+	v2::WireFork m_fork;
+	bool m_pickUp = false;                   //!< L: the next click is the messenger
 	bool m_activeFront = true;            //!< the end the arrows and manual vertices work at
 	edgecore::Vertex m_first{0, 0, 0};
 	unsigned m_groupID = 0;
@@ -211,6 +237,7 @@ private:
 	QDoubleSpinBox* m_turn = nullptr;
 	QDoubleSpinBox* m_simplify = nullptr;
 	QComboBox* m_align = nullptr;
+	QDoubleSpinBox* m_simplifyV = nullptr;
 	QWidget* m_whatRow = nullptr;
 	// wires
 	QWidget* m_wireBox = nullptr;
@@ -220,6 +247,11 @@ private:
 	QCheckBox* m_wDroppers = nullptr;
 	QCheckBox* m_wPoles = nullptr;
 	QCheckBox* m_wHeight = nullptr;
+	QCheckBox* m_wForks = nullptr;
+	QComboBox* m_wOut = nullptr;
+	QDoubleSpinBox* m_wSpacing = nullptr;
+	class QTableWidget* m_wTable = nullptr;
+	std::vector<edgecore::Vertex> m_wTableAt;
 	std::vector<edgecore::Vertex> m_polesDone; //!< supports already saved (not twice for the next wire)
 	QStringList m_wireRows;                     //!< measurements of the saved wires (CSV)
 	int m_wireCount = 0;

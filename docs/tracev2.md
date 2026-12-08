@@ -24,6 +24,38 @@ Mračno nemusí mať normály – sklon povrchu sa počíta z bodov rezu. Intenz
 konci posunie bod len čiastočne. Pri profile sa porovnáva napasovaný profil s tým istým profilom posunutým do
 strany, takže znížený obrubník pri vjazde sa sleduje ďalej, ale rovina za koncom obrubníka už nie.
 
+## Vedenie V2 – úpravy (8. 12.): menej vrcholov, lano bokom, šikmé vešiaky, kríženia, portály
+
+- **Uloženie línie** (*Uložiť ako*): Všetky stanice / **Zjednodušiť** (nové: 3D Douglas–Peucker `simplify3`, vrchol
+  ostane, kde by línia ušla o viac ako *tolerancia v polohe* (2 cm) alebo *vo výške* (1 cm); ručné vrcholy a konce kusov
+  ostanú vždy) / Priamky / Priamky a oblúky. Pri inom ako „Všetky stanice“ sa stanice uložia aj ako skrytý objekt
+  (vrstva STANICE, vypnutý – DXF ho neexportuje). Po uložení: „stanice N → vrcholov M“.
+- **Uloženie vodiča** (*Uložiť*): skutočný tvar s toleranciou 1 cm / bod každých N m / všetky stanice (`wireDrawn`):
+  v každom poli parabola vo výške a priamka v pôdoryse tam, kde na stanice sedia do 1 cm, inak stanice samé; podpery
+  a najnižší bod poľa ostanú vždy. D1d4: 112 staníc → 17 vrcholov (1 cm) / 25 (každých 5 m). Stanice skryto vedľa.
+- **Nosné lano bokom** (`wiresAbove`): vodiče nad vodičom 0,3–2,5 m a do 1,5 m bokom (každých 5 m, zhluky, ktoré sa
+  opakujú), sledujú sa najviac 3 a vyberie sa ten s najviac vešiakmi. **L** + klik = nosné lano ručne.
+- **Vešiaky** ako skutočné úsečky (`Dropper`): priamka cez body vešiaka (PCA) od výšky troleja po výšku lana; dĺžka
+  a sklon od zvislice do názvu, metadát a CSV. D1d4: sklon 2–13°.
+- **Kríženie / rozdvojenie**: v každej stanici aj širší rez (±0,6 m); ak je iný vodič do 0,6 m 2 stanice po sebe,
+  sledovanie zastane („fork“; po kliku a po voľbe vetvy sa to nekontroluje, kým vodič nie je 4 stanice sám). Ponuka
+  (`wireFork`): vetvy 1–12 m pred koncom (±1,5 m bokom, −1 až +1,5 m vo výške – vodič k ukotveniu stúpa), smer a sklon
+  každej, uhol v priestore, kríženie (iný vodič bol aj za koncom) / rozdvojenie. **1 / 2** = vetvou, **3** = obe (vetva 2
+  ako *Odbočka*), **4** = stredom, kým sú do 0,6 m, potom vetvou 1 (`takeWireBranch`). Miesto: vrstva KRIZENIE (malé X)
+  a riadok v CSV s uhlom. D1d4: prekrytie pri x ≈ 4 (vodič stúpa 1,5 m k ukotveniu), kríženie pri miesto b ~4 m pred ním.
+  Vypína sa zaškrtávatkom *Zastaviť pri krížení / rozdvojení*.
+- **Krokovanie oboma smermi**: v Krokovaní klik do 1 m od konca = ten koniec je aktívny (aj Tab); v texte je, od ktorého.
+- **Portál** (`portalAt`): naprieč nad podperou (od 1,2 m nad vodičom, výložníky nižšie sa nerátajú) najvyšší
+  z najdlhších súvislých pásov ≥ 5 m, na jeho koncoch nohy po terén → U polyčiara noha–priečnik–noha (STLPY), rozpätie,
+  výška. D1d4: portál cez 4 koľaje 23,75 m, priečnik 9,7 m nad terénom.
+- **Sklon stĺpa**: priamka cez stredy rezov stĺpa každých 0,5 m (len ak sedia do 2 cm a je ich ≥ 6) – odchýlka vrchu
+  od päty v metroch (CSV, názov pri ≥ 2 cm). Priehradové stožiare sú orientačné.
+- **Podpera ručne**: Úpravy, vyber vrchol, **P** = podpera tu / zrušiť (`wireShapeWith`).
+- **Tabuľka** v paneli: podpery, polia, kríženia posledného uloženého vodiča; klik = priblíži pohľad.
+- CSV má navyše stĺpce: stĺp sklon; dĺžka vešiaka; sklon vešiaka °; poznámka (portál, uhol kríženia).
+- Testy `run_wire_v2`: lano 0,9 m bokom + šikmé vešiaky (sklon do 3°), rozdvojenie 6° a kríženie 5° (zastaví, 2 vetvy,
+  rozlíšené, uhol), vetvou, stredom, portál 10 m, sklon stĺpa 0,2 m, nakreslený vodič do 1 cm s 4× menej vrcholmi.
+
 ## Vedenie V2 (5. 12.): trakčné a vzdušné vedenie
 
 Samostatný nástroj **Vedenie V2** (SLAM → Vektorizácia), sledovanie línií vodiče nehľadá. Jeden klik na vodič:

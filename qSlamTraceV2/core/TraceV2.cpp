@@ -313,6 +313,8 @@ struct Match
 	size_t points = 0;
 	bool noPoints = false;
 	std::vector<double> extra; //!< profile: group offsets (dx..., dy...)
+	bool stop = false;         //!< the follower stops here (a wire: another conductor joins / crosses)
+	std::string stopWhy;
 };
 
 //! matches the template at a station: the combined best shift within +-gate bins
@@ -638,6 +640,11 @@ Follow follow(const Vertex& start, const Vertex& dirIn, const Params& p, int pie
 		const double gate = p.search * (1.0 + s / 0.5);
 		const Match M = probe(c, dir, gate, p.minConf);
 		++R.probes;
+		if (M.stop)
+		{
+			R.stop = M.stopWhy;
+			break;
+		}
 		if (debugOn())
 			fprintf(stderr, "  probe s %.3f at %.2f %.2f %.2f conf %.2f sharp %.2f da %.3f db %.3f good %d pts %zu\n", s, c[0], c[1], c[2], M.conf, M.sharp, M.da, M.db, int(M.good), M.points);
 		bool ok = M.good, clipped = false;
@@ -3095,7 +3102,7 @@ struct WireMode
 };
 
 //! compact clusters (conductors) among section points within `gate` of (0, 0)
-std::vector<WireMode> wireModes(const std::vector<P2w>& q, const WireTpl& T, double gate)
+std::vector<WireMode> wireModes(const std::vector<P2w>& q, const WireTpl& T, double gate, size_t maxStarts = 16)
 {
 	const double r = T.radius;
 	std::vector<P2w> starts{{0, 0}};
@@ -3122,7 +3129,7 @@ std::vector<WireMode> wireModes(const std::vector<P2w>& q, const WireTpl& T, dou
 			i = j;
 		}
 		std::sort(cells.begin(), cells.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-		for (size_t i = 0; i < cells.size() && starts.size() < 16; ++i)
+		for (size_t i = 0; i < cells.size() && starts.size() < maxStarts; ++i)
 			if (cells[i].first >= 2 && std::hypot(cells[i].second[0], cells[i].second[1]) <= gate + r)
 				starts.push_back(cells[i].second);
 	}
@@ -3217,9 +3224,40 @@ Match wireAt(const PointSource& src, const WireTpl& T, const Vertex& c, const Ve
 	// a second conductor right beside it (< 25 cm) and nearly as good: ambiguous
 	if (second >= 0 && std::hypot(modes[size_t(second)].x - B.x, modes[size_t(second)].y - B.y) > 0.25)
 		M.sharp = std::max(M.sharp, 0.5f);
+	// another conductor within 45 cm (a crossing, an overlap, a wire splitting off to its anchor): a wider
+	// section of its own
+	int other = -1;
+	std::vector<WireMode> wide;
+	if (T.forks)
+	{
+		Vertex h2, v2w;
+		const std::vector<P2w> q2 = wireSection(src, T, c, dir, 0.6, h2, v2w, 0.6);
+		if (q2.size() >= 6)
+			wide = wireModes(q2, T, 0.6, 24);
+		for (size_t i = 0; i < wide.size(); ++i)
+		{
+			if (wide[i].conf < 0.55f || wide[i].core < 3)
+				continue;
+			const double d = std::hypot(wide[i].x - B.x, wide[i].y - B.y);
+			if (d >= std::max(0.06, 2.5 * T.radius) && d <= 0.6 && (other < 0 || d < std::hypot(wide[size_t(other)].x - B.x, wide[size_t(other)].y - B.y)))
+				other = int(i);
+		}
+	}
+	if (T.mid && other >= 0)
+	{
+		// through the middle of the two
+		M.da = 0.5 * (B.x + wide[size_t(other)].x);
+		M.db = 0.5 * (B.y + wide[size_t(other)].y);
+		M.conf = std::min(B.conf, wide[size_t(other)].conf);
+	}
 	M.w[0] = 1;
 	M.good = M.conf >= minConf && B.core >= 3;
-	M.extra = {double(B.core)};
+	M.extra = {double(B.core), other >= 0 ? 1.0 : 0.0};
+	if (other >= 0 && T.forks && !T.forkMuted && !T.mid && T.otherRun >= 2)
+	{
+		M.stop = true;
+		M.stopWhy = "fork";
+	}
 	return M;
 }
 
@@ -3232,9 +3270,20 @@ SideMaker wireSides(const PointSource& src, WireTpl& T)
 		S.onAccept = [W](const Match& M) {
 			if (!M.extra.empty())
 				W->expect = std::max(3.0, 0.9 * W->expect + 0.1 * M.extra[0]);
+			const bool other = M.extra.size() > 1 && M.extra[1] > 0.5;
+			if (other)
+				++W->otherRun, W->aloneRun = 0;
+			else
+				++W->aloneRun, W->otherRun = 0;
+			if (W->aloneRun >= 4)
+				W->forkMuted = false, W->mid = false;
 		};
 		S.store = [](Station& s) { s.extra.clear(); };
-		S.done = [&T, W] { T.expect = W->expect; };
+		S.done = [&T, W] {
+			T.expect = W->expect;
+			T.forkMuted = W->forkMuted, T.mid = W->mid;
+			T.otherRun = W->otherRun, T.aloneRun = W->aloneRun;
+		};
 		return true;
 	};
 }
@@ -3394,11 +3443,14 @@ Result traceWire(const PointSource& src, WireTpl& T, const WireParams& wp)
 			s0.conf = M.conf;
 		}
 	}
+	const bool muted0 = T.forkMuted;
 	Follow F = follow(s0.pos, T.dir, p, 0, {}, S.probe, S.onAccept);
 	S.done();
 	Follow B;
 	if (wp.both)
 	{
+		// the other way from the click as from the start
+		T.forkMuted = muted0, T.otherRun = 0, T.aloneRun = 0, T.mid = false;
 		Side S2;
 		wireSides(src, T)(false, p, S2, why);
 		B = follow(s0.pos, mul(T.dir, -1), p, 0, {}, S2.probe, S2.onAccept);
@@ -3435,6 +3487,8 @@ Result traceWire(const PointSource& src, WireTpl& T, const WireParams& wp)
 	}
 	renumber(R.st);
 	R.measured = R.st.size();
+	// from here on (stepping, going on from an end) forks stop the wire
+	T.forkMuted = false, T.otherRun = 0, T.aloneRun = 0, T.mid = false;
 	if (wp.smooth)
 		smoothStations(R.st);
 	R.ok = R.st.size() >= 2;
@@ -3525,8 +3579,21 @@ WireShape wireShape(const std::vector<Station>& st, double minSpan)
 		if (farOk)
 			sup.push_back(k);
 	}
+	return wireShapeWith(st, sup);
+}
+
+WireShape wireShapeWith(const std::vector<Station>& st, std::vector<size_t> sup)
+{
+	WireShape W;
+	const size_t n = st.size();
+	if (n < 2)
+		return W;
+	std::vector<double> cum(n, 0);
+	for (size_t k = 1; k < n; ++k)
+		cum[k] = cum[k - 1] + sideStep(st[k - 1].pos, st[k].pos);
 	sup.push_back(0);
 	sup.push_back(n - 1);
+	sup.erase(std::remove_if(sup.begin(), sup.end(), [n](size_t k) { return k >= n; }), sup.end());
 	std::sort(sup.begin(), sup.end());
 	sup.erase(std::unique(sup.begin(), sup.end()), sup.end());
 	W.supports = sup;
@@ -3596,6 +3663,198 @@ WireShape wireShape(const std::vector<Station>& st, double minSpan)
 		W.spans.push_back(S);
 	}
 	return W;
+}
+
+
+// ------------------------------------------------------------------------------------- drawn output
+
+std::vector<size_t> simplify3(const std::vector<Vertex>& L, double tolH, double tolV, const std::vector<char>& fixed)
+{
+	std::vector<size_t> out;
+	const size_t n = L.size();
+	if (n <= 2)
+	{
+		for (size_t i = 0; i < n; ++i)
+			out.push_back(i);
+		return out;
+	}
+	std::vector<char> keep(n, 0);
+	keep.front() = keep.back() = 1;
+	for (size_t i = 0; i < n && i < fixed.size(); ++i)
+		if (fixed[i])
+			keep[i] = 1;
+	// how far a vertex leaves the chord: in plan against tolH, in height against tolV (the larger ratio)
+	auto off = [&](size_t i, size_t a, size_t b) {
+		const Vertex &P = L[i], &A = L[a], &B = L[b];
+		const double dx = B[0] - A[0], dy = B[1] - A[1], L2 = dx * dx + dy * dy;
+		double t = L2 > 1e-12 ? ((P[0] - A[0]) * dx + (P[1] - A[1]) * dy) / L2 : 0.0;
+		t = std::clamp(t, 0.0, 1.0);
+		const double h = std::hypot(P[0] - A[0] - t * dx, P[1] - A[1] - t * dy);
+		const double v = std::fabs(P[2] - (A[2] + t * (B[2] - A[2])));
+		return std::max(h / std::max(tolH, 1e-9), v / std::max(tolV, 1e-9));
+	};
+	std::vector<std::pair<size_t, size_t>> stack;
+	for (size_t i = 0, j = 1; j < n; ++j)
+		if (keep[j])
+			stack.push_back({i, j}), i = j;
+	while (!stack.empty())
+	{
+		auto [a, b] = stack.back();
+		stack.pop_back();
+		double best = 1.0;
+		size_t bi = a;
+		for (size_t i = a + 1; i < b; ++i)
+		{
+			const double d = off(i, a, b);
+			if (d > best)
+				best = d, bi = i;
+		}
+		if (bi != a)
+		{
+			keep[bi] = 1;
+			stack.push_back({a, bi});
+			stack.push_back({bi, b});
+		}
+	}
+	for (size_t i = 0; i < n; ++i)
+		if (keep[i])
+			out.push_back(i);
+	return out;
+}
+
+std::vector<Vertex> wireDrawn(const std::vector<Station>& st, const WireShape& W, int mode, double tol, double spacing)
+{
+	std::vector<Vertex> out;
+	if (st.size() < 2 || W.supports.size() < 2)
+	{
+		for (const auto& s : st)
+			out.push_back(s.pos);
+		return out;
+	}
+	std::vector<double> cum(st.size(), 0);
+	for (size_t k = 1; k < st.size(); ++k)
+		cum[k] = cum[k - 1] + sideStep(st[k - 1].pos, st[k].pos);
+	std::vector<Vertex> dense;
+	std::vector<char> fixed;
+	for (size_t i = 0; i + 1 < W.supports.size(); ++i)
+	{
+		const size_t a = W.supports[i], b = W.supports[i + 1];
+		const double s0 = cum[a], Ls = cum[b] - cum[a];
+		const Vertex A = st[a].pos, B = st[b].pos;
+		// the real shape: a parabola in height and a straight line in plan, where they fit within 1 cm
+		double Sx[5] = {0, 0, 0, 0, 0}, Y[3] = {0, 0, 0};
+		int m = 0;
+		for (size_t k = a; k <= b; ++k)
+		{
+			if (st[k].bridged && k != a && k != b)
+				continue;
+			const double x = cum[k] - s0, z = st[k].pos[2];
+			double xp = 1;
+			for (int e = 0; e < 5; ++e)
+				Sx[e] += xp, xp *= x;
+			Y[0] += z, Y[1] += z * x, Y[2] += z * x * x;
+			++m;
+		}
+		double c[3] = {A[2], Ls > 1e-9 ? (B[2] - A[2]) / Ls : 0.0, 0};
+		bool model = false;
+		if (m >= 5 && Ls > 2.0)
+		{
+			const double M3[3][3] = {{Sx[0], Sx[1], Sx[2]}, {Sx[1], Sx[2], Sx[3]}, {Sx[2], Sx[3], Sx[4]}};
+			auto det3 = [](const double M[3][3]) {
+				return M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+			};
+			const double D = det3(M3);
+			if (std::fabs(D) > 1e-12)
+			{
+				for (int q = 0; q < 3; ++q)
+				{
+					double M2[3][3];
+					for (int r = 0; r < 3; ++r)
+						for (int t = 0; t < 3; ++t)
+							M2[r][t] = t == q ? Y[r] : M3[r][t];
+					c[q] = det3(M2) / D;
+				}
+				// residuals: height to the parabola, plan to the chord of the supports
+				double rz = 0, rh = 0;
+				const double dx = B[0] - A[0], dy = B[1] - A[1], L2 = dx * dx + dy * dy;
+				for (size_t k = a; k <= b; ++k)
+				{
+					const double x = cum[k] - s0;
+					rz = std::max(rz, std::fabs(st[k].pos[2] - (c[0] + c[1] * x + c[2] * x * x)));
+					const double t = L2 > 1e-12 ? ((st[k].pos[0] - A[0]) * dx + (st[k].pos[1] - A[1]) * dy) / L2 : 0.0;
+					rh = std::max(rh, std::hypot(st[k].pos[0] - A[0] - t * dx, st[k].pos[1] - A[1] - t * dy));
+				}
+				model = rz <= 0.01 && rh <= 0.01;
+			}
+		}
+		std::vector<Vertex> span;
+		std::vector<char> spanFixed;
+		if (model)
+		{
+			// the parabola every 0.25 m (its ends and the lowest point exactly)
+			const int nS = std::max(2, int(std::ceil(Ls / 0.25)));
+			double xLow = -1;
+			if (c[2] > 1e-9)
+			{
+				const double xm = -c[1] / (2 * c[2]);
+				if (xm > 0 && xm < Ls)
+					xLow = xm;
+			}
+			for (int j = 0; j <= nS; ++j)
+			{
+				double x = Ls * j / nS;
+				const bool atLow = xLow > 0 && j < nS && Ls * (j + 1) / nS > xLow && x <= xLow;
+				auto put = [&](double xx, bool fix) {
+					const double t = Ls > 1e-9 ? xx / Ls : 0;
+					span.push_back({A[0] + t * (B[0] - A[0]), A[1] + t * (B[1] - A[1]), c[0] + c[1] * xx + c[2] * xx * xx});
+					spanFixed.push_back(fix);
+				};
+				put(x, j == 0 || j == nS);
+				if (atLow && std::fabs(xLow - x) > 1e-6)
+					put(xLow, true);
+			}
+			span.front() = A, span.back() = B;
+		}
+		else
+		{
+			size_t low = a;
+			for (size_t k = a; k <= b; ++k)
+			{
+				if (st[k].pos[2] < st[low].pos[2])
+					low = k;
+			}
+			for (size_t k = a; k <= b; ++k)
+			{
+				span.push_back(st[k].pos);
+				spanFixed.push_back(k == a || k == b || k == low || st[k].manual);
+			}
+		}
+		if (mode == 1 && spacing > 0)
+		{
+			// about every `spacing` metres along the span, plus the fixed points
+			std::vector<double> sc(span.size(), 0);
+			for (size_t k = 1; k < span.size(); ++k)
+				sc[k] = sc[k - 1] + std::hypot(span[k][0] - span[k - 1][0], span[k][1] - span[k - 1][1]);
+			const int nP = std::max(1, int(std::lround(sc.back() / spacing)));
+			std::vector<char> fx = spanFixed;
+			int next = 1;
+			for (size_t k = 1; k + 1 < span.size() && next < nP; ++k)
+				if (sc[k] >= sc.back() * next / nP)
+					fx[k] = 1, ++next;
+			for (size_t k = 0; k < span.size(); ++k)
+				if (fx[k] && (dense.empty() || k > 0))
+					dense.push_back(span[k]), fixed.push_back(1);
+		}
+		else
+			for (size_t k = 0; k < span.size(); ++k)
+				if (dense.empty() || k > 0)
+					dense.push_back(span[k]), fixed.push_back(spanFixed[k]);
+	}
+	if (mode == 1)
+		return dense;
+	for (size_t i : simplify3(dense, tol, tol, fixed))
+		out.push_back(dense[i]);
+	return out;
 }
 
 bool heightAboveGround(const PointSource& src, const Vertex& at, double& h, Vertex& ground, double r, double maxDrop)
@@ -3687,9 +3946,9 @@ bool findWireAbove(const PointSource& src, const WireTpl& T, const std::vector<S
 	return true;
 }
 
-std::vector<Vertex> findDroppers(const PointSource& src, const std::vector<Station>& low, const std::vector<Station>& high, double minGap)
+std::vector<Dropper> findDroppers(const PointSource& src, const std::vector<Station>& low, const std::vector<Station>& high, double minGap)
 {
-	std::vector<Vertex> out;
+	std::vector<Dropper> out;
 	if (low.size() < 2 || high.size() < 2)
 		return out;
 	// the messenger's point above a point in plan: the nearest point of its polyline
@@ -3710,8 +3969,9 @@ std::vector<Vertex> findDroppers(const PointSource& src, const std::vector<Stati
 	struct Cand
 	{
 		double s;
-		Vertex at;
+		Vertex at, top;
 		double fill;
+		std::vector<Vertex> pts;
 	};
 	std::vector<Cand> cs;
 	double s = 0;
@@ -3724,7 +3984,7 @@ std::vector<Vertex> findDroppers(const PointSource& src, const std::vector<Stati
 		{
 			const Vertex q = add(a, mul(sub(b, a), t / std::max(L, 1e-9)));
 			Vertex m{0, 0, 0};
-			if (highAt(q, m) > 0.6 || m[2] - q[2] < 0.3)
+			if (highAt(q, m) > 1.6 || m[2] - q[2] < 0.3)
 				continue;
 			// the dropper runs from the contact wire up to the messenger (slanted when the messenger is not
 			// right above it): points within 4 cm of that segment, without 8 cm at both ends
@@ -3736,6 +3996,7 @@ std::vector<Vertex> findDroppers(const PointSource& src, const std::vector<Stati
 			std::vector<char> occ(size_t(nb), 0);
 			pts.clear();
 			src.query(add(q, mul(d, 0.5)), 0.5 * len + 0.05, pts);
+			std::vector<Vertex> on;
 			for (const auto& p : pts)
 			{
 				const Vertex r = {p.x - q[0], p.y - q[1], p.z - q[2]};
@@ -3743,13 +4004,14 @@ std::vector<Vertex> findDroppers(const PointSource& src, const std::vector<Stati
 				if (tt < t0 || tt > t1 || norm(sub(r, mul(u, tt))) > 0.04)
 					continue;
 				occ[size_t(std::min(nb - 1, int((tt - t0) / 0.05)))] = 1;
+				on.push_back({p.x, p.y, p.z});
 			}
 			int filled = 0;
 			for (char o : occ)
 				filled += o;
 			const double fill = double(filled) / nb;
 			if (fill >= 0.5)
-				cs.push_back({s + t, q, fill});
+				cs.push_back({s + t, q, m, fill, std::move(on)});
 		}
 		s += L;
 	}
@@ -3763,11 +4025,528 @@ std::vector<Vertex> findDroppers(const PointSource& src, const std::vector<Stati
 				best = j;
 			++j;
 		}
-		if (out.empty() || sideStep(out.back(), cs[best].at) >= minGap)
-			out.push_back(cs[best].at);
+		if (out.empty() || sideStep(out.back().bottom, cs[best].at) >= minGap)
+		{
+			// the dropper's own line: through its points (centroid + main direction), from the height of
+			// the contact wire to the height of the messenger
+			const Cand& C = cs[best];
+			Dropper D;
+			D.bottom = C.at, D.top = C.top;
+			if (C.pts.size() >= 5)
+			{
+				Vertex c{0, 0, 0};
+				for (const auto& q : C.pts)
+					c = add(c, q);
+				c = mul(c, 1.0 / double(C.pts.size()));
+				double S[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+				for (const auto& q : C.pts)
+				{
+					const Vertex r = sub(q, c);
+					for (int a = 0; a < 3; ++a)
+						for (int b = 0; b < 3; ++b)
+							S[a][b] += r[a] * r[b];
+				}
+				Vertex u = unit(sub(C.top, C.at));
+				for (int it = 0; it < 30; ++it)
+				{
+					Vertex w{0, 0, 0};
+					for (int a = 0; a < 3; ++a)
+						for (int b = 0; b < 3; ++b)
+							w[a] += S[a][b] * u[b];
+					if (norm(w) < 1e-12)
+						break;
+					u = unit(w);
+				}
+				if (u[2] < 0)
+					u = mul(u, -1.0);
+				if (u[2] > 0.5)
+				{
+					auto atZ = [&](double z) { return add(c, mul(u, (z - c[2]) / u[2])); };
+					const Vertex b = atZ(C.at[2]), t = atZ(C.top[2]);
+					// stays the measured one when the fit leaves the wires by more than 10 cm in plan
+					if (std::hypot(b[0] - C.at[0], b[1] - C.at[1]) < 0.1 && std::hypot(t[0] - C.top[0], t[1] - C.top[1]) < 0.1)
+						D.bottom = b, D.top = t;
+				}
+			}
+			D.length = norm(sub(D.top, D.bottom));
+			D.tiltDeg = std::atan2(std::hypot(D.top[0] - D.bottom[0], D.top[1] - D.bottom[1]), std::max(1e-9, D.top[2] - D.bottom[2])) * 180.0 / kPi;
+			out.push_back(D);
+		}
 		i = j;
 	}
 	return out;
+}
+
+
+std::vector<Vertex> wiresAbove(const PointSource& src, const WireTpl& T, const std::vector<Station>& st, double maxUp, double side)
+{
+	std::vector<Vertex> out;
+	if (st.size() < 2)
+		return out;
+	struct Hit
+	{
+		double x, y;
+		size_t k;
+		float conf;
+	};
+	std::vector<std::vector<Hit>> per; // per sampled place
+	double acc = 1e9;
+	const double halfY = 0.5 * (maxUp - 0.3);
+	for (size_t k = 0; k < st.size(); ++k)
+	{
+		if (k)
+			acc += sideStep(st[k - 1].pos, st[k].pos);
+		if (acc < 5.0 || st[k].bridged)
+			continue;
+		acc = 0;
+		Vertex h, v;
+		const Vertex c = add(st[k].pos, Vertex{0, 0, 0.5 * (0.3 + maxUp)});
+		WireTpl W = T;
+		const std::vector<P2w> q0 = wireSection(src, W, c, st[k].dir, side + 0.1, h, v, halfY + 0.1);
+		std::vector<P2w> q;
+		for (const auto& p : q0)
+			if (std::fabs(p[0]) <= side && p[1] >= -halfY && p[1] <= halfY)
+				q.push_back(p);
+		std::vector<Hit> hs;
+		if (q.size() >= 3)
+			for (const auto& m : wireModes(q, W, side + halfY, 48))
+				if (m.conf >= 0.5 && std::fabs(m.x) <= side)
+					hs.push_back({m.x, m.y + 0.5 * (0.3 + maxUp), k, m.conf});
+		per.push_back(hs);
+	}
+	if (per.size() < 3)
+		return out;
+	// candidates: hits agreeing (within 0.3 m across, 0.4 m in height) over the places
+	struct Cand
+	{
+		double x, y;
+		int n;
+		Hit best;
+	};
+	std::vector<Cand> cs;
+	for (const auto& hs : per)
+		for (const auto& h : hs)
+		{
+			Cand* c = nullptr;
+			for (auto& e : cs)
+				if (std::fabs(e.x - h.x) < 0.3 && std::fabs(e.y - h.y) < 0.4)
+					c = &e;
+			if (!c)
+			{
+				cs.push_back({h.x, h.y, 0, h});
+				c = &cs.back();
+			}
+			c->x = (c->x * c->n + h.x) / (c->n + 1);
+			c->y = (c->y * c->n + h.y) / (c->n + 1);
+			++c->n;
+			if (std::hypot(h.x - c->x, h.y - c->y) < std::hypot(c->best.x - c->x, c->best.y - c->y))
+				c->best = h;
+		}
+	std::sort(cs.begin(), cs.end(), [](const Cand& a, const Cand& b) { return a.n > b.n; });
+	for (const auto& c : cs)
+	{
+		if (c.n < 3 || double(c.n) < 0.3 * double(per.size()))
+			continue;
+		Vertex hh, vv;
+		edgecore::sectionFrame(st[c.best.k].dir, hh, vv);
+		out.push_back(add(st[c.best.k].pos, add(mul(hh, c.best.x), mul(vv, c.best.y))));
+		if (out.size() >= 4)
+			break;
+	}
+	return out;
+}
+
+WireFork wireFork(const PointSource& src, const WireTpl& T, const std::vector<Station>& st, bool atFront)
+{
+	WireFork F;
+	if (st.size() < 2)
+		return F;
+	const Station& E = atFront ? st.back() : st.front();
+	// the direction out of the end: over the last ~3 m
+	Vertex ref = E.pos;
+	{
+		double a = 0;
+		for (size_t j = 1; j < st.size() && a < 3.0; ++j)
+		{
+			const Station& s = atFront ? st[st.size() - 1 - j] : st[j];
+			a += sideStep(s.pos, ref);
+			ref = s.pos;
+		}
+	}
+	Vertex d = sub(E.pos, ref);
+	if (norm(d) < 0.3)
+		d = atFront ? E.dir : mul(E.dir, -1);
+	d = unit(d);
+	F.at = E.pos;
+	Vertex h, v;
+	edgecore::sectionFrame(d, h, v);
+	// conductors in sections every metre ahead (2..12 m), 1.5 m to either side, 0.6 m up and down
+	struct Tr
+	{
+		std::vector<std::array<double, 3>> p; // s, x, y
+	};
+	std::vector<Tr> tracks;
+	WireTpl W = T;
+	for (double sAhead = 1.0; sAhead <= 12.01; sAhead += 1.0)
+	{
+		const Vertex c = add(E.pos, mul(d, sAhead));
+		Vertex hh, vv;
+		// up to 1.5 m up: a wire leaving to its anchor rises steeply
+		const auto q = wireSection(src, W, c, d, 1.6, hh, vv, 1.6);
+		std::vector<WireMode> ms;
+		if (q.size() >= 3)
+			for (const auto& m : wireModes(q, W, 2.2, 64))
+				if (m.conf >= 0.5 && m.core >= 3 && m.y >= -1.0 && m.y <= 1.5 && std::fabs(m.x) <= 1.5)
+					ms.push_back(m);
+		std::vector<char> used(ms.size(), 0);
+		for (auto& t : tracks)
+		{
+			// the track's expected place: straight on from its last two points
+			const auto& a = t.p.back();
+			double ex = a[1], ey = a[2];
+			if (t.p.size() >= 2)
+			{
+				const auto& b = t.p[t.p.size() - 2];
+				const double r = (sAhead - a[0]) / std::max(1e-9, a[0] - b[0]);
+				ex += r * (a[1] - b[1]), ey += r * (a[2] - b[2]);
+			}
+			int best = -1;
+			double bd = 0.25 + 0.1 * (sAhead - a[0]);
+			for (size_t i = 0; i < ms.size(); ++i)
+			{
+				const double dd = std::hypot(ms[i].x - ex, ms[i].y - ey);
+				if (!used[i] && dd < bd)
+					bd = dd, best = int(i);
+			}
+			if (best >= 0)
+			{
+				used[size_t(best)] = 1;
+				t.p.push_back({sAhead, ms[size_t(best)].x, ms[size_t(best)].y});
+			}
+		}
+		// new tracks only near the end (a fork starts there)
+		if (sAhead <= 3.01)
+			for (size_t i = 0; i < ms.size(); ++i)
+				if (!used[i] && std::hypot(ms[i].x, ms[i].y) <= 0.6 + 0.2 * sAhead)
+				{
+					// from the wire's end when it starts there (a split), else on its own
+					if (std::hypot(ms[i].x, ms[i].y) <= 0.08 * sAhead + 0.03)
+						tracks.push_back({{{0.0, 0.0, 0.0}, {sAhead, ms[i].x, ms[i].y}}});
+					else
+						tracks.push_back({{{sAhead, ms[i].x, ms[i].y}}});
+				}
+	}
+	// the same conductor found twice: the longer track stays
+	std::sort(tracks.begin(), tracks.end(), [](const Tr& a, const Tr& b) { return a.p.size() > b.p.size(); });
+	std::vector<Tr> kept;
+	for (const auto& t : tracks)
+	{
+		bool dup = false;
+		for (const auto& k : kept)
+		{
+			int same = 0, all = 0;
+			for (const auto& a : t.p)
+			{
+				if (a[0] <= 0)
+					continue;
+				++all;
+				for (const auto& b : k.p)
+					if (std::fabs(a[0] - b[0]) < 0.1 && std::hypot(a[1] - b[1], a[2] - b[2]) < 0.1)
+					{
+						++same;
+						break;
+					}
+			}
+			dup = dup || 2 * same > all;
+		}
+		if (!dup)
+			kept.push_back(t);
+	}
+	for (const auto& t : kept)
+	{
+		if (t.p.size() < 5)
+			continue;
+		WireBranch B;
+		for (size_t i = t.p[0][0] > 0 ? 0 : 1; i < t.p.size(); ++i)
+		{
+			B.pts.push_back(add(E.pos, add(mul(d, t.p[i][0]), add(mul(h, t.p[i][1]), mul(v, t.p[i][2])))));
+			B.along.push_back(t.p[i][0]);
+		}
+		// its own direction: a straight line through its points (in plan against the wire, + = left)
+		{
+			double sa = 0, sl = 0, saa = 0, sal = 0;
+			const double m = double(B.pts.size());
+			for (size_t i = 0; i < B.pts.size(); ++i)
+			{
+				const Vertex w = sub(B.pts[i], E.pos);
+				const double a = d[0] * w[0] + d[1] * w[1], l = d[0] * w[1] - d[1] * w[0];
+				sa += a, sl += l, saa += a * a, sal += a * l;
+			}
+			const double den = m * saa - sa * sa;
+			const double slope = den > 1e-9 ? (m * sal - sa * sl) / den : 0.0;
+			B.turnDeg = std::atan(slope) * 180.0 / kPi;
+		}
+		B.rise = B.pts.back()[2] - E.pos[2];
+		{
+			// its grade: height against the distance along
+			double sa = 0, sz = 0, saa = 0, saz = 0;
+			const double m = double(B.pts.size());
+			for (size_t i = 0; i < B.pts.size(); ++i)
+			{
+				const double a = B.along[i], z = B.pts[i][2] - E.pos[2];
+				sa += a, sz += z, saa += a * a, saz += a * z;
+			}
+			const double den = m * saa - sa * sa;
+			B.gradeDeg = den > 1e-9 ? std::atan((m * saz - sa * sz) / den) * 180.0 / kPi : 0.0;
+		}
+		F.branches.push_back(B);
+	}
+	std::sort(F.branches.begin(), F.branches.end(), [](const WireBranch& a, const WireBranch& b) { return std::fabs(a.turnDeg) < std::fabs(b.turnDeg); });
+	if (F.branches.size() >= 2)
+	{
+		// in space: the turn in plan and the grade of each
+		auto vec = [](const WireBranch& b) {
+			const double t = b.turnDeg * kPi / 180, g = b.gradeDeg * kPi / 180;
+			return Vertex{std::cos(g) * std::cos(t), std::cos(g) * std::sin(t), std::sin(g)};
+		};
+		F.angleDeg = std::acos(std::clamp(dot(vec(F.branches[0]), vec(F.branches[1])), -1.0, 1.0)) * 180.0 / kPi;
+	}
+	// a crossing: the other conductor was beside the wire behind the end too (a split starts at the end)
+	int behind = 0, tried = 0;
+	for (double sB = 2.0; sB <= 6.01; sB += 2.0)
+	{
+		const Vertex c = sub(E.pos, mul(d, sB));
+		Vertex hh, vv;
+		const auto q = wireSection(src, W, c, d, 1.6, hh, vv, 0.7);
+		if (q.size() < 3)
+			continue;
+		++tried;
+		for (const auto& m : wireModes(q, W, 2.0, 48))
+			if (m.conf >= 0.5 && m.core >= 3 && std::hypot(m.x, m.y) > std::max(0.06, 2.5 * T.radius) && std::fabs(m.y) <= 0.6 && std::fabs(m.x) <= 1.5)
+			{
+				++behind;
+				break;
+			}
+	}
+	F.crossing = tried >= 2 && behind >= tried - 1 && F.branches.size() >= 2;
+	return F;
+}
+
+bool takeWireBranch(const PointSource& src, WireTpl& T, std::vector<Station>& st, bool atFront, const WireFork& F, int branch, bool mid,
+                    const WireParams& wp, std::string& why)
+{
+	if (st.empty() || F.branches.empty())
+	{
+		why = "no branch";
+		return false;
+	}
+	std::vector<Vertex> path;
+	if (mid && F.branches.size() >= 2)
+	{
+		// the middle of the two while they are within 0.6 m of each other, then on along the first
+		const WireBranch &A = F.branches[0], &B = F.branches[1];
+		bool together = true;
+		for (size_t i = 0; i < A.pts.size(); ++i)
+		{
+			const Vertex* b = nullptr;
+			for (size_t j = 0; j < B.pts.size(); ++j)
+				if (std::fabs(B.along[j] - A.along[i]) < 0.3)
+					b = &B.pts[j];
+			if (together && b && norm(sub(*b, A.pts[i])) <= 0.6)
+				path.push_back(mul(add(A.pts[i], *b), 0.5));
+			else
+			{
+				together = false;
+				path.push_back(A.pts[i]);
+			}
+		}
+	}
+	else
+	{
+		const size_t b = size_t(std::clamp(branch, 0, int(F.branches.size()) - 1));
+		path = F.branches[b].pts;
+	}
+	if (path.empty())
+	{
+		why = "no branch";
+		return false;
+	}
+	const Station E = atFront ? st.back() : st.front();
+	std::vector<Station> add2;
+	Vertex prev = E.pos;
+	for (const Vertex& q : path)
+	{
+		Station s;
+		s.pos = q;
+		s.conf = 1;
+		s.piece = E.piece;
+		const Vertex dd = unit(sub(q, prev));
+		s.dir = atFront ? dd : mul(dd, -1);
+		s.manual = true;
+		add2.push_back(s);
+		prev = q;
+	}
+	if (atFront)
+		st.insert(st.end(), add2.begin(), add2.end());
+	else
+		st.insert(st.begin(), add2.rbegin(), add2.rend());
+	renumber(st);
+	// on along it: forks muted until the wire is alone again; through the middle while both are there
+	T.forkMuted = true, T.otherRun = 0, T.aloneRun = 0, T.mid = false;
+	std::string w2;
+	if (!advanceWire(src, T, st, atFront, wp, w2))
+		why = w2.empty() ? "end" : w2;
+	else
+		why = w2;
+	return true;
+}
+
+bool portalAt(const PointSource& src, const Vertex& sup, const Vertex& wireDir, Portal& out)
+{
+	Vertex t = wireDir;
+	t[2] = 0;
+	if (norm(t) < 1e-6)
+		return false;
+	t = unit(t);
+	const Vertex hl = {-t[1], t[0], 0}; // across, in plan
+	// points above the wire within 0.6 m along it: occupancy in (across, height) cells of 0.25 m
+	std::vector<edgecore::TracePt> pts;
+	src.query(add(sup, Vertex{0, 0, 3.0}), std::hypot(15.0, 3.5), pts);
+	const double cell = 0.25, reachX = 15.0;
+	const int nx = int(2 * reachX / cell), nz = int(6.0 / cell);
+	std::vector<char> occ(size_t(nx * nz), 0);
+	std::vector<float> zTop(size_t(nx * nz), -1e30f);
+	for (const auto& p : pts)
+	{
+		const Vertex r = {p.x - sup[0], p.y - sup[1], p.z - sup[2]};
+		if (std::fabs(dot(r, t)) > 0.6 || r[2] < 0.3 || r[2] >= 6.0)
+			continue;
+		const int ix = int(std::floor((dot(r, hl) + reachX) / cell)), iz = int(std::floor(r[2] / cell));
+		if (ix >= 0 && ix < nx && iz >= 0 && iz < nz)
+			occ[size_t(iz * nx + ix)] = 1, zTop[size_t(iz * nx + ix)] = std::max(zTop[size_t(iz * nx + ix)], float(p.z));
+	}
+	// the beam: the height band with the longest run across over the wire (gaps up to 0.75 m bridged)
+	// (from 1.2 m above the wire: below are the cantilevers and registration arms along the wire's height)
+	struct Run
+	{
+		int iz, a, b;
+	};
+	std::vector<Run> runs;
+	for (int iz = int(1.2 / cell); iz + 1 < nz; ++iz)
+	{
+		auto at = [&](int ix) { return occ[size_t(iz * nx + ix)] || occ[size_t((iz + 1) * nx + ix)]; };
+		const int x0 = nx / 2;
+		// grow from the wire both ways
+		int a = -1;
+		for (int ix = x0 - 6; ix <= x0 + 6; ++ix)
+			if (at(ix))
+			{
+				a = ix;
+				break;
+			}
+		if (a < 0)
+			continue;
+		int lo = a, hi = a, gap = 0;
+		for (int ix = a; ix < nx; ++ix)
+			if (at(ix))
+				hi = ix, gap = 0;
+			else if (++gap > 3)
+				break;
+		gap = 0;
+		for (int ix = a; ix >= 0; --ix)
+			if (at(ix))
+				lo = ix, gap = 0;
+			else if (++gap > 3)
+				break;
+		runs.push_back({iz, lo, hi});
+	}
+	// the highest of the longest ones (a frame has its beam on top)
+	int longest = 0;
+	for (const Run& r : runs)
+		longest = std::max(longest, r.b - r.a);
+	int bz = -1, ba = 0, bb = 0;
+	for (const Run& r : runs)
+		if (r.b - r.a >= 0.9 * longest)
+			bz = r.iz, ba = r.a, bb = r.b;
+	if (bz < 0 || (bb - ba + 1) * cell < 5.0)
+		return false;
+	// its bottom row: down through the rows as long as they span it too
+	while (bz > int(1.2 / cell))
+	{
+		int n = 0;
+		for (int ix = ba; ix <= bb; ++ix)
+			n += occ[size_t((bz - 1) * nx + ix)];
+		if (2 * n < bb - ba + 1)
+			break;
+		--bz;
+	}
+	// its top: up through the rows occupied over at least half the run
+	double beamZ = sup[2] + (bz + 1) * cell;
+	bool inBeam = false;
+	for (int iz = bz; iz < nz; ++iz)
+	{
+		int n = 0;
+		float zt = -1e30f;
+		for (int ix = ba; ix <= bb; ++ix)
+			if (occ[size_t(iz * nx + ix)])
+				++n, zt = std::max(zt, zTop[size_t(iz * nx + ix)]);
+		if (2 * n < bb - ba + 1)
+		{
+			if (inBeam || iz > bz + 1)
+				break;
+			continue;
+		}
+		inBeam = true;
+		beamZ = zt;
+	}
+	// a leg near each end of the beam: a column from below the beam down to the ground
+	auto leg = [&](int ixEnd, int towards, Vertex& foot, Vertex& top) {
+		double bestH = 0;
+		bool ok = false;
+		for (int k = 0; k <= 6; ++k)
+		{
+			const double xa = (ixEnd + towards * k + 0.5) * cell - reachX;
+			const Vertex c = add(sup, mul(hl, xa));
+			double zLow = 1e300;
+			int empty = 0, filled = 0, total = 0;
+			for (double z = beamZ - 0.3; z > beamZ - 25; z -= 0.4)
+			{
+				std::vector<edgecore::TracePt> q;
+				src.query({c[0], c[1], z}, 0.45, q);
+				bool any = false;
+				for (const auto& p : q)
+				{
+					const Vertex r = {p.x - c[0], p.y - c[1], 0};
+					if (std::fabs(dot(r, t)) <= 0.6 && std::fabs(dot(r, hl)) <= 0.2 && std::fabs(p.z - z) <= 0.2)
+						any = true, zLow = std::min(zLow, double(p.z));
+				}
+				++total;
+				if (any)
+					++filled, empty = 0;
+				else if (++empty >= 4)
+					break;
+			}
+			if (zLow > 1e299)
+				continue;
+			const double H = beamZ - zLow;
+			if (H >= 4.0 && double(filled) / total >= 0.6 && H > bestH)
+			{
+				bestH = H, ok = true;
+				foot = {c[0], c[1], zLow};
+				top = {c[0], c[1], beamZ};
+			}
+		}
+		return ok;
+	};
+	Portal P;
+	if (!leg(ba, +1, P.footA, P.topA) || !leg(bb, -1, P.footB, P.topB))
+		return false;
+	P.span = sideStep(P.footA, P.footB);
+	P.height = beamZ - std::min(P.footA[2], P.footB[2]);
+	if (P.span < 4.0)
+		return false;
+	out = P;
+	return true;
 }
 
 std::vector<Pole> polesNear(const PointSource& src, const Vertex& at, double reach)
@@ -3870,6 +4649,45 @@ std::vector<Pole> polesNear(const PointSource& src, const Vertex& at, double rea
 		Pole P;
 		P.foot = {cx, cy, zMin < 1e299 ? std::min(zMin, foot) : foot};
 		P.top = {cx, cy, top};
+		{
+			// the axis: centres of the cross-sections every 0.5 m from the foot up to the slice (above it the
+			// cantilevers and the wire fittings pull the centre aside), a straight line through them
+			std::vector<std::array<double, 3>> cen;
+			for (double z = P.foot[2] + 0.5; z <= c[2] + 0.75; z += 0.5)
+			{
+				std::vector<edgecore::TracePt> q;
+				src.query({cx, cy, z}, std::hypot(rad, 0.25), q);
+				double sx = 0, sy = 0;
+				int m = 0;
+				for (const edgecore::TracePt& p : q)
+					if (std::hypot(p.x - cx, p.y - cy) <= rad && std::fabs(p.z - z) <= 0.25)
+						sx += p.x, sy += p.y, ++m;
+				if (m >= 3)
+					cen.push_back({z, sx / m, sy / m});
+			}
+			// (only where the centres lie on a line within 3 cm: a lattice's centre jumps with what the scanner saw)
+			if (ext < 0.9 && cen.size() >= 4 && cen.back()[0] - cen.front()[0] >= 2.0)
+			{
+				double sz = 0, sx = 0, sy = 0, szz = 0, szx = 0, szy = 0;
+				for (const auto& e : cen)
+					sz += e[0], sx += e[1], sy += e[2], szz += e[0] * e[0], szx += e[0] * e[1], szy += e[0] * e[2];
+				const double n = double(cen.size()), den = n * szz - sz * sz;
+				if (den > 1e-9)
+				{
+					double bx = (n * szx - sz * sx) / den, by = (n * szy - sz * sy) / den;
+					const double ax = (sx - bx * sz) / n, ay = (sy - by * sz) / n;
+					double rr = 0;
+					for (const auto& e : cen)
+						rr += std::pow(e[1] - ax - bx * e[0], 2) + std::pow(e[2] - ay - by * e[0], 2);
+					if (std::sqrt(rr / n) > 0.02 || cen.size() < 6)
+						bx = by = 0; // not a clean axis
+					P.foot[0] = ax + bx * P.foot[2], P.foot[1] = ay + by * P.foot[2];
+					P.top[0] = ax + bx * P.top[2], P.top[1] = ay + by * P.top[2];
+					P.tilt = std::hypot(P.top[0] - P.foot[0], P.top[1] - P.foot[1]);
+					P.tiltDir = std::atan2(P.top[1] - P.foot[1], P.top[0] - P.foot[0]);
+				}
+			}
+		}
 		P.height = P.top[2] - P.foot[2];
 		P.width = ext;
 		P.lattice = ext >= 0.45;
