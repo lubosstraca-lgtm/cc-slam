@@ -1195,7 +1195,15 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 		quad();
 		m_readback.resize(size_t(m_rw) * size_t(m_rh) * 4);
 		m_gl.glPixelStorei(GL_PACK_ALIGNMENT, 4);
+		// CloudCompare may leave its pixel buffer (PBO for depth picking) bound: then glReadPixels would write
+		// into it at the address as an offset (invalid operation) - read into memory, restore the binding after
+		GLint pbo = 0;
+		m_gl.glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pbo);
+		if (pbo)
+			m_gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
 		m_gl.glReadPixels(0, 0, GLsizei(m_rw), GLsizei(m_rh), GL_RGBA, GL_FLOAT, m_readback.data());
+		if (pbo)
+			m_gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, GLuint(pbo));
 		m_red->stop();
 		std::vector<float> v;
 		for (size_t i = 3; i < m_readback.size(); i += 4)
