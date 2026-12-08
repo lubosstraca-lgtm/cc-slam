@@ -29,6 +29,7 @@
 #include <QLabel>
 #include <QMainWindow>
 #include <QOpenGLContext>
+#include <QOpenGLFunctions>
 #include <QPointer>
 #include <QPushButton>
 #include <QSet>
@@ -873,6 +874,10 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 		}
 	};
 	glCheck("pred X-ray (kreslenie CloudCompare)");
+	// the framebuffer CloudCompare has bound (with Qt's OpenGL widget an FBO, not 0): our FBOs unbind to 0, and
+	// glPopAttrib would then restore its draw buffer (a colour attachment) on framebuffer 0 = invalid operation
+	GLint prevFbo = 0;
+	m_gl.glGetIntegerv(0x8CA6 /*GL_FRAMEBUFFER_BINDING*/, &prevFbo);
 	m_gl.glPushAttrib(GL_ALL_ATTRIB_BITS);
 	m_gl.glMatrixMode(GL_PROJECTION);
 	m_gl.glPushMatrix();
@@ -885,6 +890,8 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 	m_gl.glDisable(GL_LIGHTING);
 	m_gl.glDisable(GL_BLEND);
 	auto restore = [&]() {
+		if (QOpenGLContext* ctx = QOpenGLContext::currentContext())
+			ctx->functions()->glBindFramebuffer(0x8D40 /*GL_FRAMEBUFFER*/, GLuint(prevFbo));
 		m_gl.glUseProgram(0);
 		m_gl.glMatrixMode(GL_PROJECTION);
 		m_gl.glPopMatrix();
