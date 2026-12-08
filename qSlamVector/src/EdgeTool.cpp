@@ -1,3 +1,4 @@
+#include "ShowInView.h"
 #include "EdgeTool.h"
 #include "EdgeExport.h"
 #include "ProfileEditor.h"
@@ -2433,10 +2434,10 @@ void EdgeTool::addResults(const std::vector<ccHObject*>& objs, bool groupIsNew, 
 			addOnce(obj);
 	}
 	if (groupIsNew)
-		m_app->addToDB(group, false, true, false, true);
+		slamkit::addToDBShown(m_app, group, m_cloud, m_associatedWin, false, true, false, true);
 	else
 		for (ccHObject* o : toAdd)
-			m_app->addToDB(o, false, true, false, true);
+			slamkit::addToDBShown(m_app, o, m_cloud, m_associatedWin, false, true, false, true);
 }
 
 void EdgeTool::pushResult(std::vector<unsigned> ids, int kind, std::vector<unsigned> hidden)
@@ -5603,7 +5604,7 @@ void EdgeTool::spotClick(const float click[3])
 		addResult(holder, newGroup, group);
 	}
 	else
-		m_app->addToDB(pc, false, true, false, true);
+		slamkit::addToDBShown(m_app, pc, m_cloud, m_associatedWin, false, true, false, true);
 	++m_spotCounter;
 	pushResult({pc->getUniqueID()}, 10);
 	setInfo(QString("Kóta %1: <b>%2</b> m (%3).<br>Klikni ďalší bod (Backspace = odstrániť poslednú).").arg(m_spotCounter).arg(G.z, 0, 'f', dec).arg(how));

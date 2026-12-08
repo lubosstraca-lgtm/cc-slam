@@ -1,3 +1,4 @@
+#include "ShowInView.h"
 #include "SlamClip.h"
 #include "qTreeSeg.h"
 #include "SlamUi.h"
@@ -999,7 +1000,7 @@ void qTreeSeg::doSegmentation()
 		if (ccHObject* borders = tileBorders(J.ref(), result))
 		{
 			borders->setName(J.name() + " - hranice dlaždíc");
-			m_app->addToDB(borders, false, true, false, true);
+			slamkit::addToDBShown(m_app, borders, nullptr, nullptr, false, true, false, true);
 			m_app->dispToConsole("[TreeSeg] Hranice dlaždíc (vedú cez najnižšie miesta medzi korunami) sú pridané ako polylínie");
 		}
 		m_app->dispToConsole("[TreeSeg] Scalar fieldy: TreeID (0 = bez stromu), TreeClass (1 terén, 2 podrast, 3 kmeň, 4 koruna/konáre, 0 nezaradené)");
@@ -1089,7 +1090,7 @@ void qTreeSeg::doSegmentation()
 			{
 				for (ccPointCloud* pc : J.clouds)
 					pc->setEnabled(false);
-				m_app->addToDB(group);
+				slamkit::addToDBShown(m_app, group, nullptr, nullptr, true, true, true, true);
 			}
 			else
 				delete group;

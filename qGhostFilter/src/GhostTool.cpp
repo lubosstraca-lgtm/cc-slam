@@ -1,3 +1,4 @@
+#include "ShowInView.h"
 #include "GhostTool.h"
 #include "CCCompat.h"
 #include "ScreenPick.h"
@@ -1017,7 +1018,7 @@ ccHObject* GhostTool::resultGroup()
 	{
 		group = new ccHObject(QString("Ghosty – %1").arg(m_cloud->getName()));
 		m_groupID = group->getUniqueID();
-		m_app->addToDB(group, false, true, false, true);
+		slamkit::addToDBShown(m_app, group, nullptr, m_associatedWin, false, true, false, true);
 	}
 	return group;
 }
@@ -1159,7 +1160,7 @@ void GhostTool::applyGhosts(const ghost::Plane& plane, const std::vector<ghost::
 		if (ccPolyline* pl = makeOutline(plane, regions[r], fp, m.id, m.count))
 		{
 			group->addChild(pl);
-			m_app->addToDB(pl, false, true, false, true);
+			slamkit::addToDBShown(m_app, pl, nullptr, m_associatedWin, false, true, false, true);
 		}
 		total += m.count;
 		m_app->dispToConsole(tag() + QString("Zrkadlo %1: %2 ghost bodov (dočistených %3)")
@@ -1391,8 +1392,8 @@ void GhostTool::splitClouds()
 		parent->addChild(a);
 		parent->addChild(b);
 	}
-	m_app->addToDB(a, false, true, false, true);
-	m_app->addToDB(b, false, true, false, true);
+	slamkit::addToDBShown(m_app, a, nullptr, m_associatedWin, false, true, false, true);
+	slamkit::addToDBShown(m_app, b, nullptr, m_associatedWin, false, true, false, true);
 	m_cloud->setEnabled(false);
 	m_app->dispToConsole(tag() + QString("Rozdelené: čisté %1 bodov, ghosty %2 bodov (pôvodné mračno skryté)")
 	                                 .arg(fmtCount(clean.size()), fmtCount(ghosts.size())));

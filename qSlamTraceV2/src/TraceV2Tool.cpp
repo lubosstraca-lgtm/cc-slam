@@ -1,3 +1,4 @@
+#include "ShowInView.h"
 #include "TraceV2Tool.h"
 
 #include "CCCompat.h"
@@ -2733,11 +2734,11 @@ void TraceV2Tool::commit()
 	for (ccHObject* g = target; g && g != root; g = g->getParent())
 		g->setEnabled(true);
 	if (groupNew)
-		m_app->addToDB(group, false, true, false, true);
+		slamkit::addToDBShown(m_app, group, m_cloud, m_associatedWin, false, true, false, true);
 	else if (subNew)
-		m_app->addToDB(sub, false, true, false, true);
+		slamkit::addToDBShown(m_app, sub, m_cloud, m_associatedWin, false, true, false, true);
 	else
-		m_app->addToDB(holder, false, true, false, true);
+		slamkit::addToDBShown(m_app, holder, m_cloud, m_associatedWin, false, true, false, true);
 	m_done.push_back(holder->getUniqueID());
 	const QString msg = QString::fromUtf8("Uložené: %1").arg(holder->getName());
 	m_app->dispToConsole(tag() + msg);
@@ -3265,6 +3266,18 @@ void TraceV2Tool::runTestScript()
 			{
 				QTextStream ts(&f);
 				ts << text << "\n---\n" << lines << "---\n" << QString(m_info->text()).remove(QRegularExpression("<[^>]*>")) << "\n";
+				// the saved results: shown in a 3D view?
+				ccHObject* root = m_app->dbRootObject();
+				for (unsigned id : m_done)
+					if (ccHObject* o = root ? root->find(id) : nullptr)
+					{
+						ccHObject::Container all;
+						o->filterChildren(all, true, CC_TYPES::POLY_LINE);
+						int none = 0;
+						for (ccHObject* c : all)
+							none += c->getDisplay() ? 0 : 1;
+						ts << "result " << o->getName() << " display " << (o->getDisplay() ? "yes" : "NONE") << " lines without display " << none << "\n";
+					}
 			}
 		}
 		if (const char* e = std::getenv("SLAMKIT_TRACEV2_TEST_EXIT"))

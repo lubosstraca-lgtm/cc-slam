@@ -1,3 +1,4 @@
+#include "ShowInView.h"
 #include "GcpTool.h"
 
 #include "BuildInfo.h"
@@ -833,7 +834,7 @@ void GcpTool::updateMarkers()
 		else
 			delete c;
 	}
-	m_app->addToDB(m_group, false, true, false, true);
+	slamkit::addToDBShown(m_app, m_group, nullptr, nullptr, false, true, false, true);
 	m_groupID = m_group->getUniqueID();
 	m_group = nullptr;
 	m_app->refreshAll();
