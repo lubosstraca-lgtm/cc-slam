@@ -11,6 +11,15 @@
 #include <ccHObject.h>
 #include <ccMainAppInterface.h>
 
+// the OpenGL headers pull in windows.h on MSVC: its legacy "near" / "far" macros break later headers
+// (members named near / far)
+#ifdef near
+#undef near
+#endif
+#ifdef far
+#undef far
+#endif
+
 namespace slamkit
 {
 inline void addToDBShown(ccMainAppInterface* app, ccHObject* obj, const ccHObject* ref = nullptr, ccGLWindowInterface* win = nullptr, bool updateZoom = false,
