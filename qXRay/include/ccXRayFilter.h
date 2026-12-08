@@ -50,6 +50,11 @@ public:
 		bool polylines = true;      //!< draw the polylines of the window on top
 		float lockRef = 0.0f;       //!< > 0: fixed exposure reference (tiled export: one brightness for all tiles)
 		float lastRef = 0.0f;       //!< exposure reference of the last frame
+		// colour by height: the range (real heights, as CloudCompare shows them) and the scale
+		bool zAuto = true;          //!< the range from the clouds (1st - 99th percentile)
+		double zLo = 0, zHi = 0;    //!< set by hand
+		int zRamp = 0;              //!< 0 rainbow, 1 grey, 2 terrain
+		double zDataLo = 0, zDataHi = 0, zDataMin = 0, zDataMax = 0; //!< of the shown clouds (last frame): percentiles, extent
 	};
 	//! shared by every window using the filter (changed from the settings panel)
 	static Settings& settings();
@@ -103,5 +108,7 @@ private:
 	float m_ref = 1.0f;
 	std::vector<float> m_readback;
 	ccGLWindowInterface* m_win = nullptr;
+	QString m_zKey;                //!< the clouds the height percentiles were taken from
+	double m_zP1 = 0, m_zP99 = 0; //!< (local heights)
 	bool m_initOnce = false; //!< the settings panel opens at the first init (when the shader is switched on)
 };

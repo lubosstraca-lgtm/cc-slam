@@ -34,6 +34,7 @@
 #include <QSettings>
 #include <QSlider>
 #include <QSpinBox>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -175,10 +176,23 @@ uniform float A1;
 uniform float A2;
 uniform int u_color;
 uniform int u_bg;
+uniform int u_ramp;
 varying vec2 v_uv;
 vec3 ramp(float t)
 {
 	t = clamp(t, 0.0, 1.0);
+	if (u_ramp == 1)
+		return vec3(0.12 + 0.88 * t);
+	if (u_ramp == 2)
+	{
+		// terrain: blue - green - yellow - brown - white
+		vec3 c0 = vec3(0.10, 0.30, 0.75), c1 = vec3(0.15, 0.65, 0.25), c2 = vec3(0.95, 0.90, 0.30), c3 = vec3(0.55, 0.35, 0.15), c4 = vec3(1.0);
+		float u = t * 4.0;
+		if (u < 1.0) return mix(c0, c1, u);
+		if (u < 2.0) return mix(c1, c2, u - 1.0);
+		if (u < 3.0) return mix(c2, c3, u - 2.0);
+		return mix(c3, c4, u - 3.0);
+	}
 	return clamp(vec3(1.5 - abs(4.0 * t - 3.0), 1.5 - abs(4.0 * t - 2.0), 1.5 - abs(4.0 * t - 1.0)), 0.0, 1.0);
 }
 void main()
@@ -284,6 +298,45 @@ public:
 		auto* sfRow = new QHBoxLayout;
 		sfRow->addWidget(sfCombo, 1);
 		sfRow->addWidget(sfRefresh);
+		// colour by height: the range and the scale
+		auto* zAuto = new QCheckBox(QString::fromUtf8("auto"));
+		zAuto->setChecked(s.zAuto);
+		zAuto->setToolTip(QString::fromUtf8("Rozsah z mračien (1–99 % výšok – ojedinelé body hore / dole ho nestláčajú).\n"
+		                                    "Vypni a nastav od – do: farby sa roztiahnu len na tento rozsah, nižšie / vyššie body majú krajnú farbu."));
+		auto mkZ = [](double v) {
+			auto* sb = new QDoubleSpinBox;
+			sb->setRange(-10000, 10000);
+			sb->setDecimals(2);
+			sb->setSingleStep(0.1);
+			sb->setSuffix(" m");
+			sb->setValue(v);
+			sb->setKeyboardTracking(false);
+			return sb;
+		};
+		auto* zLo = mkZ(s.zLo);
+		auto* zHi = mkZ(s.zHi);
+		auto* zRow = new QHBoxLayout;
+		zRow->addWidget(zAuto);
+		zRow->addWidget(new QLabel(QString::fromUtf8("od")));
+		zRow->addWidget(zLo, 1);
+		zRow->addWidget(new QLabel(QString::fromUtf8("do")));
+		zRow->addWidget(zHi, 1);
+		auto* zRamp = new QComboBox;
+		zRamp->addItems({QString::fromUtf8("Dúha"), QString::fromUtf8("Sivá"), QString::fromUtf8("Terén (modrá – zelená – žltá – hnedá – biela)")});
+		zRamp->setCurrentIndex(std::clamp(s.zRamp, 0, 2));
+		auto* zFull = new QPushButton(QString::fromUtf8("Celé mračno"));
+		zFull->setToolTip(QString::fromUtf8("Od – do = od najnižšieho po najvyšší bod zobrazených mračien"));
+		auto* zPct = new QPushButton(QString::fromUtf8("1–99 %"));
+		zPct->setToolTip(QString::fromUtf8("Od – do = 1. až 99. percentil výšok (bez ojedinelých bodov)"));
+		auto* zNar = new QPushButton(QString::fromUtf8("Užší"));
+		zNar->setToolTip(QString::fromUtf8("Zúžiť rozsah na polovicu okolo stredu (jemnejšie rozlíšenie výšok)"));
+		auto* zBtn = new QHBoxLayout;
+		zBtn->addWidget(zRamp, 1);
+		zBtn->addWidget(zPct);
+		zBtn->addWidget(zFull);
+		zBtn->addWidget(zNar);
+		auto* zInfo = new QLabel;
+		zInfo->setStyleSheet("color: gray;");
 		auto* bg = new QComboBox;
 		bg->addItems({"Čierne", "Biele (ako výkres)", "Scéna CloudCompare"});
 		bg->setCurrentIndex(s.background);
@@ -337,6 +390,9 @@ public:
 		form->addRow("Ostrosť výberu:", sharp);
 		form->addRow("Farba:", color);
 		form->addRow("Pole:", sfRow);
+		form->addRow(QString::fromUtf8("Rozsah výšky:"), zRow);
+		form->addRow(QString::fromUtf8("Škála výšky:"), zBtn);
+		form->addRow(QString(), zInfo);
 		form->addRow("Pozadie:", bg);
 		form->addRow("Jas:", expo);
 		form->addRow(autoE);
@@ -369,6 +425,16 @@ public:
 			st.pointSize = ps->value();
 			st.budgetM = budget->value();
 			st.polylines = poly->isChecked();
+			st.zAuto = zAuto->isChecked();
+			st.zRamp = zRamp->currentIndex();
+			if (!st.zAuto)
+				st.zLo = zLo->value(), st.zHi = zHi->value();
+			zLo->setEnabled(st.color == 2 && !st.zAuto);
+			zHi->setEnabled(st.color == 2 && !st.zAuto);
+			zAuto->setEnabled(st.color == 2);
+			zRamp->setEnabled(st.color == 2);
+			for (auto* b : {zFull, zPct, zNar})
+				b->setEnabled(st.color == 2);
 			sharp->setEnabled(st.weight == 1);
 			QSettings q;
 			q.beginGroup(kGroup);
@@ -386,6 +452,10 @@ public:
 			q.setValue("pointSize", st.pointSize);
 			q.setValue("budget", st.budgetM);
 			q.setValue("polylines", st.polylines);
+			q.setValue("zAuto", st.zAuto);
+			q.setValue("zLo", st.zLo);
+			q.setValue("zHi", st.zHi);
+			q.setValue("zRamp", st.zRamp);
 			q.endGroup();
 			ccXRayFilter::requestRedraw();
 		};
@@ -409,6 +479,61 @@ public:
 		connect(ps, QOverload<int>::of(&QSpinBox::valueChanged), this, apply);
 		connect(budget, QOverload<int>::of(&QSpinBox::valueChanged), this, apply);
 		connect(poly, &QCheckBox::toggled, this, apply);
+		connect(zRamp, QOverload<int>::of(&QComboBox::currentIndexChanged), this, apply);
+		connect(zLo, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, apply);
+		connect(zHi, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, apply);
+		// the range of the clouds as soon as the shader has seen them (first frame); shown under the row
+		auto setRange = [zLo, zHi, zAuto](double lo, double hi) {
+			if (hi <= lo)
+				return;
+			zAuto->blockSignals(true);
+			zAuto->setChecked(false);
+			zAuto->blockSignals(false);
+			zLo->blockSignals(true), zHi->blockSignals(true);
+			zLo->setValue(lo), zHi->setValue(hi);
+			zLo->blockSignals(false), zHi->blockSignals(false);
+		};
+		connect(zAuto, &QCheckBox::toggled, this, [=](bool on) {
+			const auto& st = ccXRayFilter::settings();
+			if (!on && !(st.zHi > st.zLo))
+				setRange(st.zDataLo, st.zDataHi); // starts from what is shown
+			else if (!on)
+				setRange(zLo->value(), zHi->value());
+			apply();
+		});
+		connect(zFull, &QPushButton::clicked, this, [=]() {
+			setRange(ccXRayFilter::settings().zDataMin, ccXRayFilter::settings().zDataMax);
+			apply();
+		});
+		connect(zPct, &QPushButton::clicked, this, [=]() {
+			setRange(ccXRayFilter::settings().zDataLo, ccXRayFilter::settings().zDataHi);
+			apply();
+		});
+		connect(zNar, &QPushButton::clicked, this, [=]() {
+			const auto& st = ccXRayFilter::settings();
+			double lo = st.zAuto ? st.zDataLo : zLo->value(), hi = st.zAuto ? st.zDataHi : zHi->value();
+			const double c = 0.5 * (lo + hi), h = 0.25 * (hi - lo);
+			setRange(c - h, c + h);
+			apply();
+		});
+		auto* zTimer = new QTimer(this);
+		connect(zTimer, &QTimer::timeout, this, [zInfo]() {
+			const auto& st = ccXRayFilter::settings();
+			zInfo->setVisible(st.color == 2);
+			if (st.zDataMax > st.zDataMin)
+				zInfo->setText(QString::fromUtf8("mračno %1 – %2 m (1–99 %: %3 – %4 m)")
+				                   .arg(st.zDataMin, 0, 'f', 2)
+				                   .arg(st.zDataMax, 0, 'f', 2)
+				                   .arg(st.zDataLo, 0, 'f', 2)
+				                   .arg(st.zDataHi, 0, 'f', 2));
+		});
+		zTimer->start(700);
+		zLo->setEnabled(s.color == 2 && !s.zAuto);
+		zHi->setEnabled(s.color == 2 && !s.zAuto);
+		zAuto->setEnabled(s.color == 2);
+		zRamp->setEnabled(s.color == 2);
+		for (auto* b : {zFull, zPct, zNar})
+			b->setEnabled(s.color == 2);
 		sharp->setEnabled(s.weight == 1);
 		sfCombo->setEnabled(s.color == 4);
 
@@ -481,6 +606,10 @@ ccXRayFilter::Settings& ccXRayFilter::settings()
 		s.pointSize = q.value("pointSize", s.pointSize).toInt();
 		s.budgetM = q.value("budget", s.budgetM).toInt();
 		s.polylines = q.value("polylines", s.polylines).toBool();
+		s.zAuto = q.value("zAuto", s.zAuto).toBool();
+		s.zLo = q.value("zLo", s.zLo).toDouble();
+		s.zHi = q.value("zHi", s.zHi).toDouble();
+		s.zRamp = q.value("zRamp", s.zRamp).toInt();
 		q.endGroup();
 	}
 	return s;
@@ -724,7 +853,7 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 {
 	if (!m_glOk || !m_acc || !m_progMix)
 		return;
-	const Settings& S = settings();
+	Settings& S = settings();
 	m_gl.glPushAttrib(GL_ALL_ATTRIB_BITS);
 	m_gl.glMatrixMode(GL_PROJECTION);
 	m_gl.glPushMatrix();
@@ -793,6 +922,43 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 		const ccBBox bb = pc->getOwnBB();
 		if (bb.isValid())
 			zMin = std::min(zMin, float(bb.minCorner().z)), zMax = std::max(zMax, float(bb.maxCorner().z));
+	}
+	// colour by height: the range in real heights (the first cloud's shift); automatic = 1st..99th percentile
+	// of a sample (a few points far up or down - a bird, noise - do not squeeze the scale)
+	if (S.color == 2 && !clouds.empty())
+	{
+		const ccPointCloud* ref = clouds.front();
+		const double shZ = ref->getGlobalShift().z, sc = ref->getGlobalScale() > 0 ? ref->getGlobalScale() : 1.0;
+		auto toGlobal = [&](double z) { return z / sc - shZ; };
+		auto toLocal = [&](double z) { return (z + shZ) * sc; };
+		QString key;
+		for (const ccPointCloud* pc : clouds)
+			key += QString("%1:%2;").arg(pc->getUniqueID()).arg(pc->size());
+		if (key != m_zKey)
+		{
+			m_zKey = key;
+			std::vector<float> zs;
+			size_t all = 0;
+			for (const ccPointCloud* pc : clouds)
+				all += pc->size();
+			const size_t step = std::max<size_t>(1, all / 200000);
+			for (const ccPointCloud* pc : clouds)
+				for (unsigned i = 0; i < pc->size(); i += unsigned(step))
+					zs.push_back(pc->getPoint(i)->z);
+			if (!zs.empty())
+			{
+				std::sort(zs.begin(), zs.end());
+				m_zP1 = zs[zs.size() / 100], m_zP99 = zs[zs.size() - 1 - zs.size() / 100];
+			}
+			else
+				m_zP1 = zMin, m_zP99 = zMax;
+		}
+		S.zDataLo = toGlobal(m_zP1), S.zDataHi = toGlobal(m_zP99);
+		S.zDataMin = toGlobal(zMin), S.zDataMax = toGlobal(zMax);
+		if (S.zAuto)
+			zMin = float(m_zP1), zMax = float(m_zP99);
+		else if (S.zHi > S.zLo)
+			zMin = float(toLocal(S.zLo)), zMax = float(toLocal(S.zHi));
 	}
 	for (auto& kv : m_vbos)
 		kv.second.seen = false;
@@ -1072,6 +1238,7 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 	m_gl.glUniform1f(m_gl.glGetUniformLocation(m_progMix, "A1"), S.A1);
 	m_gl.glUniform1f(m_gl.glGetUniformLocation(m_progMix, "A2"), S.A2);
 	m_gl.glUniform1i(m_gl.glGetUniformLocation(m_progMix, "u_color"), colorMode);
+	m_gl.glUniform1i(m_gl.glGetUniformLocation(m_progMix, "u_ramp"), S.zRamp);
 	m_gl.glUniform1i(m_gl.glGetUniformLocation(m_progMix, "u_bg"), S.background);
 	quad();
 	m_gl.glUseProgram(0);

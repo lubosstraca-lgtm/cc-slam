@@ -25,6 +25,11 @@ zmene mračna, budgetu alebo farieb. Orezové roviny mračien (clipping) platia 
 - **Farba:** biela, RGB, podľa výšky, **zobrazené skalárne pole** (každé mračno farbami poľa, ktoré má práve
   zobrazené v CC – škála aj orez rozsahu z vlastností poľa) alebo **skalárne pole sivou** (ľubovoľné pole, napr.
   intenzita, od tmavej po svetlú v rozsahu 2–98 %). Tlačidlo ↻ načíta polia znova (aj po zmene škály v CC).
+- **Rozsah výšky** (pri farbe podľa výšky): *auto* = 1.–99. percentil výšok zobrazených mračien (ojedinelé body
+  hore / dole škálu nestláčajú); bez *auto* sa zadá **od – do** v skutočných výškach (ako ich ukazuje CC, s posunom
+  súradníc) – farby sa roztiahnu len na tento rozsah, nižšie a vyššie body majú krajnú farbu. Tlačidlá *1–99 %*,
+  *Celé mračno*, *Užší* (polovica okolo stredu); pod riadkom je rozsah mračna. **Škála výšky:** dúha, sivá, terén
+  (modrá – zelená – žltá – hnedá – biela).
 - **Váha bodu:** hustota, alebo *plochy videné zboku* podľa normál (v pôdoryse ostanú steny), s ostrosťou výberu.
 - **Pozadie:** čierne, biele (ako výkres), scéna CloudCompare.
 - **Jas** a automatický jas, **kompresia jasu**, **sila a polomer tieňovania**, váhy mierok A0 / A1 / A2,
