@@ -31,6 +31,7 @@
 #include <QOpenGLContext>
 #include <QPointer>
 #include <QPushButton>
+#include <QSet>
 #include <QSettings>
 #include <QSlider>
 #include <QSpinBox>
@@ -854,6 +855,24 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 	if (!m_glOk || !m_acc || !m_progMix)
 		return;
 	Settings& S = settings();
+	// OpenGL errors: which step raised one (written once per step and code into the console); an error already
+	// pending when X-ray starts comes from the drawing before it
+	auto glCheck = [this](const char* step) {
+		static QSet<QString> told;
+		for (int guard = 0; guard < 8; ++guard)
+		{
+			const GLenum e = m_gl.glGetError();
+			if (e == GL_NO_ERROR)
+				break;
+			const QString key = QString("%1|%2").arg(step).arg(e);
+			if (!told.contains(key))
+			{
+				told.insert(key);
+				ccLog::Warning(QString("[X-ray] OpenGL chyba 0x%1 – krok: %2").arg(e, 4, 16, QChar('0')).arg(QString::fromUtf8(step)));
+			}
+		}
+	};
+	glCheck("pred X-ray (kreslenie CloudCompare)");
 	m_gl.glPushAttrib(GL_ALL_ATTRIB_BITS);
 	m_gl.glMatrixMode(GL_PROJECTION);
 	m_gl.glPushMatrix();
@@ -1087,6 +1106,7 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 		else
 			++it;
 
+	glCheck("nahratie bodov do grafiky");
 	const GLdouble* proj = (win->*WinAccess::projection())().data();
 	const GLdouble* view = (win->*WinAccess::modelView())().data();
 	const GLsizei W = GLsizei(m_w), H = GLsizei(m_h);
@@ -1154,6 +1174,7 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 	m_gl.glMatrixMode(GL_MODELVIEW);
 	m_gl.glLoadIdentity();
 	m_acc->stop();
+	glCheck("1. akumulácia bodov");
 
 	auto bindTex = [&](int unit, unsigned tex, unsigned prog, const char* name) {
 		m_gl.glActiveTexture(GLenum(GL_TEXTURE0 + unit));
@@ -1190,6 +1211,7 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 
 	settings().lastRef = m_ref;
 
+	glCheck("2. jas");
 	// ---- 3. level (log density) at full, 1/2, 1/4
 	m_level[0]->start();
 	m_gl.glViewport(0, 0, W, H);
@@ -1210,6 +1232,7 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 		m_level[i]->stop();
 	}
 
+	glCheck("3. hustota");
 	// ---- 4. shading at the three scales
 	for (int i = 0; i < 3; ++i)
 	{
@@ -1224,6 +1247,7 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 		m_shade[i]->stop();
 	}
 
+	glCheck("4. tieňovanie");
 	// ---- 5. mix
 	m_out->start();
 	m_gl.glViewport(0, 0, W, H);
@@ -1248,6 +1272,7 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 		m_gl.glBindTexture(GL_TEXTURE_2D, 0);
 	}
 
+	glCheck("5. zloženie farieb");
 	// ---- 6. polylines and objects (meshes: cylinders, boxes...) on top
 	if (!polylines.empty() || !meshes.empty())
 	{
@@ -1301,6 +1326,8 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 		}
 		m_gl.glDisable(GL_BLEND);
 	}
+	glCheck("6. polylínie a objekty navrch");
 	m_out->stop();
 	restore();
+	glCheck("koniec (obnovenie stavu)");
 }
