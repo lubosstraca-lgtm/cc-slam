@@ -316,6 +316,67 @@ RobLine robustLine(const std::vector<double>& z, const std::vector<double>& f, s
 	}
 	return L;
 }
+//! four sides (outward distances o[k] against position z) as straight lines per piece, pieces only where a side
+//! changes its slope (dynamic programming, at least minLen slices each)
+struct SideSeg
+{
+	size_t a, b;
+	RobLine side[4];
+};
+std::vector<SideSeg> robustSides(const std::vector<double>& z, const std::vector<double> (&o)[4], size_t minLen)
+{
+	const size_t n = z.size();
+	const double T = 0.03;
+	auto cost = [&](size_t a, size_t b) {
+		double cc = 0;
+		for (int k = 0; k < 4; ++k)
+			cc += robustLine(z, o[k], a, b, T).cost;
+		return cc;
+	};
+	// noise of the sides along one line
+	double sig2 = 0;
+	{
+		std::vector<double> r2;
+		for (int k = 0; k < 4; ++k)
+		{
+			const RobLine L = robustLine(z, o[k], 0, n, T);
+			for (size_t i = 0; i < n; ++i)
+				r2.push_back((o[k][i] - L.q - L.k * z[i]) * (o[k][i] - L.q - L.k * z[i]));
+		}
+		std::nth_element(r2.begin(), r2.begin() + std::ptrdiff_t(r2.size() / 2), r2.end());
+		sig2 = r2[r2.size() / 2] / 0.455; // median of chi2(1)
+	}
+	const double penalty = std::max(0.012, 100.0 * sig2);
+	minLen = std::max<size_t>(2, std::min(minLen, n));
+	std::vector<double> best(n + 1, 1e300);
+	std::vector<size_t> from(n + 1, 0);
+	best[0] = 0;
+	for (size_t b = minLen; b <= n; ++b)
+		for (size_t a = 0; a + minLen <= b; ++a)
+		{
+			if (best[a] >= 1e299 || (a > 0 && a < minLen))
+				continue;
+			const double cc = best[a] + cost(a, b) + penalty;
+			if (cc < best[b])
+				best[b] = cc, from[b] = a;
+		}
+	std::vector<std::pair<size_t, size_t>> segs;
+	if (best[n] >= 1e299)
+		segs.push_back({0, n});
+	else
+		for (size_t b = n; b > 0; b = from[b])
+			segs.push_back({from[b], b});
+	std::reverse(segs.begin(), segs.end());
+	std::vector<SideSeg> out;
+	for (const auto& [a, b] : segs)
+	{
+		SideSeg L{a, b, {}};
+		for (int k = 0; k < 4; ++k)
+			L.side[k] = robustLine(z, o[k], a, b, T);
+		out.push_back(L);
+	}
+	return out;
+}
 } // namespace
 
 PoleFit tracePole(const Index& idx, const float click[3], const PoleParams& p)
@@ -559,11 +620,7 @@ PoleFit tracePole(const Index& idx, const float click[3], const PoleParams& p)
 	// ---- 2b. box / lattice: its four sides each a straight line per piece, what sticks out of a side (a bracket,
 	//      a sign, a cantilever, an insulator) left out; pieces only where the taper changes (dynamic programming),
 	//      joined without a step. The slices then take the sizes and centres of these lines.
-	struct LatSeg
-	{
-		size_t a, b;
-		RobLine side[4];
-	};
+	using LatSeg = SideSeg;
 	std::vector<LatSeg> latSegs;
 	std::vector<double> latZ;
 	if (!R.round && sl.size() >= 5)
@@ -579,54 +636,7 @@ PoleFit tracePole(const Index& idx, const float click[3], const PoleParams& p)
 			o[0].push_back(-(uc - 0.5 * sl[i].s1)), o[1].push_back(uc + 0.5 * sl[i].s1);
 			o[2].push_back(-(vc - 0.5 * sl[i].s2)), o[3].push_back(vc + 0.5 * sl[i].s2);
 		}
-		const double T = 0.03;
-		auto cost = [&](size_t a, size_t b) {
-			double cc = 0;
-			for (int k = 0; k < 4; ++k)
-				cc += robustLine(latZ, o[k], a, b, T).cost;
-			return cc;
-		};
-		// noise of the sides along one line
-		double sig2 = 0;
-		{
-			std::vector<double> r2;
-			for (int k = 0; k < 4; ++k)
-			{
-				const RobLine L = robustLine(latZ, o[k], 0, n, T);
-				for (size_t i = 0; i < n; ++i)
-					r2.push_back((o[k][i] - L.q - L.k * latZ[i]) * (o[k][i] - L.q - L.k * latZ[i]));
-			}
-			std::nth_element(r2.begin(), r2.begin() + std::ptrdiff_t(r2.size() / 2), r2.end());
-			sig2 = r2[r2.size() / 2] / 0.455; // median of chi2(1)
-		}
-		const double penalty = std::max(0.012, 100.0 * sig2);
-		const size_t minLen = std::max<size_t>(5, size_t(std::lround(std::max(1.5, double(p.minPiece)) / slab)));
-		std::vector<double> best(n + 1, 1e300);
-		std::vector<size_t> from(n + 1, 0);
-		best[0] = 0;
-		for (size_t b = minLen; b <= n; ++b)
-			for (size_t a = 0; a + minLen <= b; ++a)
-			{
-				if (best[a] >= 1e299 || (a > 0 && a < minLen))
-					continue;
-				const double cc = best[a] + cost(a, b) + penalty;
-				if (cc < best[b])
-					best[b] = cc, from[b] = a;
-			}
-		std::vector<std::pair<size_t, size_t>> segs;
-		if (best[n] >= 1e299)
-			segs.push_back({0, n});
-		else
-			for (size_t b = n; b > 0; b = from[b])
-				segs.push_back({from[b], b});
-		std::reverse(segs.begin(), segs.end());
-		for (const auto& [a, b] : segs)
-		{
-			LatSeg L{a, b, {}};
-			for (int k = 0; k < 4; ++k)
-				L.side[k] = robustLine(latZ, o[k], a, b, T);
-			latSegs.push_back(L);
-		}
+		latSegs = robustSides(latZ, o, std::max<size_t>(5, size_t(std::lround(std::max(1.5, double(p.minPiece)) / slab))));
 		// the slices from the lines (centres for the axis, sizes)
 		for (size_t s = 0; s < latSegs.size(); ++s)
 			for (size_t i = latSegs[s].a; i < latSegs[s].b; ++i)
@@ -812,6 +822,399 @@ PoleFit tracePole(const Index& idx, const float click[3], const PoleParams& p)
 		const std::vector<uint32_t> ids = sliceAt(idx, S.cx, S.cy, S.z, (R.round ? S.s1 : 0.5 * std::hypot(S.s1, S.s2)) + 0.04, slab, R.round ? roundLink : boxLink);
 		R.members.insert(R.members.end(), ids.begin(), ids.end());
 	}
+	R.ok = true;
+	return R;
+}
+
+// =====================================================================================
+// beams
+
+BeamFit traceBeam(const Index& idx, const float click[3], const BeamParams& p, const float* click2)
+{
+	BeamFit R;
+	const float* X = idx.xyz();
+	const double slab = std::max(0.03, double(p.slab));
+	const double link = std::max(0.06, 4.0 * double(idx.spacing()));
+	const Vertex C{click[0], click[1], click[2]};
+	auto P3 = [&](uint32_t i) { return Vertex{X[3 * size_t(i)], X[3 * size_t(i) + 1], X[3 * size_t(i) + 2]}; };
+	// ---- 1. the structure around the click (connected to it) and the direction of the beam
+	std::vector<uint32_t> comp;
+	const double r0 = std::max(0.8, 0.8 * double(p.maxWidth));
+	auto structure = [&](double r) {
+		std::vector<uint32_t> near;
+		idx.radius(click, float(r), near);
+		return component3D(X, near, click, link);
+	};
+	comp = structure(r0);
+	if (comp.size() < 20)
+	{
+		R.error = "no points";
+		return R;
+	}
+	Vertex e1;
+	if (click2)
+	{
+		e1 = sub(Vertex{click2[0], click2[1], click2[2]}, C);
+		if (norm(e1) < 0.2)
+		{
+			R.error = "clicks too close";
+			return R;
+		}
+		e1 = unit(e1);
+	}
+	else
+	{
+		// the longest direction of the structure around the click; a wide one (a truss girder) needs a larger ball
+		bool found = false;
+		for (double r : {r0, 2 * r0, 3 * r0})
+		{
+			const std::vector<uint32_t> cm = r == r0 ? comp : structure(r);
+			if (cm.size() < 20)
+				break;
+			Vertex m{0, 0, 0};
+			for (uint32_t i : cm)
+				m = add(m, P3(i));
+			m = mul(m, 1.0 / double(cm.size()));
+			double A[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+			for (uint32_t i : cm)
+			{
+				const Vertex d = sub(P3(i), m);
+				for (int r2 = 0; r2 < 3; ++r2)
+					for (int c = 0; c < 3; ++c)
+						A[r2][c] += d[r2] * d[c];
+			}
+			double w[3], V[3][3];
+			slamnrm::eigenSym3(A, w, V);
+			if (w[2] >= 2.5 * w[1])
+			{
+				e1 = unit(Vertex{V[0][2], V[1][2], V[2][2]});
+				found = true;
+				break;
+			}
+		}
+		if (!found)
+		{
+			R.error = "no direction"; // a joint / a plate: the second click gives it
+			return R;
+		}
+	}
+	auto frame = [](const Vertex& a, Vertex& e2, Vertex& e3) {
+		const Vertex ref = std::fabs(a[2]) > 0.9 ? Vertex{1, 0, 0} : Vertex{0, 0, 1};
+		e3 = unit(sub(ref, mul(a, dot(ref, a))));
+		e2 = cross(e3, a);
+	};
+	Vertex O = C, e2, e3;
+	frame(e1, e2, e3);
+	struct Slice
+	{
+		double t, cu, cv, a, b; // centre and sides in the rolled section frame
+		size_t n, nS[4];        // points; points on each side (-a, +a, -b, +b)
+		double cover;           // the most covered face (0..1)
+		double tMin, tMax;      // along the axis: the slice's points
+	};
+	double roll = 0;
+	auto toSec = [&](uint32_t i, double& t, double& u, double& v) {
+		const Vertex d = sub(P3(i), O);
+		t = dot(d, e1), u = dot(d, e2), v = dot(d, e3);
+	};
+	//! the points of a slice at t within a rectangle (rolled frame, centre cu cv, sides a b, + margin)
+	double qtMin = 0, qtMax = 0; // along the axis: the points of the last sliceRect
+	auto sliceRect = [&](double t, double cu, double cv, double a, double b, double margin, std::vector<P2>& q, std::vector<uint32_t>* ids) {
+		q.clear();
+		qtMin = 1e300, qtMax = -1e300;
+		const double cr = std::cos(roll), sr = std::sin(roll);
+		// back to the unrolled frame for the search centre
+		const double u0 = cr * cu - sr * cv, v0 = sr * cu + cr * cv;
+		const Vertex c = add(add(add(O, mul(e1, t)), mul(e2, u0)), mul(e3, v0));
+		const double Rr = 0.5 * std::hypot(a, b) + margin + 0.02;
+		std::vector<uint32_t> near;
+		const float cf[3] = {float(c[0]), float(c[1]), float(c[2])};
+		idx.radius(cf, float(std::hypot(Rr, 0.5 * slab)), near);
+		for (uint32_t i : near)
+		{
+			double ti, ui, vi;
+			toSec(i, ti, ui, vi);
+			if (std::fabs(ti - t) > 0.5 * slab)
+				continue;
+			const double su = cr * ui + sr * vi, sv = -sr * ui + cr * vi; // rolled
+			if (std::fabs(su - cu) > 0.5 * a + margin || std::fabs(sv - cv) > 0.5 * b + margin)
+				continue;
+			q.push_back({su, sv});
+			qtMin = std::min(qtMin, ti), qtMax = std::max(qtMax, ti);
+			if (ids)
+				ids->push_back(i);
+		}
+	};
+	auto fitSlice = [&](const std::vector<P2>& q, double t, Slice& S) {
+		if (q.size() < 6)
+			return false;
+		const BoxFit B = boxAt(q, 0.0);
+		if (std::max(B.a, B.b) > p.maxWidth || std::max(B.a, B.b) < 0.02)
+			return false;
+		// each side at its face: the median of the points within 3 cm inside the extreme (noise does not widen it)
+		double e[4] = {B.cx - 0.5 * B.a, B.cx + 0.5 * B.a, B.cy - 0.5 * B.b, B.cy + 0.5 * B.b};
+		double f[4];
+		for (int k = 0; k < 4; ++k)
+		{
+			std::vector<double> w;
+			for (const P2& g : q)
+			{
+				const double c = k < 2 ? g.x : g.y;
+				if (std::fabs(c - e[k]) <= 0.03 && ((k & 1) ? c <= e[k] + 0.01 : c >= e[k] - 0.01))
+					w.push_back(c);
+			}
+			if (w.size() < 3)
+			{
+				f[k] = e[k];
+				continue;
+			}
+			std::nth_element(w.begin(), w.begin() + std::ptrdiff_t(w.size() / 2), w.end());
+			f[k] = w[w.size() / 2];
+		}
+		S.t = t, S.cu = 0.5 * (f[0] + f[1]), S.cv = 0.5 * (f[2] + f[3]), S.a = f[1] - f[0], S.b = f[3] - f[2], S.n = q.size();
+		if (S.a < 0.01 || S.b < 0.01)
+			return false;
+		// points on each face and how much of the face is covered (2 cm bins): a timber's face is full, a truss's
+		// face has its two chords and a diagonal
+		S.cover = 0;
+		for (int k = 0; k < 4; ++k)
+		{
+			S.nS[k] = 0;
+			const double len = k < 2 ? S.b : S.a, from = k < 2 ? f[2] : f[0];
+			const size_t nb = std::max<size_t>(1, size_t(len / 0.02));
+			std::vector<char> bin(nb, 0);
+			for (const P2& g : q)
+			{
+				const double c = k < 2 ? g.x : g.y, along = k < 2 ? g.y : g.x;
+				if (std::fabs(c - f[k]) < 0.02)
+				{
+					++S.nS[k];
+					const long bi = long((along - from) / 0.02);
+					if (bi >= 0 && size_t(bi) < nb)
+						bin[size_t(bi)] = 1;
+				}
+			}
+			size_t full = 0;
+			for (char c : bin)
+				full += c;
+			S.cover = std::max(S.cover, double(full) / double(nb));
+		}
+		return true;
+	};
+	std::vector<Slice> sl;
+	for (int pass = 0; pass < 3; ++pass)
+	{
+		// ---- 2. the first slice: the structure's points in it (a lattice's chords are joined by its bracing)
+		std::vector<P2> q0;
+		for (uint32_t i : comp)
+		{
+			double t, u, v;
+			toSec(i, t, u, v);
+			if (std::fabs(t) <= 0.5 * slab && std::hypot(u, v) <= 0.75 * p.maxWidth)
+				q0.push_back({u, v});
+		}
+		if (q0.size() < 6)
+		{
+			R.error = "no points";
+			return R;
+		}
+		roll = boxAngle(q0);
+		{
+			const double cr = std::cos(roll), sr = std::sin(roll);
+			for (P2& w : q0)
+				w = {cr * w.x + sr * w.y, -sr * w.x + cr * w.y};
+		}
+		Slice S0{};
+		if (!fitSlice(q0, 0.0, S0))
+		{
+			R.error = "not a beam";
+			return R;
+		}
+		S0.tMin = -0.5 * slab, S0.tMax = 0.5 * slab;
+		sl.assign(1, S0);
+		// ---- 3. both ways: the window follows the median of the last slices (what crosses the beam or is fixed
+		//      to it widens a few slices only)
+		for (int dir : {+1, -1})
+		{
+			std::vector<Slice> got;
+			Slice last = S0;
+			double t = 0, missed = 0;
+			auto ref = [&]() {
+				if (got.size() < 3)
+					return last;
+				const size_t m = std::min<size_t>(10, got.size());
+				std::vector<double> w[4];
+				for (size_t i = got.size() - m; i < got.size(); ++i)
+					w[0].push_back(got[i].cu), w[1].push_back(got[i].cv), w[2].push_back(got[i].a), w[3].push_back(got[i].b);
+				Slice M = last;
+				double* dst[4] = {&M.cu, &M.cv, &M.a, &M.b};
+				for (int k = 0; k < 4; ++k)
+				{
+					std::nth_element(w[k].begin(), w[k].begin() + std::ptrdiff_t(m / 2), w[k].end());
+					*dst[k] = w[k][m / 2];
+				}
+				return M;
+			};
+			std::vector<P2> q;
+			while (std::fabs(t) < p.maxLength)
+			{
+				t += dir * slab;
+				const Slice W = ref();
+				sliceRect(t, W.cu, W.cv, W.a, W.b, 0.06, q, nullptr);
+				Slice S{};
+				bool ok = fitSlice(q, t, S);
+				S.tMin = qtMin, S.tMax = qtMax;
+				if (ok)
+					ok = std::hypot(S.cu - W.cu, S.cv - W.cv) <= 0.05 + 0.5 * missed + 0.3 * 0.5 * std::hypot(W.a, W.b);
+				if (!ok)
+				{
+					missed += slab;
+					if (missed > p.maxGap)
+						break;
+					continue;
+				}
+				missed = 0;
+				got.push_back(S);
+				last = S;
+			}
+			sl.insert(sl.end(), got.begin(), got.end());
+		}
+		std::sort(sl.begin(), sl.end(), [](const Slice& a, const Slice& b) { return a.t < b.t; });
+		if (sl.size() < 5)
+		{
+			R.error = "too short";
+			return R;
+		}
+		if (pass == 2)
+			break;
+		// ---- 4. the axis again: a straight line through the slice centres (bad ones left out), the walk again
+		const double cr = std::cos(roll), sr = std::sin(roll);
+		std::vector<Vertex> cs;
+		for (const Slice& S : sl)
+		{
+			const double u0 = cr * S.cu - sr * S.cv, v0 = sr * S.cu + cr * S.cv;
+			cs.push_back(add(add(add(O, mul(e1, S.t)), mul(e2, u0)), mul(e3, v0)));
+		}
+		std::vector<char> use(cs.size(), 1);
+		Vertex m{0, 0, 0}, d = e1;
+		for (int it = 0; it < 3; ++it)
+		{
+			double n = 0;
+			m = {0, 0, 0};
+			for (size_t i = 0; i < cs.size(); ++i)
+				if (use[i])
+					m = add(m, cs[i]), n += 1;
+			if (n < 3)
+				break;
+			m = mul(m, 1.0 / n);
+			double A[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+			for (size_t i = 0; i < cs.size(); ++i)
+				if (use[i])
+				{
+					const Vertex q2 = sub(cs[i], m);
+					for (int r = 0; r < 3; ++r)
+						for (int c = 0; c < 3; ++c)
+							A[r][c] += q2[r] * q2[c];
+				}
+			double w[3], V[3][3];
+			slamnrm::eigenSym3(A, w, V);
+			d = unit(Vertex{V[0][2], V[1][2], V[2][2]});
+			if (dot(d, e1) < 0)
+				d = mul(d, -1);
+			std::vector<double> res;
+			for (const Vertex& c : cs)
+			{
+				const Vertex q2 = sub(c, m);
+				res.push_back(norm(sub(q2, mul(d, dot(q2, d)))));
+			}
+			std::vector<double> sorted = res;
+			std::nth_element(sorted.begin(), sorted.begin() + std::ptrdiff_t(sorted.size() / 2), sorted.end());
+			const double lim = 3.0 * sorted[sorted.size() / 2] + 0.01;
+			for (size_t i = 0; i < cs.size(); ++i)
+				use[i] = res[i] <= lim;
+		}
+		const double turn = std::acos(std::min(1.0, dot(d, e1)));
+		// the new origin: the click's foot on the new axis
+		O = add(m, mul(d, dot(sub(C, m), d)));
+		e1 = d;
+		frame(e1, e2, e3);
+		if (turn < 0.2 * kPi / 180 && pass >= 1)
+			break;
+	}
+	// ---- 5. the four sides along the beam, what sticks out left out, pieces where the taper changes
+	const size_t n = sl.size();
+	std::vector<double> tt(n), o[4];
+	for (size_t i = 0; i < n; ++i)
+	{
+		tt[i] = sl[i].t;
+		o[0].push_back(-(sl[i].cu - 0.5 * sl[i].a)), o[1].push_back(sl[i].cu + 0.5 * sl[i].a);
+		o[2].push_back(-(sl[i].cv - 0.5 * sl[i].b)), o[3].push_back(sl[i].cv + 0.5 * sl[i].b);
+	}
+	const std::vector<SideSeg> segs = robustSides(tt, o, std::max<size_t>(5, size_t(std::lround(double(p.minPiece) / slab))));
+	// a side seen from its face (points on it) and the opposite one: a given size keeps the face seen
+	size_t nS[4] = {0, 0, 0, 0};
+	size_t hollow = 0;
+	for (const Slice& S : sl)
+		for (int k = 0; k < 4; ++k)
+			nS[k] += S.nS[k];
+	const double cr = std::cos(roll), sr = std::sin(roll);
+	R.side = add(mul(e2, cr), mul(e3, sr));
+	R.up = add(mul(e2, -sr), mul(e3, cr));
+	R.axis = e1;
+	auto centre = [&](double t, double cu, double cv) { return add(add(add(O, mul(e1, t)), mul(R.side, cu)), mul(R.up, cv)); };
+	// the ends: where the points of the end slices end
+	const double tA = std::max(sl.front().t - 0.5 * slab, std::min(sl.front().tMin, sl.front().t)),
+	             tB = std::min(sl.back().t + 0.5 * slab, std::max(sl.back().tMax, sl.back().t));
+	for (size_t s = 0; s < segs.size(); ++s)
+	{
+		BeamPiece P;
+		const size_t a = segs[s].a, b = segs[s].b;
+		P.t0 = s == 0 ? tA : 0.5 * (tt[a - 1] + tt[a]);
+		P.t1 = s + 1 == segs.size() ? tB : 0.5 * (tt[b - 1] + tt[b]);
+		auto sideAt = [&](size_t ss, int k, double t) { return segs[ss].side[k].q + segs[ss].side[k].k * t; };
+		double v0[4], v1[4];
+		for (int k = 0; k < 4; ++k)
+		{
+			v0[k] = s == 0 ? sideAt(s, k, P.t0) : 0.5 * (sideAt(s - 1, k, P.t0) + sideAt(s, k, P.t0));
+			v1[k] = s + 1 == segs.size() ? sideAt(s, k, P.t1) : 0.5 * (sideAt(s, k, P.t1) + sideAt(s + 1, k, P.t1));
+		}
+		// a given size: from the face seen more (its points) away from it
+		auto given = [&](double (&v)[4], int lo, int hi, double size) {
+			if (size <= 0)
+				return;
+			if (nS[lo] >= nS[hi])
+				v[hi] = size - v[lo];
+			else
+				v[lo] = size - v[hi];
+		};
+		given(v0, 0, 1, p.fixedA), given(v1, 0, 1, p.fixedA);
+		given(v0, 2, 3, p.fixedB), given(v1, 2, 3, p.fixedB);
+		P.a0 = v0[0] + v0[1], P.a1 = v1[0] + v1[1], P.b0 = v0[2] + v0[3], P.b1 = v1[2] + v1[3];
+		if (std::fabs(P.a1 - P.a0) < 0.01)
+			P.a0 = P.a1 = 0.5 * (P.a0 + P.a1);
+		if (std::fabs(P.b1 - P.b0) < 0.01)
+			P.b0 = P.b1 = 0.5 * (P.b0 + P.b1);
+		P.c0 = centre(P.t0, 0.5 * (v0[1] - v0[0]), 0.5 * (v0[3] - v0[2]));
+		P.c1 = centre(P.t1, 0.5 * (v1[1] - v1[0]), 0.5 * (v1[3] - v1[2]));
+		R.pieces.push_back(P);
+	}
+	R.p0 = R.pieces.front().c0, R.p1 = R.pieces.back().c1;
+	R.length = norm(sub(R.p1, R.p0));
+	R.slopeDeg = std::asin(std::min(1.0, std::fabs(e1[2]))) * 180.0 / kPi;
+	R.slices = n;
+	// members (preview) and open / full
+	std::vector<P2> q;
+	std::vector<double> cover;
+	for (const Slice& S : sl)
+	{
+		std::vector<uint32_t> ids;
+		sliceRect(S.t, S.cu, S.cv, S.a, S.b, 0.02, q, &ids);
+		R.members.insert(R.members.end(), ids.begin(), ids.end());
+		cover.push_back(S.cover);
+	}
+	(void)hollow;
+	std::nth_element(cover.begin(), cover.begin() + std::ptrdiff_t(cover.size() / 2), cover.end());
+	R.lattice = cover[cover.size() / 2] < 0.5; // no face covered: chords and diagonals only
 	R.ok = true;
 	return R;
 }

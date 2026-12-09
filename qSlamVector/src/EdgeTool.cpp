@@ -582,10 +582,36 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		connect(m_pipeArms, &QCheckBox::toggled, m_pipeWires, &QWidget::setEnabled);
 		pf->addRow(m_pipeArms);
 		pf->addRow(m_pipeWires);
+		m_beamSize = new QComboBox;
+		m_beamSize->addItem(QString::fromUtf8("Zmerať z mračna"));
+		m_beamSize->addItem(QString::fromUtf8("Zadaný (šírka × výška)"));
+		m_beamSize->setToolTip(QString::fromUtf8("Zadaný: keď je hranol vidno len z jednej strany (krokva zdola, trám pri stene). Stena, ktorá je vidno,\n"
+		                                         "ostane na mieste a rozmer sa pridá smerom od nej."));
+		m_beamW = spin(1, 200, 14, 1, 1, " cm", "Šírka prierezu (vodorovne naprieč hranolom)");
+		m_beamH = spin(1, 200, 18, 1, 1, " cm", "Výška prierezu (kolmo na hranol, nahor)");
+		m_beamTwo = new QCheckBox(QString::fromUtf8("2 kliky: začiatok a koniec hranola"));
+		m_beamTwo->setToolTip(QString::fromUtf8("Smer hranola dajú dva kliky (napr. väznica so samými napojeniami, krátky hranol pri spoji).\n"
+		                                        "Bez toho sa smer zistí z okolia kliku."));
+		connect(m_beamSize, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int i) {
+			m_beamW->setEnabled(i == 1);
+			m_beamH->setEnabled(i == 1);
+		});
+		m_beamW->setEnabled(false);
+		m_beamH->setEnabled(false);
+		connect(m_beamTwo, &QCheckBox::toggled, this, [this](bool) {
+			m_beamHasFirst = false;
+			if (currentTool() == T_BEAM)
+				onToolChanged();
+		});
+		pf->addRow("Rozmer:", m_beamSize);
+		pf->addRow(QString::fromUtf8("Šírka:"), m_beamW);
+		pf->addRow(QString::fromUtf8("Výška:"), m_beamH);
+		pf->addRow(m_beamTwo);
 		pf->addRow("Max. priemer:", m_pipeMax);
 		pf->addRow("Premostiť do:", m_pipeGap);
 		pf->addRow(hint("Potrubie: klikni na rúru – valec sa sleduje pozdĺž osi aj cez kolená (vrstva POTRUBIA). "
-		                "Stĺp: klikni na stĺp – valce / kužele / ihlany po výške (vrstva STLPY). Os aj telesá idú do exportu (telesá ako 3D plochy)."));
+		                "Stĺp: klikni na stĺp – valce / kužele / ihlany po výške (vrstva STLPY). "
+		                "Hranol: klikni na trám / nosník – kváder po celej dĺžke (vrstva HRANOLY). Os aj telesá idú do exportu (telesá ako 3D plochy)."));
 	}
 
 	// ---- edge panel
@@ -1339,7 +1365,7 @@ bool EdgeTool::traceMode() const
 
 bool EdgeTool::pipeMode() const
 {
-	return currentTool() == T_PIPE || currentTool() == T_POLE;
+	return currentTool() == T_PIPE || currentTool() == T_POLE || currentTool() == T_BEAM;
 }
 
 void EdgeTool::setFamily(int family)
@@ -1379,7 +1405,8 @@ void EdgeTool::fillToolCombo(int preferTool)
 	    {T_WIRE, "Vzdušné vedenie", "Klik na vodič → 3D reťazovka vodiča, najnižší bod, výška nad terénom"},
 	    {T_SIGN, "Dopravné značky / tabule", "Klik na tabuľu → obdĺžnik tabule s rozmermi; alebo všetky reflexné tabule v mračne naraz"},
 	    {T_PIPE, "Potrubie / rúra", "Klik na rúru, zábradlie → os rúry s priemerom a valce, sleduje sa aj cez kolená"},
-	    {T_POLE, "Stĺp (okrúhly, mrežový, hranatý)", "Klik na stojaci stĺp → okrúhly: valce / kužele po výške (aj stupňovitý); mrežový / hranatý: zrezané ihlany / hranoly; os, sklon"}};
+	    {T_POLE, "Stĺp (okrúhly, mrežový, hranatý)", "Klik na stojaci stĺp → okrúhly: valce / kužele po výške (aj stupňovitý); mrežový / hranatý: zrezané ihlany / hranoly; os, sklon"},
+	    {T_BEAM, "Hranol / nosník (vodorovný, šikmý)", "Klik na trám, krokvu, väznicu, oceľový profil alebo mrežový nosník (prepojenie brány) → kváder po celej dĺžke, os, prierez, sklon"}};
 	std::vector<int> list;
 	switch (m_family)
 	{
@@ -1390,7 +1417,7 @@ void EdgeTool::fillToolCombo(int preferTool)
 		list = {T_TRACE, T_SECTION, T_SPOT, T_WIRE, T_SIGN};
 		break;
 	case F_PIPES:
-		list = {T_POLE, T_PIPE};
+		list = {T_POLE, T_BEAM, T_PIPE};
 		break;
 	default:
 		list = {T_DEV};
@@ -1525,20 +1552,25 @@ void EdgeTool::updatePanels()
 	m_spotPanel->setVisible(t == T_SPOT);
 	m_wirePanel->setVisible(t == T_WIRE);
 	m_signPanel->setVisible(t == T_SIGN);
-	m_pipePanel->setVisible(t == T_PIPE || t == T_POLE);
+	m_pipePanel->setVisible(t == T_PIPE || t == T_POLE || t == T_BEAM);
 	if (auto* pf = qobject_cast<QFormLayout*>(m_pipePanel->layout()))
 	{
-		// poles: their shape and arms; pipes: neither
-		for (QWidget* w : std::initializer_list<QWidget*>{m_pipeShape, m_pipeArms, m_pipeWires})
-		{
-			w->setVisible(t == T_POLE);
+		// poles: their shape and arms; beams: the size and 2 clicks; pipes: none of them
+		auto show = [pf](QWidget* w, bool on) {
+			w->setVisible(on);
 			if (QWidget* l = pf->labelForField(w))
-				l->setVisible(t == T_POLE);
-		}
+				l->setVisible(on);
+		};
+		for (QWidget* w : std::initializer_list<QWidget*>{m_pipeShape, m_pipeArms, m_pipeWires})
+			show(w, t == T_POLE);
+		for (QWidget* w : std::initializer_list<QWidget*>{m_beamSize, m_beamW, m_beamH, m_beamTwo})
+			show(w, t == T_BEAM);
+		show(m_pipeGap, t != T_BEAM);
 		if (QWidget* l = pf->labelForField(m_pipeMax))
 			if (auto* lab = qobject_cast<QLabel*>(l))
-				lab->setText(t == T_POLE ? QString::fromUtf8("Max. šírka:") : QString::fromUtf8("Max. priemer:"));
+				lab->setText(t == T_POLE || t == T_BEAM ? QString::fromUtf8("Max. šírka:") : QString::fromUtf8("Max. priemer:"));
 	}
+	m_beamHasFirst = false;
 	m_selPanel->setVisible(t == T_EDGE || t == T_SHAPE || t == T_ROOM || t == T_OPEN || t == T_DEV);
 	m_planeOpts->setVisible(t == T_EDGE || t == T_SHAPE || t == T_ROOM || t == T_OPEN || t == T_PLAN || t == T_DEV);
 	m_keepFirst->setVisible(t == T_EDGE || t == T_SHAPE);
@@ -1712,6 +1744,13 @@ bool EdgeTool::pickPlane(const float click[3], edgecore::Plane& out)
 void EdgeTool::onShortcut(int key)
 {
 	const int t = currentTool();
+	if (t == T_BEAM && m_beamHasFirst && (key == Qt::Key_Escape || key == Qt::Key_Backspace))
+	{
+		m_beamHasFirst = false;
+		clearPreviews();
+		onToolChanged();
+		return;
+	}
 	const bool enter = key == Qt::Key_Return || key == Qt::Key_Enter;
 	if (t == T_TRACE)
 	{
@@ -1957,6 +1996,9 @@ void EdgeTool::handleClick(const float clickIn[3])
 		return;
 	case T_POLE:
 		makePole(click);
+		return;
+	case T_BEAM:
+		makeBeam(click);
 		return;
 	case T_PLAN:
 		makeFloorPlan(click);
@@ -2207,6 +2249,11 @@ void EdgeTool::onToolChanged()
 	case T_POLE:
 		setInfo(QString::fromUtf8("Klikni na <b>stĺp</b> (okrúhly, mrežový alebo hranatý), najlepšie 1–2 m nad zemou."));
 		msg3d = QString::fromUtf8("Stĺp: klikni na stĺp");
+		break;
+	case T_BEAM:
+		setInfo(m_beamTwo && m_beamTwo->isChecked() ? QString::fromUtf8("Klikni na <b>začiatok</b> hranola, potom na jeho <b>koniec</b>.")
+		                                             : QString::fromUtf8("Klikni na <b>hranol</b> (trám, krokva, väznica, oceľový profil, mrežový nosník) mimo spoja."));
+		msg3d = QString::fromUtf8("Hranol: klikni na hranol");
 		break;
 	default:
 		setInfo("Klikni na bod <b>prvej</b> roviny.");
@@ -3627,6 +3674,10 @@ void EdgeTool::loadSettings()
 	m_pipeMax->setValue(st.value("pipeMax", m_pipeMax->value()).toDouble());
 	m_pipeGap->setValue(st.value("pipeGap", m_pipeGap->value()).toDouble());
 	m_pipeShape->setCurrentIndex(std::clamp(st.value("poleShape", 0).toInt(), 0, 3));
+	m_beamSize->setCurrentIndex(std::clamp(st.value("beamSize", 0).toInt(), 0, 1));
+	m_beamW->setValue(st.value("beamW", m_beamW->value()).toDouble());
+	m_beamH->setValue(st.value("beamH", m_beamH->value()).toDouble());
+	m_beamTwo->setChecked(st.value("beamTwo", false).toBool());
 	m_pipeArms->setChecked(st.value("pipeArms", true).toBool());
 	m_pipeWires->setChecked(st.value("pipeWires", false).toBool());
 	m_trForceLen->setValue(st.value("trForce", m_trForceLen->value()).toDouble());
@@ -3697,6 +3748,10 @@ void EdgeTool::saveSettings() const
 	st.setValue("pipeMax", m_pipeMax->value());
 	st.setValue("pipeGap", m_pipeGap->value());
 	st.setValue("poleShape", m_pipeShape->currentIndex());
+	st.setValue("beamSize", m_beamSize->currentIndex());
+	st.setValue("beamW", m_beamW->value());
+	st.setValue("beamH", m_beamH->value());
+	st.setValue("beamTwo", m_beamTwo->isChecked());
 	st.setValue("pipeArms", m_pipeArms->isChecked());
 	st.setValue("pipeWires", m_pipeWires->isChecked());
 	st.setValue("trForce", m_trForceLen->value());
@@ -6146,6 +6201,123 @@ void EdgeTool::makePole(const float click[3])
 	                        .arg(100 * P.tilt, 0, 'f', 1)
 	                        .arg(m_cloud->toGlobal3d(CCVector3d(P.base[0], P.base[1], P.base[2])).z, 0, 'f', 2);
 	setInfo(msg + armTxt + QString::fromUtf8("<br>Klikni na ďalší stĺp (Backspace = odstrániť posledný)."));
+	m_app->dispToConsole(tag() + msg);
+	m_app->updateUI();
+	refresh();
+}
+
+void EdgeTool::makeBeam(const float click[3])
+{
+	const bool two = m_beamTwo && m_beamTwo->isChecked();
+	if (two && !m_beamHasFirst)
+	{
+		m_beamFirst[0] = click[0], m_beamFirst[1] = click[1], m_beamFirst[2] = click[2];
+		m_beamHasFirst = true;
+		setInfo(QString::fromUtf8("Začiatok je zvolený. Klikni na <b>koniec</b> hranola (Esc = znova)."));
+		return;
+	}
+	edgecore::BeamParams bp;
+	bp.maxWidth = float(std::max(0.3, m_pipeMax->value()));
+	if (m_beamSize && m_beamSize->currentIndex() == 1)
+	{
+		bp.fixedA = float(m_beamW->value() / 100.0);
+		bp.fixedB = float(m_beamH->value() / 100.0);
+	}
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	// 2 clicks: the beam from the first one, its direction towards the second
+	const edgecore::BeamFit B = two ? edgecore::traceBeam(*m_index, m_beamFirst, bp, click) : edgecore::traceBeam(*m_index, click, bp);
+	QApplication::restoreOverrideCursor();
+	m_beamHasFirst = false;
+	if (!B.ok)
+	{
+		QString why = QString::fromUtf8("na kliknutom mieste nie je hranol");
+		if (B.error == "no direction")
+			why = QString::fromUtf8("smer hranola sa z okolia kliku nedá určiť (spoj, doska) – klikni mimo spoja alebo zapni „2 kliky“");
+		else if (B.error == "too short")
+			why = QString::fromUtf8("hranol je príliš krátky alebo zakrytý");
+		else if (B.error == "clicks too close")
+			why = QString::fromUtf8("kliky sú príliš blízko seba");
+		else if (B.error == "not a beam")
+			why = QString::fromUtf8("prierez je väčší ako Max. šírka alebo sa nenašiel");
+		setInfo(QString::fromUtf8("<font color='red'>Hranol sa nenašiel: %1.</font>").arg(why));
+		return;
+	}
+	++m_beamCounter;
+	auto mm = [](double m) { return QString::number(1000.0 * m, 'f', 0); };
+	QStringList sizes;
+	for (const auto& q : B.pieces)
+		sizes << (std::fabs(q.a0 - q.a1) < 0.005 && std::fabs(q.b0 - q.b1) < 0.005 ? QString::fromUtf8("%1 × %2").arg(mm(q.a0), mm(q.b0))
+		                                                                             : QString::fromUtf8("%1 × %2 → %3 × %4").arg(mm(q.a0), mm(q.b0), mm(q.a1), mm(q.b1)));
+	const QString kind = B.lattice ? QString::fromUtf8("mrežový") : QString::fromUtf8("plný");
+	bool newGroup = false;
+	ccHObject* group = resultGroup(newGroup);
+	auto* holder = new ccHObject(
+	    QString::fromUtf8("Hranol %1  %2  %3 mm  (dĺžka %4 m, sklon %5°)").arg(m_beamCounter).arg(kind).arg(sizes.join(" | ")).arg(B.length, 0, 'f', 2).arg(B.slopeDeg, 0, 'f', 1));
+	holder->setMetaData("SN_layer", "HRANOLY");
+	holder->setMetaData("SN_beamLength", B.length);
+	holder->setMetaData("SN_beamSlope", B.slopeDeg);
+	const ccColor::Rgba col(255, 150, 0, 255);
+	if (ccPolyline* pl = makePolyline({B.p0, B.p1}, false, QString::fromUtf8("Os hranola %1 (%2 m)").arg(m_beamCounter).arg(B.length, 0, 'f', 2), col, "HRANOLY", *m_cloud))
+	{
+		pl->setWidth(2);
+		holder->addChild(pl);
+	}
+	for (size_t k = 0; k < B.pieces.size(); ++k)
+	{
+		const edgecore::BeamPiece& q = B.pieces[k];
+		if (dist3(q.c0, q.c1) < 1e-3)
+			continue;
+		const QString pname = QString::fromUtf8("Časť %1: %2 m  %3 mm").arg(k + 1).arg(dist3(q.c0, q.c1), 0, 'f', 2).arg(sizes[int(k)]);
+		// a box (a frustum when the ends differ): 8 corners, 12 triangles
+		auto* vert = new ccPointCloud("vertices");
+		vert->reserve(8);
+		for (int e = 0; e < 2; ++e)
+		{
+			const edgecore::Vertex& C = e ? q.c1 : q.c0;
+			const double ha = 0.5 * (e ? q.a1 : q.a0), hb = 0.5 * (e ? q.b1 : q.b0);
+			const double uv[4][2] = {{-ha, -hb}, {ha, -hb}, {ha, hb}, {-ha, hb}};
+			for (const auto& w : uv)
+				vert->addPoint(CCVector3(PointCoordinateType(C[0] + B.side[0] * w[0] + B.up[0] * w[1]), PointCoordinateType(C[1] + B.side[1] * w[0] + B.up[1] * w[1]),
+				                         PointCoordinateType(C[2] + B.side[2] * w[0] + B.up[2] * w[1])));
+		}
+		vert->copyGlobalShiftAndScale(*m_cloud);
+		vert->setEnabled(false);
+		auto* mesh = new ccMesh(vert);
+		mesh->reserve(12);
+		for (unsigned j = 0; j < 4; ++j)
+		{
+			const unsigned j1 = (j + 1) % 4;
+			mesh->addTriangle(j, j1, 4 + j1);
+			mesh->addTriangle(j, 4 + j1, 4 + j);
+		}
+		mesh->addTriangle(0, 2, 1), mesh->addTriangle(0, 3, 2);
+		mesh->addTriangle(4, 5, 6), mesh->addTriangle(4, 6, 7);
+		mesh->addChild(vert);
+		mesh->copyGlobalShiftAndScale(*m_cloud);
+		mesh->setName(pname);
+		mesh->computeNormals(true);
+		vert->setColor(ccColor::Rgba(255, 190, 90, 255));
+		mesh->showColors(true);
+		mesh->setMetaData("SN_layer", "HRANOLY");
+		holder->addChild(mesh);
+	}
+	group->addChild(holder);
+	addResult(holder, newGroup, group);
+	pushResult({holder->getUniqueID()}, 7);
+	edgecore::Plane shown;
+	shown.members = B.members;
+	showPreview(0, &shown);
+	const CCVector3d g0 = m_cloud->toGlobal3d(CCVector3d(B.p0[0], B.p0[1], B.p0[2])), g1 = m_cloud->toGlobal3d(CCVector3d(B.p1[0], B.p1[1], B.p1[2]));
+	const QString msg = QString::fromUtf8("Hranol %1: %2, %3 mm, dĺžka %4 m, sklon %5°, %6 časti, konce v. %7 / %8 m n. m.")
+	                        .arg(m_beamCounter)
+	                        .arg(kind)
+	                        .arg(sizes.join(" | "))
+	                        .arg(B.length, 0, 'f', 2)
+	                        .arg(B.slopeDeg, 0, 'f', 1)
+	                        .arg(B.pieces.size())
+	                        .arg(g0.z, 0, 'f', 2)
+	                        .arg(g1.z, 0, 'f', 2);
+	setInfo(msg + QString::fromUtf8("<br>Klikni na ďalší hranol (Backspace = odstrániť posledný)."));
 	m_app->dispToConsole(tag() + msg);
 	m_app->updateUI();
 	refresh();

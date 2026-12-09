@@ -90,7 +90,8 @@ private:
 		T_SPOT,    //!< spot heights (click / grid)
 		T_WIRE,    //!< overhead wire: click -> conductor (catenary), clearance
 		T_SIGN,    //!< sign boards: click -> plate outline, or all in the cloud
-		T_POLE     //!< standing pole: round (steps, tapers) / lattice / square -> 3D solids
+		T_POLE,    //!< standing pole: round (steps, tapers) / lattice / square -> 3D solids
+		T_BEAM     //!< beam in any direction (timber, steel profile, truss girder) -> 3D box
 	};
 	struct TraceState
 	{
@@ -202,6 +203,7 @@ private:
 	bool mergeRequested() const;
 	// pipes
 	void makePole(const float click[3]);
+	void makeBeam(const float click[3]);
 	void makePipe(const float click[3]);
 	void makePrism(const float click[3]);
 	void updatePanels();
@@ -392,6 +394,13 @@ private:
 	QDoubleSpinBox* m_trGap = nullptr;
 	QDoubleSpinBox* m_trTol = nullptr;
 	QWidget* m_pipePanel = nullptr;
+	QComboBox* m_beamSize = nullptr;      //!< beams: 0 measured, 1 given (width x height)
+	QDoubleSpinBox* m_beamW = nullptr;     //!< beams: given width (cm)
+	QDoubleSpinBox* m_beamH = nullptr;     //!< beams: given height (cm)
+	QCheckBox* m_beamTwo = nullptr;        //!< beams: 2 clicks (start, end) give the direction
+	bool m_beamHasFirst = false;
+	float m_beamFirst[3] = {0, 0, 0};
+	int m_beamCounter = 0;
 	QComboBox* m_pipeShape = nullptr; //!< poles: 0 automatic (round / lattice / box from slices), 1 solid square column (from its faces)
 	QCheckBox* m_pipeArms = nullptr;  //!< vertical column: arms at the top (lamp arm, traction cantilever)
 	QCheckBox* m_pipeWires = nullptr; //!< ... and the wires hanging at the ends of the arms

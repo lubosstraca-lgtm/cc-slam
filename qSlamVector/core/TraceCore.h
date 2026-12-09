@@ -113,6 +113,40 @@ struct PoleFit
 //! straight line through their centres, the size along the height split into pieces (steps, tapers)
 PoleFit tracePole(const Index& idx, const float click[3], const PoleParams& p);
 
+//! ---------------------------------------------------------------- beams: horizontal / sloping / any direction
+struct BeamParams
+{
+	float maxWidth = 1.2f;   //!< (m) largest side of the cross-section (a lattice girder's)
+	float maxLength = 40.0f; //!< (m) each way from the click
+	float slab = 0.10f;      //!< (m) length of a measured slice along the axis
+	float maxGap = 0.6f;     //!< (m) lengths without a good slice bridged
+	float minPiece = 1.5f;   //!< (m) shortest part with a different taper
+	float fixedA = 0, fixedB = 0; //!< (m) cross-section given (width, height); 0 = measured. A side seen from one face
+	                              //!< only (a rafter scanned from below) keeps its visible face, the size is added away from it
+};
+struct BeamPiece
+{
+	double t0 = 0, t1 = 0;          //!< along the axis (m from the click)
+	Vertex c0{0, 0, 0}, c1{0, 0, 0}; //!< centres of its ends
+	double a0 = 0, b0 = 0, a1 = 0, b1 = 0; //!< sides at the ends: a along `side`, b along `up`
+};
+struct BeamFit
+{
+	bool ok = false;
+	std::string error;
+	bool lattice = false;              //!< open (a truss girder: points on its edges)
+	Vertex axis{1, 0, 0}, side{0, 1, 0}, up{0, 0, 1}; //!< unit: along the beam; the cross-section's sides
+	std::vector<BeamPiece> pieces;     //!< from one end to the other
+	Vertex p0{0, 0, 0}, p1{0, 0, 0};  //!< axis ends
+	double length = 0, slopeDeg = 0;   //!< slope of the axis from horizontal
+	size_t slices = 0;
+	std::vector<uint32_t> members;     //!< working points (preview)
+};
+//! a beam (timber, steel profile, truss girder) at the click: its direction from the structure around the click (or
+//! click -> click2), slices across it both ways, each a rectangle; the four sides straight lines (what is fixed to it
+//! or crosses it is left out), pieces only where the taper changes
+BeamFit traceBeam(const Index& idx, const float click[3], const BeamParams& p, const float* click2 = nullptr);
+
 //! ---------------------------------------------------------------- arms of poles (lamp arm, traction cantilever)
 struct ArmParams
 {

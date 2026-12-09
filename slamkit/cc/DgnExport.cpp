@@ -58,6 +58,7 @@ const Known kKnown[] = {
     {"OTVORY", "Vektorizácia – otvory (dvere, okná)"},
     {"PODORYS", "Vektorizácia – pôdorys podlažia"},
     {"STLPY", "Vektorizácia – hranaté stĺpy"},
+    {"HRANOLY", "Vektorizácia – hranoly / nosníky"},
     {"VYLOZNIKY", "Vektorizácia – výložníky stĺpov"},
     {"VEDENIE", "Vektorizácia – vzdušné vedenie"},
     {"TROLEJ", "Vedenie V2 – trolejový drôt"},

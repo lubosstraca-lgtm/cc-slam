@@ -331,3 +331,23 @@ trčí), každá zo 4 strán stĺpa je priamka po kusoch a rez, ktorý zo strany
 nepočíta. Nový kus len tam, kde sa mení zúženie (najmenej 1,5 m), kusy na seba nadväzujú bez schodu. Test: mrežový
 1,0 → 0,2 m s konzolou, tabuľou, 2 výložníkmi a izolátormi → 1 zrezaný ihlan. D1d4, mrežový stožiar: predtým 3 kusy so
 skokom 0,51 → 0,66 m, teraz 1 kus 0,99 × 0,78 → 0,40 × 0,40 m.
+
+## Hranol / nosník (9. 12. 2026)
+
+Nástroj v rodine *Potrubia a valce*: **jeden klik** na trám, krokvu, väznicu, oceľový profil alebo mrežový
+nosník (prepojenie brány trakčného vedenia) → kváder po celej dĺžke (vrstva HRANOLY), os, prierez, dĺžka a sklon.
+
+- Smer: najdlhší smer konštrukcie spojenej s klikom (guľa 0,8 m, pri širokom nosníku 1,6 / 2,4 m). Pri spoji
+  alebo doske sa smer nedá určiť → zapni **2 kliky** (začiatok a koniec).
+- Pozdĺž osi oboma smermi rezy každých 10 cm, v každom obdĺžnik prierezu (aj pootočený). Strana = medián bodov
+  pri jej stene (šum ju nerozšíri). Okno ide podľa mediánu posledných rezov, takže to, čo hranol kríži alebo je
+  naň pripevnené (väznica pod krokvou, záves pod nosníkom), ho nerozšíri; os sa 2× dorovná priamkou cez stredy.
+- Štyri strany ako priamky (čo trčí o viac ako 3 cm, sa nepočíta), nový kus len kde sa mení zúženie (≥ 1,5 m).
+- Koniec = kde končia body krajného rezu. Mrežový = žiadna stena nie je pokrytá (len pásy a diagonály).
+- **Rozmer zadaný** (š × v v cm): keď je hranol vidno len z jednej strany (krokva zdola) – stena, ktorej body
+  sú vidno, ostane na mieste, rozmer sa pridá smerom od nej.
+- Testy (`tests/vector/run_beam.cpp`): trám 14 × 20 cm šikmo v pôdoryse → 138 × 198 mm, 6,01 m; krokva 35°
+  zdola s väznicou, výška zadaná → 5,01 m, 35,0°; mrežový nosník 0,6 × 0,8 × 10 m na nohách so závesom →
+  598 × 798 mm, 10,01 m. D1d4, prepojenie brány: jeden klik kdekoľvek → nosník od nohy po nohu 23,7 m,
+  250 × 270 mm (rovnaký výsledok z 3 miest kliku).
+
