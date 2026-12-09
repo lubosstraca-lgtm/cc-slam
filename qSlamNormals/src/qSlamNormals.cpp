@@ -130,9 +130,11 @@ QString errorText(const slamnrm::Report& r)
 		    .arg(r.timeInside * 100.0, 0, 'f', 1);
 	case ErrorCode::Range:
 		return QString("Vzdialenosti bod–skener sú nereálne (99 % bodov do %1 m, medián %2 m). Trajektória je asi v inom súradnicovom "
-		               "systéme alebo má iný globálny posun ako mračno.")
+		               "systéme alebo má iný globálny posun ako mračno. [trajektória: %3, mračno: %4]")
 		    .arg(r.rangeP99, 0, 'f', 0)
-		    .arg(r.rangeP50, 0, 'f', 0);
+		    .arg(r.rangeP50, 0, 'f', 0)
+		    .arg(r.trajParts ? QString("%1 skenov").arg(r.trajParts) : QString("1 sken"))
+		    .arg(r.pointRuns ? QString("%1 úsekov po skenoch").arg(r.pointRuns) : QString("body nie sú po skenoch"));
 	case ErrorCode::TooFewPoints:
 		return "Mračno má príliš málo bodov na zvolený počet susedov.";
 	case ErrorCode::Cancelled:
@@ -286,12 +288,13 @@ void qSlamNormals::doCompute()
 		                         .arg(rep.nConsensusFlips));
 		if (traj)
 			m_app->dispToConsole(QString("%1  časová báza OK: %2 % bodov v rozsahu trajektórie, vzdialenosť bod–skener medián %3 m / 99 % %4 m, "
-			                             "krok trajektórie %5 (jednotky GPS času)")
+			                             "krok trajektórie %5 (jednotky GPS času)%6")
 			                         .arg(kTag())
 			                         .arg(rep.timeInside * 100.0, 0, 'f', 1)
 			                         .arg(rep.rangeP50, 0, 'f', 1)
 			                         .arg(rep.rangeP99, 0, 'f', 1)
-			                         .arg(rep.trajDtMedian, 0, 'g', 6));
+			                         .arg(rep.trajDtMedian, 0, 'g', 6)
+			                         .arg(rep.trajParts ? QString(", spojené skeny: trajektória %1 častí, mračno %2").arg(rep.trajParts).arg(rep.pointRuns ? QString("%1 úsekov").arg(rep.pointRuns) : QString("bez poradia (bod k najbližšiemu skeneru)")) : QString()));
 		else
 			m_app->dispToConsole(kTag() + (rep.orientation == "time" ? QString("  orientácia bez trajektórie: poloha skenera odhadnutá z GPS času bodov")
 			                                                         : QString("  orientácia bez trajektórie a GPS času: podľa geometrie (znamienka miestami opačné)")));

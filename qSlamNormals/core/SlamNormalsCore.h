@@ -89,6 +89,8 @@ struct Report
 	std::string error; //!< English text (the plugin builds its own localized message from `code`)
 	size_t nInput = 0, nWork = 0, nSuspect = 0, nConsensusFlips = 0;
 	double timeInside = 0, rangeP50 = 0, rangeP99 = 0;
+	int trajParts = 0; //!< scans found in a merged trajectory (0 = one)
+	int pointRuns = 0; //!< runs of points of one scan in the cloud order (0 = not in scan order)
 	double trajDtMedian = 0, pointTimeSpan = 0, trajTimeSpan = 0;
 	double seconds = 0;
 	std::string orientation; //!< "trajectory", "time" (scanner positions from GPS-time bins) or "geometry"

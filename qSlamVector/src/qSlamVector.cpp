@@ -202,19 +202,13 @@ void qSlamVector::doEdgeTool(int family)
 	}
 	if (!pc->hasNormals() && family == EdgeTool::F_PIPES && !m_edgeIndexEstimated)
 	{
-		// pipes and poles need only the direction of the surface: from the points (not oriented)
-		QString error;
-		auto index = m_edgeIndex;
-		const bool ok = runWithProgress(m_app->getMainWindow(), QString::fromUtf8("Normály pracovného mračna '%1' (mračno ich nemá)").arg(pc->getName()),
-		                                [&](const slamkit::Progress&) { index->estimateNormals(16); }, error, "SLAM vektorizácia");
-		if (!ok)
-		{
-			m_app->dispToConsole(kTag() + "Výpočet normál zlyhal " + error, ccMainAppInterface::ERR_CONSOLE_MESSAGE);
-			return;
-		}
+		// pipes and poles need only the direction of the surface: from the points, only where the tool looks (at
+		// the click and along the traced pipe / pole), not for the whole cloud
+		m_edgeIndex->enableLazyNormals();
 		m_edgeIndexEstimated = true;
-		m_app->dispToConsole(kTag() + QString::fromUtf8("Mračno nemá normály: pre potrubia a stĺpy sa odhadli z bodov (bez orientácie – stačí na osi a rozmery)."));
+		m_app->dispToConsole(kTag() + QString::fromUtf8("Mračno nemá normály: pre potrubia a stĺpy sa odhadnú z bodov len pri kliku a pozdĺž sledovaného objektu."));
 	}
+
 
 	if (!m_edgeTool)
 	{

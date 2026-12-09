@@ -298,3 +298,6 @@ navrch a *orez výšky (stály)* platí aj v X-ray.
 Ak mračno nemá normály, nástroj „Potrubia a valce“ ich odhadne v pracovnom mračne (rovina cez 16 najbližších, bez
 orientácie) – rúry, okrúhle aj hranaté stĺpy potrebujú len smer normály. Ostatné nástroje normály naďalej vyžadujú.
 Test `run_trace` aj s `ESTN=1` (rovnaké výsledky).
+
+Doplnené (9. 12. popoludní): normály sa neodhadujú pre celé pracovné mračno, ale len pre body, ktoré nástroj pri
+kliku a pri sledovaní rúry / stĺpa naozaj načíta (`Index::enableLazyNormals`, každý bod raz). Test `LAZYN=1`.

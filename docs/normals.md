@@ -63,3 +63,10 @@ Mračno spojené z viacerých skenov a k nemu trajektória spojená z ich trajek
 sa môžu prekrývať (sekundy GPS týždňa z rôznych dní) – k bodu sa predtým vzala poloha skenera z iného skenu a výpočet
 skončil „Vzdialenosti bod–skener sú nereálne“. Trajektória sa teraz rozdelí na časti (čas ide späť, skok > 10 s alebo
 > 10 m) a k bodu sa vezme časť, ktorá jeho čas obsahuje a je k nemu najbližšie. Test `tests/normals/run_merged.cpp`.
+
+Doplnené (9. 12. popoludní): časti spojenej trajektórie sa skladajú podľa nadväznosti (každá vzorka v poradí času
+pokračuje časťou, ktorej posledná vzorka je najviac 2 s pred ňou a najbližšie v priestore) – funguje, aj keď je
+spojená trajektória zoradená podľa času (vzorky skenov premiešané) a hodiny každého skenu začínajú od nuly. Ak sú
+body mračna po skenoch (čas sa v poradí bodov vráti len pri prechode na ďalší sken), každý úsek bodov sa priradí
+k svojej časti trajektórie – bod tak dostane skener svojho skenu, aj keď sa skeny prekrývajú v priestore aj čase.
+Inak bod berie najbližší skener spomedzi skenov, ktoré v jeho čase bežali. Konzola vypíše počet častí a úsekov.

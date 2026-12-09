@@ -10,6 +10,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <mutex>
 #include <thread>
 
 namespace edgecore
@@ -102,6 +103,45 @@ struct Index::Impl
 	PtsAdaptor ad;
 	std::unique_ptr<KDTree> tree;
 	std::vector<uint8_t> ground;
+	// normals computed only where asked (the cloud has none): every point a query returns gets its own
+	bool lazyN = false;
+	std::vector<uint8_t> nDone;
+	std::mutex nMutex;
+	void ensureNormals(const uint32_t* ids, size_t m)
+	{
+		std::lock_guard<std::mutex> lock(nMutex);
+		const size_t k = 16;
+		uint32_t nb[16];
+		float d2[16];
+		for (size_t j = 0; j < m; ++j)
+		{
+			const uint32_t i = ids[j];
+			if (nDone[i])
+				continue;
+			nDone[i] = 1;
+			const size_t c = tree->knnSearch(&xyz[3 * size_t(i)], k, nb, d2);
+			double mc[3] = {0, 0, 0};
+			for (size_t q = 0; q < c; ++q)
+				for (int a = 0; a < 3; ++a)
+					mc[a] += xyz[3 * size_t(nb[q]) + a];
+			for (double& v : mc)
+				v /= double(std::max<size_t>(c, 1));
+			double C[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+			for (size_t q = 0; q < c; ++q)
+			{
+				double r[3];
+				for (int a = 0; a < 3; ++a)
+					r[a] = xyz[3 * size_t(nb[q]) + a] - mc[a];
+				for (int a = 0; a < 3; ++a)
+					for (int b = 0; b < 3; ++b)
+						C[a][b] += r[a] * r[b];
+			}
+			double w[3], V[3][3];
+			slamnrm::eigenSym3(C, w, V);
+			for (int a = 0; a < 3; ++a)
+				nrm[3 * size_t(i) + size_t(a)] = float(V[a][0]);
+		}
+	}
 };
 
 Index::Index()
@@ -197,7 +237,22 @@ uint32_t Index::nearest(const float P[3]) const
 	uint32_t i = 0;
 	float d2 = 0;
 	d->tree->knnSearch(P, 1, &i, &d2);
+	if (d->lazyN)
+		d->ensureNormals(&i, 1);
 	return i;
+}
+
+void Index::enableLazyNormals()
+{
+	const size_t n = d->ad.n;
+	d->nrm.assign(3 * n, 0.f);
+	d->nDone.assign(n, 0);
+	d->lazyN = true;
+}
+
+bool Index::lazyNormals() const
+{
+	return d->lazyN;
 }
 
 void Index::radius(const float P[3], float r, std::vector<uint32_t>& out) const
@@ -210,6 +265,8 @@ void Index::radius(const float P[3], float r, std::vector<uint32_t>& out) const
 	out.reserve(res.size());
 	for (const auto& q : res)
 		out.push_back(q.first);
+	if (d->lazyN)
+		d->ensureNormals(out.data(), out.size());
 }
 
 void Index::setGround(std::vector<uint8_t> flags)

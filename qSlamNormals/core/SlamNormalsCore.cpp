@@ -55,25 +55,47 @@ struct Traj
 			return false;
 		parts.clear();
 		{
-			// parts: where the time goes back, jumps by more than 10 s or the position by more than 10 m
-			std::vector<size_t> cut{0};
-			for (size_t i = 1; i < m; ++i)
-				if (in.t[i] < in.t[i - 1] || in.t[i] - in.t[i - 1] > 10.0 ||
-				    std::hypot(in.x[i] - in.x[i - 1], in.y[i] - in.y[i - 1], in.z[i] - in.z[i - 1]) > 10.0)
-					cut.push_back(i);
-			cut.push_back(m);
-			if (cut.size() > 2)
-				for (size_t c = 0; c + 1 < cut.size(); ++c)
+			// parts (one per scan): every sample, in time order, joins the part it continues - the one whose last
+			// sample is at most 2 s before it and nearest in space (within 0.5 m + 10 m/s); none: a new part.
+			// Works whether the merged trajectory keeps the scans one after another or is sorted by time.
+			std::vector<size_t> o(m);
+			std::iota(o.begin(), o.end(), size_t(0));
+			std::stable_sort(o.begin(), o.end(), [&](size_t a, size_t b) { return in.t[a] < in.t[b]; });
+			struct Track
+			{
+				std::vector<size_t> idx;
+			};
+			std::vector<Track> tracks;
+			for (size_t k : o)
+			{
+				int best = -1;
+				double bd = 1e300;
+				for (size_t j = 0; j < tracks.size(); ++j)
 				{
-					if (cut[c + 1] - cut[c] < 2)
+					const size_t l = tracks[j].idx.back();
+					const double dt = in.t[k] - in.t[l];
+					if (dt < 0 || dt > 2.0)
 						continue;
-					Trajectory sub;
-					for (size_t i = cut[c]; i < cut[c + 1]; ++i)
-						sub.t.push_back(in.t[i]), sub.x.push_back(in.x[i]), sub.y.push_back(in.y[i]), sub.z.push_back(in.z[i]);
-					Traj T;
-					if (T.fromInput(sub))
-						parts.push_back(std::move(T));
+					const double d = std::hypot(in.x[k] - in.x[l], in.y[k] - in.y[l], in.z[k] - in.z[l]);
+					if (d <= 0.5 + 10.0 * dt && d < bd)
+						bd = d, best = int(j);
 				}
+				if (best < 0)
+					tracks.push_back({{k}});
+				else
+					tracks[size_t(best)].idx.push_back(k);
+			}
+			for (const Track& tk : tracks)
+			{
+				if (tk.idx.size() < 10)
+					continue;
+				Trajectory sub;
+				for (size_t i : tk.idx)
+					sub.t.push_back(in.t[i]), sub.x.push_back(in.x[i]), sub.y.push_back(in.y[i]), sub.z.push_back(in.z[i]);
+				Traj T;
+				if (T.fromSorted(sub))
+					parts.push_back(std::move(T));
+			}
 			if (parts.size() < 2)
 				parts.clear();
 		}
@@ -90,13 +112,87 @@ struct Traj
 		}
 		return t.back() > t.front();
 	}
-	//! the scanner at time q for the point p: with parts, the part whose time span holds q (+-1 s) nearest to p
-	void at(double q, double s[3], const float* p) const
+	//! a part from samples already in time order
+	bool fromSorted(const Trajectory& in)
+	{
+		t = in.t, x = in.x, y = in.y, z = in.z;
+		return t.size() >= 2 && t.back() > t.front();
+	}
+	//! points of the merged cloud in their order: where they form runs of one scan (the cloud's time restarts at
+	//! each scan), the part of each run - then a point takes its own scan's scanner, not just the nearest one
+	std::vector<std::pair<size_t, int>> runs; //!< (first point index, part) sorted
+	void pointRuns(const Input& in)
+	{
+		runs.clear();
+		if (parts.empty() || in.n < 1000)
+			return;
+		// runs: cut where the time goes back by more than 2 s; useful only if there are few of them
+		std::vector<size_t> cut{0};
+		double prev = in.time(0);
+		for (size_t i = 1; i < in.n; ++i)
+		{
+			const double q = in.time(i);
+			if (q < prev - 2.0)
+			{
+				cut.push_back(i);
+				if (cut.size() > 64)
+					return; // not in scan order
+			}
+			prev = q;
+		}
+		cut.push_back(in.n);
+		if (cut.size() < 3)
+			return;
+		for (size_t c = 0; c + 1 < cut.size(); ++c)
+		{
+			const size_t b = cut[c], e = cut[c + 1];
+			// the part that fits the run best: the median distance of up to 400 of its points to its scanner
+			int bestP = -1;
+			double best = 1e300;
+			for (size_t j = 0; j < parts.size(); ++j)
+			{
+				std::vector<double> ds;
+				const size_t step = std::max<size_t>(1, (e - b) / 400);
+				size_t outside = 0;
+				for (size_t i = b; i < e; i += step)
+				{
+					const double q = in.time(i);
+					if (q < parts[j].t.front() - 1.0 || q > parts[j].t.back() + 1.0)
+					{
+						++outside;
+						continue;
+					}
+					double sc[3];
+					parts[j].at(q, sc);
+					ds.push_back(std::hypot(sc[0] - in.xyz[3 * i], sc[1] - in.xyz[3 * i + 1], sc[2] - in.xyz[3 * i + 2]));
+				}
+				if (ds.size() < 3 * outside || ds.empty())
+					continue;
+				std::nth_element(ds.begin(), ds.begin() + std::ptrdiff_t(ds.size() / 2), ds.end());
+				if (ds[ds.size() / 2] < best)
+					best = ds[ds.size() / 2], bestP = int(j);
+			}
+			runs.push_back({b, bestP});
+		}
+	}
+	//! the scanner at time q for the point p (index i): its run's scan when known, else the part whose time span
+	//! holds q (+-1 s) nearest to p
+	void at(double q, double s[3], const float* p, size_t i = size_t(-1)) const
 	{
 		if (parts.empty() || !p)
 		{
 			at(q, s);
 			return;
+		}
+		if (!runs.empty() && i != size_t(-1))
+		{
+			auto it = std::upper_bound(runs.begin(), runs.end(), std::make_pair(i, std::numeric_limits<int>::max()));
+			const int part = it == runs.begin() ? -1 : std::prev(it)->second;
+			if (part >= 0 && q >= parts[size_t(part)].t.front() - 1.0 && q <= parts[size_t(part)].t.back() + 1.0)
+			{
+				parts[size_t(part)].at(q, s);
+				return;
+			}
 		}
 		double best = 1e300;
 		const Traj* bestT = nullptr;
@@ -162,7 +258,7 @@ bool timeChecks(const Input& in, const Params& p, const Traj& tr, Report& rep)
 		if (q >= tr.t.front() && q <= tr.t.back())
 			++inside;
 		double s[3];
-		tr.at(q, s, in.xyz + 3 * i);
+		tr.at(q, s, in.xyz + 3 * i, i);
 		const double dx = s[0] - in.xyz[3 * i], dy = s[1] - in.xyz[3 * i + 1], dz = s[2] - in.xyz[3 * i + 2];
 		range.push_back(std::sqrt(dx * dx + dy * dy + dz * dz));
 	}
@@ -226,6 +322,9 @@ bool checkTimeBase(const Input& in, const Params& p, Report& rep)
 		rep.error = "Trajectory has fewer than 2 samples or no time span.";
 		return false;
 	}
+	tr.pointRuns(in);
+	rep.trajParts = int(tr.parts.size());
+	rep.pointRuns = int(tr.runs.size());
 	rep.ok = timeChecks(in, p, tr, rep);
 	return rep.ok;
 }
@@ -262,7 +361,10 @@ bool compute(const Input& in, const Params& pIn, Output& out, Report& rep, const
 	rep.nInput = in.n;
 	Traj tr;
 	if (useTraj)
+	{
 		tr.fromInput(*in.trajectory);
+		tr.pointRuns(in);
+	}
 
 	try
 	{
@@ -578,7 +680,7 @@ bool compute(const Input& in, const Params& pIn, Output& out, Report& rep, const
 			{
 				const size_t src = identity ? i : size_t(rep_idx[i]);
 				double s[3];
-				tr.at(in.time(src), s, W + 3 * i);
+				tr.at(in.time(src), s, W + 3 * i, src);
 				double r[3] = {s[0] - W[3 * i], s[1] - W[3 * i + 1], s[2] - W[3 * i + 2]};
 				double len = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
 				double d = (N[3 * i] * r[0] + N[3 * i + 1] * r[1] + N[3 * i + 2] * r[2]) / std::max(len, 1e-9);
