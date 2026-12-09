@@ -7,6 +7,8 @@
 #include <ccHObjectCaster.h>
 #include <ccMainAppInterface.h>
 #include <ccPointCloud.h>
+#include <ccGenericMesh.h>
+#include <ccGenericPointCloud.h>
 #include <ccPolyline.h>
 
 // Qt
@@ -78,7 +80,7 @@ void gatherLayers(const ccHObject* obj, std::set<QString>& out)
 {
 	if (!obj)
 		return;
-	if (obj->isA(CC_TYPES::POLY_LINE) || (obj->isA(CC_TYPES::POINT_CLOUD) && !obj->getMetaData("SN_layer").toString().isEmpty()))
+	if (obj->isA(CC_TYPES::POLY_LINE) || ((obj->isA(CC_TYPES::POINT_CLOUD) || obj->isKindOf(CC_TYPES::MESH)) && !obj->getMetaData("SN_layer").toString().isEmpty()))
 		out.insert(layerOf(obj));
 	for (unsigned i = 0; i < obj->getChildrenNumber(); ++i)
 		gatherLayers(obj->getChild(i), out);
@@ -93,11 +95,32 @@ bool knownLayer(const QString& l)
 }
 
 void collect(ccHObject* obj, std::vector<edgedxf::Polyline>& out, const std::set<QString>& layers, std::set<unsigned>& seen,
-             std::vector<edgedxf::Point>* points = nullptr)
+             std::vector<edgedxf::Point>* points = nullptr, std::vector<edgedxf::Face>* faces = nullptr)
 {
 	if (!obj || !obj->isEnabled() || seen.count(obj->getUniqueID()))
 		return;
 	seen.insert(obj->getUniqueID());
+	// solids (poles, pipes): meshes tagged with a layer, every triangle a 3D face
+	if (faces && obj->isKindOf(CC_TYPES::MESH) && !obj->getMetaData("SN_layer").toString().isEmpty())
+	{
+		auto* mesh = ccHObjectCaster::ToGenericMesh(obj);
+		const QString layer = layerOf(obj);
+		ccGenericPointCloud* vc = mesh ? mesh->getAssociatedCloud() : nullptr;
+		if (mesh && vc && layers.count(layer))
+		{
+			for (unsigned t = 0; t < mesh->size(); ++t)
+			{
+				CCVector3 A, B, C;
+				mesh->getTriangleVertices(t, A, B, C);
+				edgedxf::Face F;
+				F.layer = layer.toStdString();
+				const CCVector3d gA = vc->toGlobal3d(A), gB = vc->toGlobal3d(B), gC = vc->toGlobal3d(C);
+				F.p[0] = {gA.x, gA.y, gA.z}, F.p[1] = {gB.x, gB.y, gB.z}, F.p[2] = {gC.x, gC.y, gC.z}, F.p[3] = F.p[2];
+				faces->push_back(F);
+			}
+		}
+		return; // its vertices are not exported as points
+	}
 	// spot heights: clouds tagged with a layer, every point with its height as the label
 	if (points && obj->isA(CC_TYPES::POINT_CLOUD) && !obj->getMetaData("SN_layer").toString().isEmpty())
 	{
@@ -146,7 +169,7 @@ void collect(ccHObject* obj, std::vector<edgedxf::Polyline>& out, const std::set
 		}
 	}
 	for (unsigned i = 0; i < obj->getChildrenNumber(); ++i)
-		collect(obj->getChild(i), out, layers, seen, points);
+		collect(obj->getChild(i), out, layers, seen, points, faces);
 }
 
 } // namespace
@@ -229,13 +252,14 @@ bool exportDxfDialog(QWidget* parent, ccMainAppInterface* app, const std::vector
 		if (!knownLayer(l))
 			extraLayers.push_back(l);
 	std::vector<edgedxf::Polyline> probe;
+	std::vector<edgedxf::Face> probeFaces;
 	std::vector<edgedxf::Point> probePts;
 	{
 		std::set<unsigned> seen;
 		for (ccHObject* r : roots)
-			collect(r, probe, allLayers, seen, &probePts);
+			collect(r, probe, allLayers, seen, &probePts, &probeFaces);
 	}
-	if (probe.empty() && probePts.empty())
+	if (probe.empty() && probePts.empty() && probeFaces.empty())
 	{
 		QMessageBox::information(parent, "Export DXF", "Nie je čo exportovať – vo výbere nie sú žiadne viditeľné hrany, obrysy ani kóty.");
 		return false;
@@ -245,6 +269,14 @@ bool exportDxfDialog(QWidget* parent, ccMainAppInterface* app, const std::vector
 		++count[QString::fromStdString(P.layer)];
 	for (const auto& P : probePts)
 		++count[QString::fromStdString(P.layer)];
+	{
+		// solids: counted once per layer present (not per face)
+		std::set<std::string> fl;
+		for (const auto& F : probeFaces)
+			fl.insert(F.layer);
+		for (const auto& l : fl)
+			++count[QString::fromStdString(l)];
+	}
 
 	QSettings st;
 	st.beginGroup(kGroup);
@@ -364,10 +396,11 @@ bool exportDxfDialog(QWidget* parent, ccMainAppInterface* app, const std::vector
 
 	std::vector<edgedxf::Polyline> lines;
 	std::vector<edgedxf::Point> points;
+	std::vector<edgedxf::Face> faces;
 	{
 		std::set<unsigned> seen;
 		for (ccHObject* r : roots)
-			collect(r, lines, chosen, seen, &points);
+			collect(r, lines, chosen, seen, &points, &faces);
 	}
 	std::vector<edgedxf::Layer> layers;
 	for (const auto& L : kLayers)
@@ -379,7 +412,7 @@ bool exportDxfDialog(QWidget* parent, ccMainAppInterface* app, const std::vector
 	edgedxf::Options opt;
 	opt.flat = r2d->isChecked();
 	opt.snap = snapOn->isChecked() ? snapTol->value() : 0.0;
-	const std::string text = edgedxf::build(lines, layers, opt, points);
+	const std::string text = edgedxf::build(lines, layers, opt, points, faces);
 	QFile f(file);
 	if (!f.open(QIODevice::WriteOnly) || f.write(text.data(), qint64(text.size())) != qint64(text.size()))
 	{
@@ -388,12 +421,13 @@ bool exportDxfDialog(QWidget* parent, ccMainAppInterface* app, const std::vector
 	}
 	f.close();
 	if (app)
-		app->dispToConsole(QString("[Hrany] DXF: %1 – %2 polylínií, %3 kót (%4%5)")
+		app->dispToConsole(QString("[Hrany] DXF: %1 – %2 polylínií, %3 kót, %6 plôch telies (%4%5)")
 		                       .arg(file)
 		                       .arg(lines.size())
 		                       .arg(points.size())
 		                       .arg(opt.flat ? "2D pôdorys" : "3D")
-		                       .arg(opt.snap > 0 ? QString(", konce spojené do %1 m").arg(opt.snap, 0, 'f', 3) : QString()));
+		                       .arg(opt.snap > 0 ? QString(", konce spojené do %1 m").arg(opt.snap, 0, 'f', 3) : QString())
+		                       .arg(opt.flat ? 0 : faces.size()));
 	slamkit::dgnui::afterDxfExport(parent, app, file);
 	return true;
 }

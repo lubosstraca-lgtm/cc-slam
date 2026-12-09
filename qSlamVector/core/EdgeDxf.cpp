@@ -96,8 +96,12 @@ size_t snapEnds(std::vector<Polyline>& lines, double tol)
 	return moved;
 }
 
-std::string build(const std::vector<Polyline>& linesIn, const std::vector<Layer>& layersIn, const Options& opt, const std::vector<Point>& points)
+std::string build(const std::vector<Polyline>& linesIn, const std::vector<Layer>& layersIn, const Options& opt, const std::vector<Point>& points,
+                  const std::vector<Face>& facesIn)
 {
+	// solids only in 3D (a 2D plan has their axes / outlines)
+	const std::vector<Face> noFaces;
+	const std::vector<Face>& faces = opt.flat ? noFaces : facesIn;
 	// 2D plan: flatten, drop elements that collapse (vertical edges), drop repeated vertices
 	std::vector<Polyline> lines;
 	for (const Polyline& L : linesIn)
@@ -155,6 +159,9 @@ std::string build(const std::vector<Polyline>& linesIn, const std::vector<Layer>
 	for (const Point& p : points)
 		if (!hasLayer(p.layer))
 			layers.push_back(Layer{p.layer, 7});
+	for (const Face& f : faces)
+		if (!hasLayer(f.layer))
+			layers.push_back(Layer{f.layer, 7});
 
 	double mn[3] = {std::numeric_limits<double>::max(), std::numeric_limits<double>::max(), std::numeric_limits<double>::max()};
 	double mx[3] = {-mn[0], -mn[1], -mn[2]};
@@ -165,7 +172,11 @@ std::string build(const std::vector<Polyline>& linesIn, const std::vector<Layer>
 	for (const Point& p : points)
 		for (int d = 0; d < 3; ++d)
 			mn[d] = std::min(mn[d], p.p[d]), mx[d] = std::max(mx[d], p.p[d]);
-	if (lines.empty() && points.empty())
+	for (const Face& f : faces)
+		for (const auto& p : f.p)
+			for (int d = 0; d < 3; ++d)
+				mn[d] = std::min(mn[d], p[d]), mx[d] = std::max(mx[d], p[d]);
+	if (lines.empty() && points.empty() && faces.empty())
 		for (int d = 0; d < 3; ++d)
 			mn[d] = mx[d] = 0;
 
@@ -254,6 +265,13 @@ std::string build(const std::vector<Polyline>& linesIn, const std::vector<Layer>
 			GD(40, p.textHeight);
 			G(1, p.text);
 		}
+	}
+	for (const Face& f : faces)
+	{
+		G(0, "3DFACE");
+		G(8, f.layer);
+		for (int k = 0; k < 4; ++k)
+			GD(10 + k, f.p[size_t(k)][0]), GD(20 + k, f.p[size_t(k)][1]), GD(30 + k, f.p[size_t(k)][2]);
 	}
 	G(0, "ENDSEC");
 	G(0, "EOF");

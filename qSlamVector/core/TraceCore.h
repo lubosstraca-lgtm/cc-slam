@@ -76,6 +76,42 @@ struct Prism
 Prism tracePrism(const Index& idx, const float click[3], const PrismParams& p);
 
 
+//! ---------------------------------------------------------------- poles: round (stepped / tapering) and lattice / square
+struct PoleParams
+{
+	float maxWidth = 2.0f;   //!< (m) widest cross-section (a lattice mast's foot)
+	float maxHeight = 40.0f; //!< (m) up / down from the click
+	float slab = 0.10f;      //!< (m) height of a measured slice
+	float maxGap = 0.6f;     //!< (m) heights without a good slice bridged
+	float maxTiltDeg = 10.f; //!< the axis may lean up to this
+	float minPiece = 0.5f;   //!< (m) shortest part of a different size (a step, a taper)
+};
+//! a part of the pole with one shape: a cylinder / cone (round) or a prism / frustum of a pyramid (box)
+struct PolePiece
+{
+	double z0 = 0, z1 = 0;          //!< heights of its ends
+	Vertex c0{0, 0, 0}, c1{0, 0, 0}; //!< centres of its ends (on the axis)
+	double r0 = 0, r1 = 0;          //!< round: radii at the ends (equal = a cylinder)
+	double a0 = 0, b0 = 0, a1 = 0, b1 = 0; //!< box: sides at the ends (a along `angle`)
+};
+struct PoleFit
+{
+	bool ok = false;
+	std::string error;
+	bool round = true;          //!< round (circles) or a box (lattice mast, square column)
+	bool lattice = false;       //!< box: open (points on its edges, inside empty)
+	double angle = 0;           //!< box: direction of side a (rad, from +x)
+	std::vector<PolePiece> pieces; //!< bottom to top
+	Vertex base{0, 0, 0}, top{0, 0, 0}; //!< axis ends
+	double tilt = 0;            //!< (m) top off the foot horizontally
+	double rms = 0;             //!< of the slices to their shape (m)
+	size_t slices = 0;
+	std::vector<uint32_t> members; //!< working points of the pole (preview)
+};
+//! a standing pole at the click: slices every `slab` up and down, each fitted (circle or rectangle), the axis a
+//! straight line through their centres, the size along the height split into pieces (steps, tapers)
+PoleFit tracePole(const Index& idx, const float click[3], const PoleParams& p);
+
 //! ---------------------------------------------------------------- arms of poles (lamp arm, traction cantilever)
 struct ArmParams
 {

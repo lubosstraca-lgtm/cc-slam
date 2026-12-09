@@ -89,7 +89,8 @@ private:
 		T_SECTION, //!< section: 2 clicks -> profile window (measure, digitise)
 		T_SPOT,    //!< spot heights (click / grid)
 		T_WIRE,    //!< overhead wire: click -> conductor (catenary), clearance
-		T_SIGN     //!< sign boards: click -> plate outline, or all in the cloud
+		T_SIGN,    //!< sign boards: click -> plate outline, or all in the cloud
+		T_POLE     //!< standing pole: round (steps, tapers) / lattice / square -> 3D solids
 	};
 	struct TraceState
 	{
@@ -200,6 +201,7 @@ private:
 	edgecore::Plane withCoplanarParts(edgecore::Plane P);
 	bool mergeRequested() const;
 	// pipes
+	void makePole(const float click[3]);
 	void makePipe(const float click[3]);
 	void makePrism(const float click[3]);
 	void updatePanels();
@@ -390,7 +392,7 @@ private:
 	QDoubleSpinBox* m_trGap = nullptr;
 	QDoubleSpinBox* m_trTol = nullptr;
 	QWidget* m_pipePanel = nullptr;
-	QComboBox* m_pipeShape = nullptr; //!< 0 round (cylinder / cone), 1 prism (square column)
+	QComboBox* m_pipeShape = nullptr; //!< poles: 0 automatic (round / lattice / box from slices), 1 solid square column (from its faces)
 	QCheckBox* m_pipeArms = nullptr;  //!< vertical column: arms at the top (lamp arm, traction cantilever)
 	QCheckBox* m_pipeWires = nullptr; //!< ... and the wires hanging at the ends of the arms
 	//! arms (and wires) of a vertical pole into `holder`; text for the panel

@@ -60,6 +60,518 @@ Vertex limitTurn(const Vertex& from, const Vertex& to, double maxAngle)
 } // namespace
 
 // =====================================================================================
+// poles
+
+namespace
+{
+struct P2
+{
+	double x, y;
+};
+struct CircleFit
+{
+	double cx = 0, cy = 0, r = 0, rms = 1e9, arc = 0;
+	bool ok = false;
+};
+CircleFit circleOf(const std::vector<P2>& q)
+{
+	CircleFit C;
+	if (q.size() < 6)
+		return C;
+	double mx = 0, my = 0;
+	for (const P2& p : q)
+		mx += p.x, my += p.y;
+	mx /= double(q.size()), my /= double(q.size());
+	double S[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}}, Y[3] = {0, 0, 0};
+	for (const P2& p : q)
+	{
+		const double x = p.x - mx, y = p.y - my, w = -(x * x + y * y);
+		const double v[3] = {x, y, 1};
+		for (int i = 0; i < 3; ++i)
+		{
+			for (int j = 0; j < 3; ++j)
+				S[i][j] += v[i] * v[j];
+			Y[i] += v[i] * w;
+		}
+	}
+	auto det3 = [](const double M[3][3]) {
+		return M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+	};
+	const double D = det3(S);
+	if (std::fabs(D) < 1e-18)
+		return C;
+	double sol[3];
+	for (int k = 0; k < 3; ++k)
+	{
+		double M[3][3];
+		for (int i = 0; i < 3; ++i)
+			for (int j = 0; j < 3; ++j)
+				M[i][j] = j == k ? Y[i] : S[i][j];
+		sol[k] = det3(M) / D;
+	}
+	const double cx = -sol[0] / 2, cy = -sol[1] / 2, r2 = cx * cx + cy * cy - sol[2];
+	if (r2 <= 0)
+		return C;
+	C.cx = cx + mx, C.cy = cy + my, C.r = std::sqrt(r2);
+	double ss = 0;
+	std::vector<double> ang;
+	for (const P2& p : q)
+	{
+		const double d = std::hypot(p.x - C.cx, p.y - C.cy) - C.r;
+		ss += d * d;
+		ang.push_back(std::atan2(p.y - C.cy, p.x - C.cx));
+	}
+	C.rms = std::sqrt(ss / double(q.size()));
+	std::sort(ang.begin(), ang.end());
+	double gap = ang.front() + 2 * kPi - ang.back();
+	for (size_t i = 1; i < ang.size(); ++i)
+		gap = std::max(gap, ang[i] - ang[i - 1]);
+	C.arc = (2 * kPi - gap) * 180.0 / kPi;
+	C.ok = true;
+	return C;
+}
+bool goodCircle(const CircleFit& C, double maxR)
+{
+	return C.ok && C.r >= 0.02 && C.r <= maxR && C.rms <= std::max(0.008, 0.05 * C.r) && C.arc >= 70;
+}
+struct BoxFit
+{
+	double cx = 0, cy = 0, a = 0, b = 0, angle = 0;
+	bool hollow = false;
+};
+//! the rectangle around the points with sides along `angle` (2 % / 98 % quantiles: a stray point does not widen it)
+BoxFit boxAt(const std::vector<P2>& q, double angle)
+{
+	BoxFit B;
+	B.angle = angle;
+	if (q.size() < 4)
+		return B;
+	const double c = std::cos(angle), s = std::sin(angle);
+	std::vector<double> u, v;
+	for (const P2& p : q)
+		u.push_back(c * p.x + s * p.y), v.push_back(-s * p.x + c * p.y);
+	auto qt = [](std::vector<double> w, double f) {
+		const size_t k = std::min(w.size() - 1, size_t(f * double(w.size() - 1) + 0.5));
+		std::nth_element(w.begin(), w.begin() + std::ptrdiff_t(k), w.end());
+		return w[k];
+	};
+	const double u0 = qt(u, 0.02), u1 = qt(u, 0.98), v0 = qt(v, 0.02), v1 = qt(v, 0.98);
+	B.a = u1 - u0, B.b = v1 - v0;
+	const double uc = 0.5 * (u0 + u1), vc = 0.5 * (v0 + v1);
+	B.cx = c * uc - s * vc, B.cy = s * uc + c * vc;
+	size_t inside = 0;
+	for (size_t i = 0; i < u.size(); ++i)
+		if (std::fabs(u[i] - uc) < 0.3 * B.a && std::fabs(v[i] - vc) < 0.3 * B.b)
+			++inside;
+	B.hollow = inside < 0.1 * double(u.size());
+	return B;
+}
+//! the smallest rectangle around the points (its direction, 0..90 deg)
+double boxAngle(const std::vector<P2>& q)
+{
+	double best = 0, area = 1e300;
+	for (int k = 0; k < 90; ++k)
+	{
+		const double a = k * kPi / 180;
+		const BoxFit B = boxAt(q, a);
+		if (B.a * B.b < area)
+			area = B.a * B.b, best = a;
+	}
+	// refine
+	for (double d = -0.9; d <= 0.9; d += 0.1)
+	{
+		const double a = best + d * kPi / 180;
+		const BoxFit B = boxAt(q, a);
+		if (B.a * B.b < area)
+			area = B.a * B.b, best = a;
+	}
+	return best;
+}
+
+//! the points of a slice near (cx, cy): connected to the cell nearest the centre (link `link`)
+std::vector<uint32_t> sliceAt(const Index& idx, double cx, double cy, double z, double R, double slab, double link)
+{
+	const float* X = idx.xyz();
+	std::vector<uint32_t> near, out;
+	const float P[3] = {float(cx), float(cy), float(z)};
+	idx.radius(P, float(std::hypot(R, 0.5 * slab)), near);
+	std::vector<uint32_t> in;
+	for (uint32_t i : near)
+		if (std::fabs(X[3 * size_t(i) + 2] - z) <= 0.5 * slab && std::hypot(X[3 * size_t(i)] - cx, X[3 * size_t(i) + 1] - cy) <= R)
+			in.push_back(i);
+	if (in.empty())
+		return out;
+	// connected (in plan) to the point nearest the centre
+	std::vector<char> done(in.size(), 0);
+	size_t seed = 0;
+	double bd = 1e300;
+	for (size_t k = 0; k < in.size(); ++k)
+	{
+		const double d = std::hypot(X[3 * size_t(in[k])] - cx, X[3 * size_t(in[k]) + 1] - cy);
+		if (d < bd)
+			bd = d, seed = k;
+	}
+	std::vector<size_t> stack{seed};
+	done[seed] = 1;
+	while (!stack.empty())
+	{
+		const size_t u = stack.back();
+		stack.pop_back();
+		out.push_back(in[u]);
+		for (size_t k = 0; k < in.size(); ++k)
+			if (!done[k] && std::hypot(X[3 * size_t(in[k])] - X[3 * size_t(in[u])], X[3 * size_t(in[k]) + 1] - X[3 * size_t(in[u]) + 1]) <= link)
+				done[k] = 1, stack.push_back(k);
+	}
+	return out;
+}
+} // namespace
+
+PoleFit tracePole(const Index& idx, const float click[3], const PoleParams& p)
+{
+	PoleFit R;
+	const float* X = idx.xyz();
+	const double slab = std::max(0.03, double(p.slab));
+	const double link = std::max(0.2, 6.0 * double(idx.spacing()));
+	auto pts2 = [&](const std::vector<uint32_t>& ids) {
+		std::vector<P2> q;
+		q.reserve(ids.size());
+		for (uint32_t i : ids)
+			q.push_back({X[3 * size_t(i)], X[3 * size_t(i) + 1]});
+		return q;
+	};
+	// ---- 1. the clicked slice: what it is (a circle, or a box) and where its centre is
+	const std::vector<uint32_t> s0 = sliceAt(idx, click[0], click[1], click[2], 0.75 * p.maxWidth, slab, link);
+	if (s0.size() < 8)
+	{
+		R.error = "no points";
+		return R;
+	}
+	std::vector<P2> q0 = pts2(s0);
+	const CircleFit C0 = circleOf(q0);
+	R.round = goodCircle(C0, 0.5 * p.maxWidth);
+	double angle = 0;
+	double boxLink = link;
+	if (!R.round)
+	{
+		// a lattice: its corners are apart in a thin slice - the clicked piece and the small pieces around it
+		// (within the widest mast) that together make a box
+		const std::vector<uint32_t> all = sliceAt(idx, click[0], click[1], click[2], 0.75 * p.maxWidth, slab, 1e9);
+		std::vector<std::vector<uint32_t>> comps;
+		{
+			std::vector<char> done(all.size(), 0);
+			for (size_t s = 0; s < all.size(); ++s)
+			{
+				if (done[s])
+					continue;
+				std::vector<size_t> st{s};
+				done[s] = 1;
+				std::vector<uint32_t> c;
+				while (!st.empty())
+				{
+					const size_t u = st.back();
+					st.pop_back();
+					c.push_back(all[u]);
+					for (size_t k = 0; k < all.size(); ++k)
+						if (!done[k] && std::hypot(X[3 * size_t(all[k])] - X[3 * size_t(all[u])], X[3 * size_t(all[k]) + 1] - X[3 * size_t(all[u]) + 1]) <= link)
+							done[k] = 1, st.push_back(k);
+				}
+				comps.push_back(c);
+			}
+		}
+		std::vector<uint32_t> box = s0;
+		auto ext = [&](const std::vector<uint32_t>& ids) {
+			const std::vector<P2> q = pts2(ids);
+			const BoxFit B = boxAt(q, boxAngle(q));
+			return std::max(B.a, B.b);
+		};
+		for (const auto& c : comps)
+		{
+			if (c.size() < 3 || std::find(s0.begin(), s0.end(), c.front()) != s0.end() || ext(c) > 0.4)
+				continue;
+			std::vector<uint32_t> u = box;
+			u.insert(u.end(), c.begin(), c.end());
+			const std::vector<P2> q = pts2(u);
+			const BoxFit B = boxAt(q, boxAngle(q));
+			if (std::max(B.a, B.b) <= p.maxWidth && B.hollow)
+				box = u;
+		}
+		if (box.size() > s0.size())
+		{
+			boxLink = 1e9; // a lattice: every point near its outline belongs to it
+			q0 = pts2(box);
+		}
+		angle = boxAngle(q0);
+		angle = boxAngle(q0);
+		const BoxFit B = boxAt(q0, angle);
+		if (std::max(B.a, B.b) > p.maxWidth || std::max(B.a, B.b) < 0.05)
+		{
+			R.error = "not a pole";
+			return R;
+		}
+	}
+	struct Slice
+	{
+		double z, cx, cy, s1, s2, res; // round: s1 = r; box: s1 = a, s2 = b
+		size_t n;
+	};
+	std::vector<Slice> sl;
+	auto fit = [&](const std::vector<uint32_t>& ids, double z, Slice& S) {
+		const std::vector<P2> q = pts2(ids);
+		if (q.size() < 6)
+			return false;
+		S.z = z, S.n = q.size();
+		if (R.round)
+		{
+			const CircleFit C = circleOf(q);
+			if (!goodCircle(C, 0.5 * p.maxWidth))
+				return false;
+			S.cx = C.cx, S.cy = C.cy, S.s1 = C.r, S.s2 = 0, S.res = C.rms;
+			return true;
+		}
+		const BoxFit B = boxAt(q, angle);
+		if (std::max(B.a, B.b) > p.maxWidth)
+			return false;
+		S.cx = B.cx, S.cy = B.cy, S.s1 = B.a, S.s2 = B.b, S.res = 0;
+		return true;
+	};
+	{
+		Slice S{};
+		std::vector<uint32_t> first = s0;
+		if (!R.round && boxLink > 1e8)
+		{
+			const BoxFit B = boxAt(q0, angle);
+			first = sliceAt(idx, B.cx, B.cy, click[2], 0.5 * std::hypot(B.a, B.b) + 0.05, slab, boxLink);
+		}
+		if (!fit(first, click[2], S))
+		{
+			R.error = "not a pole";
+			return R;
+		}
+		sl.push_back(S);
+	}
+	// ---- 2. up and down, slice by slice: near the last centre, about its size; stop where nothing fits
+	//      (the ground / a plinth below, the top and its arms above) for longer than maxGap
+	for (int dir : {+1, -1})
+	{
+		Slice last = sl.front();
+		double z = last.z;
+		double missed = 0;
+		std::vector<Slice> got;
+		while (std::fabs(z - click[2]) < p.maxHeight)
+		{
+			z += dir * slab;
+			const double half = R.round ? last.s1 : 0.5 * std::hypot(last.s1, last.s2);
+			const std::vector<uint32_t> ids = sliceAt(idx, last.cx, last.cy, z, half + 0.12, slab, R.round ? link : boxLink);
+			Slice S{};
+			bool ok = fit(ids, z, S);
+			if (ok)
+			{
+				// it continues the pole: the centre near, the size not jumping more than a step would
+				const double moved = std::hypot(S.cx - last.cx, S.cy - last.cy);
+				const double grow = R.round ? S.s1 - last.s1 : std::max(S.s1 - last.s1, S.s2 - last.s2);
+				ok = moved <= 0.05 + 0.5 * missed + 0.3 * half && grow <= 0.06 + 0.1 * half;
+			}
+			if (!ok)
+			{
+				missed += slab;
+				if (missed > p.maxGap)
+					break;
+				continue;
+			}
+			missed = 0;
+			got.push_back(S);
+			last = S;
+		}
+		for (const Slice& S : got)
+			sl.push_back(S);
+	}
+	std::sort(sl.begin(), sl.end(), [](const Slice& a, const Slice& b) { return a.z < b.z; });
+	if (sl.size() < 5)
+	{
+		R.error = "too short";
+		return R;
+	}
+	if (!R.round)
+	{
+		// the direction of the box from all slices, the slices again in it
+		std::vector<P2> all;
+		const double zc = click[2];
+		(void)zc;
+		double sa = 0, ca = 0;
+		for (const Slice& S : sl)
+		{
+			const std::vector<uint32_t> ids = sliceAt(idx, S.cx, S.cy, S.z, 0.5 * std::hypot(S.s1, S.s2) + 0.05, slab, boxLink);
+			const double a = boxAngle(pts2(ids));
+			sa += std::sin(4 * a) * double(ids.size()), ca += std::cos(4 * a) * double(ids.size());
+		}
+		angle = std::atan2(sa, ca) / 4;
+		size_t hollow = 0;
+		for (Slice& S : sl)
+		{
+			const std::vector<uint32_t> ids = sliceAt(idx, S.cx, S.cy, S.z, 0.5 * std::hypot(S.s1, S.s2) + 0.05, slab, boxLink);
+			const BoxFit B = boxAt(pts2(ids), angle);
+			S.cx = B.cx, S.cy = B.cy, S.s1 = B.a, S.s2 = B.b;
+			hollow += B.hollow;
+		}
+		R.lattice = hollow > sl.size() / 2;
+		R.angle = angle;
+	}
+	// ---- 3. the axis: a straight line through the centres (a bad centre left out)
+	double bx = 0, by = 0, ax = 0, ay = 0;
+	std::vector<char> use(sl.size(), 1);
+	for (int it = 0; it < 3; ++it)
+	{
+		double sz = 0, sx = 0, sy = 0, szz = 0, szx = 0, szy = 0, n = 0;
+		for (size_t i = 0; i < sl.size(); ++i)
+			if (use[i])
+				sz += sl[i].z, sx += sl[i].cx, sy += sl[i].cy, szz += sl[i].z * sl[i].z, szx += sl[i].z * sl[i].cx, szy += sl[i].z * sl[i].cy, n += 1;
+		const double den = n * szz - sz * sz;
+		if (n < 3 || den <= 1e-12)
+			break;
+		bx = (n * szx - sz * sx) / den, by = (n * szy - sz * sy) / den;
+		ax = (sx - bx * sz) / n, ay = (sy - by * sz) / n;
+		std::vector<double> res;
+		for (size_t i = 0; i < sl.size(); ++i)
+			res.push_back(std::hypot(sl[i].cx - ax - bx * sl[i].z, sl[i].cy - ay - by * sl[i].z));
+		std::vector<double> sorted = res;
+		std::nth_element(sorted.begin(), sorted.begin() + std::ptrdiff_t(sorted.size() / 2), sorted.end());
+		const double lim = 3.0 * sorted[sorted.size() / 2] + 0.01;
+		for (size_t i = 0; i < sl.size(); ++i)
+			use[i] = res[i] <= lim;
+	}
+	if (std::atan(std::hypot(bx, by)) * 180.0 / kPi > p.maxTiltDeg)
+	{
+		R.error = "tilted";
+		return R;
+	}
+	// ---- 4. the size along the height: median of 5, then split into pieces (a straight line each: constant =
+	//      cylinder / prism, sloping = cone / frustum), the fewest pieces that fit (dynamic programming)
+	const size_t n = sl.size();
+	std::vector<double> z(n), f1(n), f2(n);
+	for (size_t i = 0; i < n; ++i)
+	{
+		z[i] = sl[i].z;
+		std::vector<double> w1, w2;
+		for (size_t j = i >= 2 ? i - 2 : 0; j <= std::min(n - 1, i + 2); ++j)
+			w1.push_back(sl[j].s1), w2.push_back(sl[j].s2);
+		std::nth_element(w1.begin(), w1.begin() + std::ptrdiff_t(w1.size() / 2), w1.end());
+		std::nth_element(w2.begin(), w2.begin() + std::ptrdiff_t(w2.size() / 2), w2.end());
+		f1[i] = w1[w1.size() / 2], f2[i] = w2[w2.size() / 2];
+	}
+	// prefix sums for line fits of f1, f2 against z
+	std::vector<double> Sz(n + 1, 0), Szz(n + 1, 0), S1(n + 1, 0), S11(n + 1, 0), Sz1(n + 1, 0), S2(n + 1, 0), S22(n + 1, 0), Sz2(n + 1, 0);
+	for (size_t i = 0; i < n; ++i)
+	{
+		Sz[i + 1] = Sz[i] + z[i], Szz[i + 1] = Szz[i] + z[i] * z[i];
+		S1[i + 1] = S1[i] + f1[i], S11[i + 1] = S11[i] + f1[i] * f1[i], Sz1[i + 1] = Sz1[i] + z[i] * f1[i];
+		S2[i + 1] = S2[i] + f2[i], S22[i + 1] = S22[i] + f2[i] * f2[i], Sz2[i + 1] = Sz2[i] + z[i] * f2[i];
+	}
+	auto lineSse = [&](size_t a, size_t b, const std::vector<double>& Sf, const std::vector<double>& Sff, const std::vector<double>& Szf, double& k, double& q) {
+		const double m = double(b - a);
+		const double sz = Sz[b] - Sz[a], szz = Szz[b] - Szz[a], sf = Sf[b] - Sf[a], sff = Sff[b] - Sff[a], szf = Szf[b] - Szf[a];
+		const double den = m * szz - sz * sz;
+		k = den > 1e-12 ? (m * szf - sz * sf) / den : 0.0;
+		q = (sf - k * sz) / m;
+		// sum of (f - q - k z)^2
+		return std::max(0.0, sff - 2 * q * sf - 2 * k * szf + m * q * q + 2 * q * k * sz + k * k * szz);
+	};
+	auto segCost = [&](size_t a, size_t b) {
+		double k, q;
+		double c = lineSse(a, b, S1, S11, Sz1, k, q);
+		if (!R.round)
+			c += lineSse(a, b, S2, S22, Sz2, k, q);
+		return c;
+	};
+	// noise: of the raw sizes around the medians
+	double noise = 0;
+	for (size_t i = 0; i < n; ++i)
+		noise += (sl[i].s1 - f1[i]) * (sl[i].s1 - f1[i]) + (R.round ? 0.0 : (sl[i].s2 - f2[i]) * (sl[i].s2 - f2[i]));
+	noise = noise / double(n);
+	const double penalty = std::max(4e-4, 40.0 * noise);
+	const size_t minLen = std::max<size_t>(4, size_t(std::lround(p.minPiece / slab)));
+	std::vector<double> best(n + 1, 1e300);
+	std::vector<size_t> from(n + 1, 0);
+	best[0] = 0;
+	for (size_t b = minLen; b <= n; ++b)
+		for (size_t a = 0; a + minLen <= b; ++a)
+		{
+			if (best[a] >= 1e299 || (a > 0 && a < minLen))
+				continue;
+			const double c = best[a] + segCost(a, b) + penalty;
+			if (c < best[b])
+				best[b] = c, from[b] = a;
+		}
+	std::vector<std::pair<size_t, size_t>> segs;
+	if (best[n] >= 1e299)
+		segs.push_back({0, n});
+	else
+		for (size_t b = n; b > 0; b = from[b])
+			segs.push_back({from[b], b});
+	std::reverse(segs.begin(), segs.end());
+	// ---- 5. the pieces: their ends meet halfway between the slices; the foot down to the lowest points under it
+	double zFoot = z.front() - 0.5 * slab, zTop = z.back() + 0.5 * slab;
+	{
+		// the foot: the lowest points within the pole's outline just below the last slice (to the ground)
+		const double half = R.round ? sl.front().s1 : 0.5 * std::hypot(sl.front().s1, sl.front().s2);
+		std::vector<uint32_t> near;
+		const float P[3] = {float(sl.front().cx), float(sl.front().cy), float(zFoot - 0.5)};
+		idx.radius(P, float(std::hypot(half + 0.05, 0.5)), near);
+		double lo = zFoot;
+		for (uint32_t i : near)
+			if (std::hypot(X[3 * size_t(i)] - sl.front().cx, X[3 * size_t(i) + 1] - sl.front().cy) <= half + 0.05)
+				lo = std::min(lo, double(X[3 * size_t(i) + 2]));
+		zFoot = lo;
+	}
+	auto axisAt = [&](double zz) { return Vertex{ax + bx * zz, ay + by * zz, zz}; };
+	auto sizeAt = [&](size_t a, size_t b, double zz, bool second) {
+		double k, q;
+		if (second)
+			lineSse(a, b, S2, S22, Sz2, k, q);
+		else
+			lineSse(a, b, S1, S11, Sz1, k, q);
+		// a slope within 1 cm over the piece: constant
+		const double span = z[b - 1] - z[a];
+		if (std::fabs(k) * span < 0.01)
+		{
+			const double m = double(b - a);
+			return ((second ? S2[b] - S2[a] : S1[b] - S1[a]) / m);
+		}
+		return q + k * zz;
+	};
+	for (size_t s = 0; s < segs.size(); ++s)
+	{
+		const auto [a, b] = segs[s];
+		PolePiece P;
+		P.z0 = s == 0 ? zFoot : 0.5 * (z[a - 1] + z[a]);
+		P.z1 = s + 1 == segs.size() ? zTop : 0.5 * (z[b - 1] + z[b]);
+		P.c0 = axisAt(P.z0), P.c1 = axisAt(P.z1);
+		if (R.round)
+			P.r0 = sizeAt(a, b, P.z0, false), P.r1 = sizeAt(a, b, P.z1, false);
+		else
+		{
+			P.a0 = sizeAt(a, b, P.z0, false), P.a1 = sizeAt(a, b, P.z1, false);
+			P.b0 = sizeAt(a, b, P.z0, true), P.b1 = sizeAt(a, b, P.z1, true);
+		}
+		R.pieces.push_back(P);
+	}
+	R.base = axisAt(zFoot), R.top = axisAt(zTop);
+	R.tilt = std::hypot(bx, by) * (zTop - zFoot);
+	R.slices = n;
+	double rr = 0;
+	for (const Slice& S : sl)
+		rr += S.res * S.res;
+	R.rms = std::sqrt(rr / double(n));
+	// members for the preview: points within the outline at every slice
+	for (const Slice& S : sl)
+	{
+		const std::vector<uint32_t> ids = sliceAt(idx, S.cx, S.cy, S.z, (R.round ? S.s1 : 0.5 * std::hypot(S.s1, S.s2)) + 0.04, slab, R.round ? link : boxLink);
+		R.members.insert(R.members.end(), ids.begin(), ids.end());
+	}
+	R.ok = true;
+	return R;
+}
+
+// =====================================================================================
 // pipes
 
 namespace

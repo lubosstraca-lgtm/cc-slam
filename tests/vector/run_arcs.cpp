@@ -101,6 +101,23 @@ int main()
 		if (v2 != A.size() || b2 != size_t(arcs) || v3 <= A.size())
 			++fails;
 	}
+	// 3D faces (solids): written in 3D, left out of a 2D plan
+	{
+		edgedxf::Face F;
+		F.layer = "STLPY";
+		F.p = {{{0, 0, 0}, {1, 0, 0}, {1, 0, 2}, {1, 0, 2}}};
+		const std::string d3 = edgedxf::build({}, {}, edgedxf::Options{}, {}, {F, F});
+		edgedxf::Options o2;
+		o2.flat = true;
+		const std::string flat = edgedxf::build({}, {}, o2, {}, {F});
+		size_t n3 = 0;
+		for (size_t pos = 0; (pos = d3.find("3DFACE", pos)) != std::string::npos; ++pos)
+			++n3;
+		printf("dxf: %zu 3DFACE in 3D, %s in 2D, layer STLPY %s\n", n3, flat.find("3DFACE") == std::string::npos ? "none" : "some",
+		       d3.find("\nSTLPY\n") != std::string::npos ? "listed" : "missing");
+		if (n3 != 2 || flat.find("3DFACE") != std::string::npos || d3.find("\nSTLPY\n") == std::string::npos)
+			++fails;
+	}
 	printf(fails ? "FAILED\n" : "OK\n");
 	return fails;
 }

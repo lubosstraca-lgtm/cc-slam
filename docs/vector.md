@@ -301,3 +301,16 @@ Test `run_trace` aj s `ESTN=1` (rovnaké výsledky).
 
 Doplnené (9. 12. popoludní): normály sa neodhadujú pre celé pracovné mračno, ale len pre body, ktoré nástroj pri
 kliku a pri sledovaní rúry / stĺpa naozaj načíta (`Index::enableLazyNormals`, každý bod raz). Test `LAZYN=1`.
+
+## Stĺpy a potrubia oddelene, telesá do exportu (9. 12.)
+
+- Rodina „Potrubia a valce“ má dva nástroje: **Stĺp (okrúhly, mrežový, hranatý)** a **Potrubie / rúra**.
+- Stĺp (`tracePole`): vrstvy po 10 cm hore aj dole od kliku, v každej kružnica (okrúhly) alebo obdĺžnik s pevným
+  natočením (mrežový / hranatý; rohy mreže v tenkej vrstve sa spoja); koniec, kde nič nesedí dlhšie ako „Premostiť do“
+  (zem, vrch s ramenami). Os = priamka cez stredy (zlé vynechané, sklon do 10°), päta = najnižší bod pod stĺpom.
+  Veľkosť po výške (medián z 5) sa rozdelí na časti dynamickým programovaním (najmenej 0,5 m): v každej priamka –
+  konštantná = valec / hranol, so sklonom = kužeľ / zrezaný ihlan. Stupňovitý stĺp 0–3 m ⌀ 0,30 / 3–8 m ⌀ 0,20 →
+  2 valce; mrežový 1,0 → 0,2 m → 1 zrezaný ihlan; 1,0 → 0,6 m a potom rovný → 2 časti. Normály netreba.
+  „Plný hranatý stĺp (podľa jeho stien)“ = doterajší hranol (keď je vidno len stenu).
+- Telesá (valce, kužele, ihlany stĺpov; valce potrubí; hranol) majú vrstvu a export DXF ich zapíše ako 3DFACE
+  (v 2D pôdoryse sa vynechajú); DGN z nich spraví uzavreté plochy. Konzola vypíše počet plôch.

@@ -4,6 +4,7 @@
 #include "TraceCore.h"
 
 #include <cmath>
+#include <functional>
 #include <cstdio>
 #include <cstdlib>
 #include <random>
@@ -580,6 +581,91 @@ int main()
 		       B, da, std::hypot(P.cx - cx, P.cy - cy), P.z0, P.z1, P.rms);
 		if (!P.ok || std::fabs(sa - A) > 0.02 || std::fabs(sb - B) > 0.02 || da > 1.5 || std::hypot(P.cx - cx, P.cy - cy) > 0.02 || P.z1 - P.z0 < H - 0.3)
 			++fails;
+	}
+	// ------------------------------------------------------------------ poles: stepped round, tapering lattice, lattice with a break, tilted
+	{
+		const double PI_ = 3.14159265358979;
+		auto ground = [](Cloud& C, double cx, double cy) {
+			for (double x = cx - 3; x <= cx + 3; x += 0.03)
+				for (double y = cy - 3; y <= cy + 3; y += 0.03)
+					C.add(x, y, 0, 0, 0, 1);
+		};
+		// round: seen from one side (-y), radius by height, axis leaning by `lean` m per m (in x)
+		auto round = [&](Cloud& C, double cx, double cy, double H, double lean, const std::function<double(double)>& r) {
+			for (double z = 0; z <= H; z += 0.012)
+			{
+				const double rr = r(z), ox = lean * z;
+				for (double a = PI_; a <= 2 * PI_; a += 0.012 / rr)
+					C.add(cx + ox + rr * std::cos(a), cy + rr * std::sin(a), z, std::cos(a), std::sin(a), 0);
+			}
+		};
+		// lattice: 4 corner angles and bracing, side w(z)
+		auto lattice = [&](Cloud& C, double cx, double cy, double H, const std::function<double(double)>& w) {
+			for (double z = 0; z <= H; z += 0.012)
+			{
+				const double h = 0.5 * w(z);
+				for (int sx : {-1, 1})
+					for (int sy : {-1, 1})
+						for (double f = 0; f <= 0.05; f += 0.012)
+							C.add(cx + sx * (h - f), cy + sy * h, z, 0, sy, 0), C.add(cx + sx * h, cy + sy * (h - f), z, sx, 0, 0);
+				const double t = std::fmod(z, 0.8) / 0.8;
+				const double u = (t < 0.5 ? 2 * t : 2 - 2 * t) * 2 * h - h;
+				C.add(cx + u, cy - h, z, 0, -1, 0), C.add(cx + u, cy + h, z, 0, 1, 0), C.add(cx - h, cy + u, z, -1, 0, 0), C.add(cx + h, cy + u, z, 1, 0, 0);
+			}
+		};
+		struct Case
+		{
+			const char* name;
+			int kind; // 0 stepped round, 1 tapering lattice, 2 lattice with a break, 3 tilted round
+		};
+		for (const Case K : {Case{"stepped round pole", 0}, Case{"tapering lattice mast", 1}, Case{"lattice: taper then straight", 2}, Case{"tilted round pole", 3}})
+		{
+			Cloud C;
+			ground(C, 0, 0);
+			float click[3] = {0, 0, 1.5f};
+			if (K.kind == 0)
+			{
+				round(C, 0, 0, 8, 0, [](double z) { return z < 3 ? 0.15 : 0.10; });
+				click[0] = 0, click[1] = -0.15f;
+			}
+			else if (K.kind == 1)
+			{
+				lattice(C, 0, 0, 10, [](double z) { return 1.0 - 0.08 * z; });
+				click[0] = 0.2f, click[1] = -0.5f + 0.04f * 1.5f;
+			}
+			else if (K.kind == 2)
+			{
+				lattice(C, 0, 0, 10, [](double z) { return z < 4 ? 1.0 - 0.1 * z : 0.6; });
+				click[0] = 0.2f, click[1] = -0.5f + 0.05f * 1.5f;
+			}
+			else
+			{
+				round(C, 0, 0, 8, std::tan(5 * PI_ / 180), [](double) { return 0.12; });
+				click[0] = float(std::tan(5 * PI_ / 180) * 1.5), click[1] = -0.12f;
+			}
+			edgecore::Index idx;
+			idx.build(C.xyz.data(), C.nrm.data(), C.size(), 0.02f);
+			edgecore::PoleParams pp;
+			const edgecore::PoleFit P = edgecore::tracePole(idx, click, pp);
+			printf("%s: ok %d (%s) %s%s, %zu pieces, z %.2f – %.2f, tilt %.3f, rms %.4f\n", K.name, int(P.ok), P.error.c_str(), P.round ? "round" : "box",
+			       P.lattice ? " lattice" : "", P.pieces.size(), P.base[2], P.top[2], P.tilt, P.rms);
+			for (const auto& q : P.pieces)
+				printf("    %.2f – %.2f: r %.3f → %.3f, a %.3f → %.3f, b %.3f → %.3f\n", q.z0, q.z1, q.r0, q.r1, q.a0, q.a1, q.b0, q.b1);
+			bool ok = P.ok && P.base[2] < 0.1 && P.top[2] > (K.kind == 1 || K.kind == 2 ? 9.6 : 7.6);
+			if (K.kind == 0)
+				ok = ok && P.round && P.pieces.size() == 2 && std::fabs(P.pieces[0].z1 - 3) < 0.15 && std::fabs(P.pieces[0].r0 - 0.15) < 0.01 &&
+				     std::fabs(P.pieces[0].r1 - 0.15) < 0.01 && std::fabs(P.pieces[1].r0 - 0.10) < 0.01 && std::fabs(P.pieces[1].r1 - 0.10) < 0.01;
+			if (K.kind == 1)
+				ok = ok && !P.round && P.lattice && P.pieces.size() == 1 && std::fabs(P.pieces[0].a0 - 1.0) < 0.05 && std::fabs(P.pieces[0].a1 - 0.2) < 0.05 &&
+				     std::fabs(P.pieces[0].b1 - 0.2) < 0.05;
+			if (K.kind == 2)
+				ok = ok && !P.round && P.pieces.size() == 2 && std::fabs(P.pieces[0].z1 - 4) < 0.3 && std::fabs(P.pieces[0].a0 - 1.0) < 0.05 &&
+				     std::fabs(P.pieces[1].a0 - 0.6) < 0.05 && std::fabs(P.pieces[1].a1 - 0.6) < 0.05;
+			if (K.kind == 3)
+				ok = ok && P.round && P.pieces.size() == 1 && std::fabs(P.tilt - 8 * std::tan(5 * PI_ / 180)) < 0.05 && std::fabs(P.pieces[0].r0 - 0.12) < 0.01;
+			if (!ok)
+				++fails;
+		}
 	}
 	printf(fails ? "FAILED\n" : "OK\n");
 	return fails ? 1 : 0;

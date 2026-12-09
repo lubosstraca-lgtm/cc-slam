@@ -28,6 +28,13 @@ struct Point
 	double textHeight = 0.25; //!< (m)
 };
 
+//! a 3D face (triangle: the 4th corner = the 3rd) - solids (poles, pipes) as meshes of faces
+struct Face
+{
+	std::string layer;
+	std::array<std::array<double, 3>, 4> p{};
+};
+
 struct Layer
 {
 	std::string name;
@@ -47,7 +54,8 @@ struct Options
 size_t snapEnds(std::vector<Polyline>& lines, double tol);
 
 //! the whole DXF file as text; layers used by the polylines but not listed get colour 7
-std::string build(const std::vector<Polyline>& lines, const std::vector<Layer>& layers, const Options& opt, const std::vector<Point>& points = {});
+std::string build(const std::vector<Polyline>& lines, const std::vector<Layer>& layers, const Options& opt, const std::vector<Point>& points = {},
+                  const std::vector<Face>& faces = {});
 
 //! build() written to a file (the plugin writes through QFile instead: Unicode paths on Windows)
 bool write(const std::string& path, const std::vector<Polyline>& lines, const std::vector<Layer>& layers, const Options& opt, std::string& error,

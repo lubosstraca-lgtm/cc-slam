@@ -19,6 +19,7 @@
 #include <ccCylinder.h>
 #include <ccCone.h>
 #include <ccBox.h>
+#include <ccMesh.h>
 #include <ccGLMatrix.h>
 #include <ccPolyline.h>
 #include <ccScalarField.h>
@@ -561,10 +562,12 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		auto* pf = new QFormLayout(m_pipePanel);
 		pf->setContentsMargins(0, 0, 0, 0);
 		m_pipeShape = new QComboBox;
-		m_pipeShape->addItem(QString::fromUtf8("Okrúhle – rúra, valec, kužeľový stĺp"));
-		m_pipeShape->addItem(QString::fromUtf8("Hranaté – štvorcový / obdĺžnikový stĺp (zvislý)"));
-		m_pipeShape->setToolTip(QString::fromUtf8("Okrúhle: valec sa sleduje pozdĺž osi, postupne sa zužujúci stĺp vyjde ako kužeľ.\n"
-		                                          "Hranaté: prierez = najmenší obdĺžnik zvislých stien pri kliknutí, stĺp sa sleduje hore aj dole."));
+		m_pipeShape->addItem(QString::fromUtf8("Automaticky – okrúhly / mrežový / hranatý"));
+		m_pipeShape->addItem(QString::fromUtf8("Plný hranatý stĺp (podľa jeho stien)"));
+		m_pipeShape->setToolTip(QString::fromUtf8("Automaticky: stĺp sa zmeria po vrstvách každých 10 cm (kružnica alebo obdĺžnik), os je priamka cez ich stredy\n"
+		                                          "(sklon do 10°) a priemer / strany po výške sa rozdelia na časti: valec, kužeľ, hranol, zrezaný ihlan.\n"
+		                                          "Stupňovitý stĺp (napr. 0–3 m ⌀ 0,30, vyššie ⌀ 0,20) = dva valce; mrežový stožiar zúžený hore = zrezaný ihlan.\n"
+		                                          "Plný hranatý: prierez z jeho zvislých stien (keď je vidno len jednu - dve steny)."));
 		pf->addRow("Tvar:", m_pipeShape);
 		m_pipeArms = new QCheckBox(QString::fromUtf8("Zvislý stĺp: aj výložníky (lampa, trakčné vedenie)"));
 		m_pipeArms->setToolTip(QString::fromUtf8("Pri zvislom stĺpe sa pri jeho vrchu hľadajú ramená: výložník lampy, konzola / výložník trakčného\n"
@@ -579,8 +582,8 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		pf->addRow(m_pipeWires);
 		pf->addRow("Max. priemer:", m_pipeMax);
 		pf->addRow("Premostiť do:", m_pipeGap);
-		pf->addRow(hint("Klikni na rúru (stĺp, zábradlie…): nájde sa valec a sleduje sa pozdĺž osi aj cez kolená. "
-		                "Výsledok: os (vrstva POTRUBIA) s priemerom v názve a valce na kontrolu."));
+		pf->addRow(hint("Potrubie: klikni na rúru – valec sa sleduje pozdĺž osi aj cez kolená (vrstva POTRUBIA). "
+		                "Stĺp: klikni na stĺp – valce / kužele / ihlany po výške (vrstva STLPY). Os aj telesá idú do exportu (telesá ako 3D plochy)."));
 	}
 
 	// ---- edge panel
@@ -1307,7 +1310,7 @@ bool EdgeTool::traceMode() const
 
 bool EdgeTool::pipeMode() const
 {
-	return currentTool() == T_PIPE;
+	return currentTool() == T_PIPE || currentTool() == T_POLE;
 }
 
 void EdgeTool::setFamily(int family)
@@ -1346,7 +1349,8 @@ void EdgeTool::fillToolCombo(int preferTool)
 	    {T_SPOT, "Výškové kóty", "Klik = kóta (bod s výškou); mriežka kót na teréne; export do DXF"},
 	    {T_WIRE, "Vzdušné vedenie", "Klik na vodič → 3D reťazovka vodiča, najnižší bod, výška nad terénom"},
 	    {T_SIGN, "Dopravné značky / tabule", "Klik na tabuľu → obdĺžnik tabule s rozmermi; alebo všetky reflexné tabule v mračne naraz"},
-	    {T_PIPE, "Potrubie / valec", "Klik na rúru, stĺp, zábradlie → os valca s priemerom, sleduje sa aj cez kolená"}};
+	    {T_PIPE, "Potrubie / rúra", "Klik na rúru, zábradlie → os rúry s priemerom a valce, sleduje sa aj cez kolená"},
+	    {T_POLE, "Stĺp (okrúhly, mrežový, hranatý)", "Klik na stojaci stĺp → okrúhly: valce / kužele po výške (aj stupňovitý); mrežový / hranatý: zrezané ihlany / hranoly; os, sklon"}};
 	std::vector<int> list;
 	switch (m_family)
 	{
@@ -1357,7 +1361,7 @@ void EdgeTool::fillToolCombo(int preferTool)
 		list = {T_TRACE, T_SECTION, T_SPOT, T_WIRE, T_SIGN};
 		break;
 	case F_PIPES:
-		list = {T_PIPE};
+		list = {T_POLE, T_PIPE};
 		break;
 	default:
 		list = {T_DEV};
@@ -1492,7 +1496,20 @@ void EdgeTool::updatePanels()
 	m_spotPanel->setVisible(t == T_SPOT);
 	m_wirePanel->setVisible(t == T_WIRE);
 	m_signPanel->setVisible(t == T_SIGN);
-	m_pipePanel->setVisible(t == T_PIPE);
+	m_pipePanel->setVisible(t == T_PIPE || t == T_POLE);
+	if (auto* pf = qobject_cast<QFormLayout*>(m_pipePanel->layout()))
+	{
+		// poles: their shape and arms; pipes: neither
+		for (QWidget* w : std::initializer_list<QWidget*>{m_pipeShape, m_pipeArms, m_pipeWires})
+		{
+			w->setVisible(t == T_POLE);
+			if (QWidget* l = pf->labelForField(w))
+				l->setVisible(t == T_POLE);
+		}
+		if (QWidget* l = pf->labelForField(m_pipeMax))
+			if (auto* lab = qobject_cast<QLabel*>(l))
+				lab->setText(t == T_POLE ? QString::fromUtf8("Max. šírka:") : QString::fromUtf8("Max. priemer:"));
+	}
 	m_selPanel->setVisible(t == T_EDGE || t == T_SHAPE || t == T_ROOM || t == T_OPEN || t == T_DEV);
 	m_planeOpts->setVisible(t == T_EDGE || t == T_SHAPE || t == T_ROOM || t == T_OPEN || t == T_PLAN || t == T_DEV);
 	m_keepFirst->setVisible(t == T_EDGE || t == T_SHAPE);
@@ -1693,7 +1710,7 @@ void EdgeTool::onShortcut(int key)
 			undoLast();
 		return;
 	}
-	if (t == T_SPOT || t == T_PIPE || t == T_PLAN || t == T_WIRE || t == T_SIGN)
+	if (t == T_SPOT || t == T_PIPE || t == T_POLE || t == T_PLAN || t == T_WIRE || t == T_SIGN)
 	{
 		if (key == Qt::Key_Backspace)
 			undoLast();
@@ -1908,6 +1925,9 @@ void EdgeTool::handleClick(const float clickIn[3])
 		return;
 	case T_PIPE:
 		makePipe(click);
+		return;
+	case T_POLE:
+		makePole(click);
 		return;
 	case T_PLAN:
 		makeFloorPlan(click);
@@ -2152,8 +2172,12 @@ void EdgeTool::onToolChanged()
 		msg3d = QString::fromUtf8("Značky: klikni na tabuľu");
 		break;
 	case T_PIPE:
-		setInfo("Klikni na <b>rúru</b> alebo stĺp.");
+		setInfo("Klikni na <b>rúru</b>.");
 		msg3d = "Potrubie: klikni na rúru";
+		break;
+	case T_POLE:
+		setInfo(QString::fromUtf8("Klikni na <b>stĺp</b> (okrúhly, mrežový alebo hranatý), najlepšie 1–2 m nad zemou."));
+		msg3d = QString::fromUtf8("Stĺp: klikni na stĺp");
 		break;
 	default:
 		setInfo("Klikni na bod <b>prvej</b> roviny.");
@@ -5860,6 +5884,7 @@ void EdgeTool::makePrism(const float click[3])
 		v->copyGlobalShiftAndScale(*m_cloud);
 	box->setColor(ccColor::Rgba(120, 200, 255, 255));
 	box->showColors(true);
+	box->setMetaData("SN_layer", "STLPY");
 	holder->addChild(box);
 	const QString armTxt = addPoleArms(holder, edgecore::Vertex{P.cx, P.cy, P.z0}, edgecore::Vertex{P.cx, P.cy, P.z1}, 0.5 * std::hypot(P.a, P.b));
 	group->addChild(holder);
@@ -5960,13 +5985,142 @@ QString EdgeTool::addPoleArms(ccHObject* holder, const edgecore::Vertex& base, c
 	return "<br>" + txt.join("<br>") + (wires ? QString::fromUtf8("<br>Vodičov od výložníkov: %1").arg(wires) : QString());
 }
 
-void EdgeTool::makePipe(const float click[3])
+void EdgeTool::makePole(const float click[3])
 {
 	if (m_pipeShape && m_pipeShape->currentIndex() == 1)
 	{
 		makePrism(click);
 		return;
 	}
+	edgecore::PoleParams pp;
+	pp.maxWidth = float(std::max(1.6, m_pipeMax->value())); // a lattice mast's foot is often wider than a pipe
+	pp.maxGap = float(std::max(0.3, m_pipeGap->value()));
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	const edgecore::PoleFit P = edgecore::tracePole(*m_index, click, pp);
+	QApplication::restoreOverrideCursor();
+	if (!P.ok)
+	{
+		QString why = QString::fromUtf8("na kliknutom mieste nie je stĺp");
+		if (P.error == "tilted")
+			why = QString::fromUtf8("os je naklonená viac ako 10° (na šikmé rúry je nástroj Potrubie)");
+		else if (P.error == "too short")
+			why = QString::fromUtf8("stĺp je príliš krátky alebo zakrytý");
+		setInfo(QString::fromUtf8("<font color='red'>Stĺp sa nenašiel: %1.</font> Klikni na stĺp 1–2 m nad zemou; plný hranatý stĺp, z ktorého je vidno len stenu – "
+		                          "Tvar „Plný hranatý stĺp“.")
+		            .arg(why));
+		return;
+	}
+	++m_pipeCounter;
+	const double H = P.top[2] - P.base[2];
+	auto mm = [](double m) { return QString::number(1000.0 * m, 'f', 0); };
+	QStringList sizes;
+	for (const auto& q : P.pieces)
+	{
+		if (P.round)
+			sizes << (std::fabs(q.r0 - q.r1) < 0.003 ? QString::fromUtf8("⌀ %1").arg(mm(2 * q.r0)) : QString::fromUtf8("⌀ %1 → %2").arg(mm(2 * q.r0), mm(2 * q.r1)));
+		else
+			sizes << (std::fabs(q.a0 - q.a1) < 0.005 && std::fabs(q.b0 - q.b1) < 0.005 ? QString::fromUtf8("%1 × %2").arg(mm(q.a0), mm(q.b0))
+			                                                                             : QString::fromUtf8("%1 × %2 → %3 × %4").arg(mm(q.a0), mm(q.b0), mm(q.a1), mm(q.b1)));
+	}
+	const QString kind = P.round ? QString::fromUtf8("okrúhly") : (P.lattice ? QString::fromUtf8("mrežový") : QString::fromUtf8("hranatý"));
+	bool newGroup = false;
+	ccHObject* group = resultGroup(newGroup);
+	auto* holder = new ccHObject(QString::fromUtf8("Stĺp %1  %2  %3 mm  (výška %4 m)").arg(m_pipeCounter).arg(kind).arg(sizes.join(" | ")).arg(H, 0, 'f', 2));
+	holder->setMetaData("SN_layer", "STLPY");
+	holder->setMetaData("SN_poleKind", kind);
+	holder->setMetaData("SN_poleHeight", H);
+	holder->setMetaData("SN_poleTilt", P.tilt);
+	const ccColor::Rgba col(0, 170, 255, 255);
+	if (ccPolyline* pl = makePolyline({P.base, P.top}, false, QString::fromUtf8("Os stĺpa %1 (v. %2 m)").arg(m_pipeCounter).arg(H, 0, 'f', 2), col, "STLPY", *m_cloud))
+	{
+		pl->setWidth(2);
+		holder->addChild(pl);
+	}
+	for (size_t k = 0; k < P.pieces.size(); ++k)
+	{
+		const edgecore::PolePiece& q = P.pieces[k];
+		const double L = dist3(q.c0, q.c1);
+		if (L < 1e-3)
+			continue;
+		const QString pname = QString::fromUtf8("Časť %1: %2 – %3 m  %4 mm").arg(k + 1).arg(q.z0 - P.base[2], 0, 'f', 2).arg(q.z1 - P.base[2], 0, 'f', 2).arg(sizes[int(k)]);
+		ccGenericMesh* m = nullptr;
+		if (P.round)
+		{
+			const CCVector3 dir(PointCoordinateType((q.c1[0] - q.c0[0]) / L), PointCoordinateType((q.c1[1] - q.c0[1]) / L), PointCoordinateType((q.c1[2] - q.c0[2]) / L));
+			ccGLMatrix M = ccGLMatrix::FromToRotation(CCVector3(0, 0, 1), dir);
+			M.setTranslation(CCVector3(PointCoordinateType(0.5 * (q.c0[0] + q.c1[0])), PointCoordinateType(0.5 * (q.c0[1] + q.c1[1])),
+			                           PointCoordinateType(0.5 * (q.c0[2] + q.c1[2]))));
+			ccGenericPrimitive* prim = std::fabs(q.r0 - q.r1) < 0.003
+			                               ? static_cast<ccGenericPrimitive*>(new ccCylinder(PointCoordinateType(0.5 * (q.r0 + q.r1)), PointCoordinateType(L), &M, pname, 32))
+			                               : static_cast<ccGenericPrimitive*>(new ccCone(PointCoordinateType(q.r0), PointCoordinateType(q.r1), PointCoordinateType(L), 0, 0, &M, pname, 32));
+			if (auto* v = dynamic_cast<ccPointCloud*>(prim->getAssociatedCloud()))
+				v->copyGlobalShiftAndScale(*m_cloud);
+			prim->setColor(ccColor::Rgba(120, 200, 255, 255));
+			prim->showColors(true);
+			m = prim;
+		}
+		else
+		{
+			// a frustum of a pyramid (a prism when the ends are alike): 8 corners, 12 triangles
+			auto* vert = new ccPointCloud("vertices");
+			vert->reserve(8);
+			const double c = std::cos(P.angle), s = std::sin(P.angle);
+			for (int e = 0; e < 2; ++e)
+			{
+				const edgecore::Vertex& C = e ? q.c1 : q.c0;
+				const double ha = 0.5 * (e ? q.a1 : q.a0), hb = 0.5 * (e ? q.b1 : q.b0);
+				const double uv[4][2] = {{-ha, -hb}, {ha, -hb}, {ha, hb}, {-ha, hb}};
+				for (const auto& w : uv)
+					vert->addPoint(CCVector3(PointCoordinateType(C[0] + c * w[0] - s * w[1]), PointCoordinateType(C[1] + s * w[0] + c * w[1]), PointCoordinateType(C[2])));
+			}
+			vert->copyGlobalShiftAndScale(*m_cloud);
+			vert->setEnabled(false);
+			auto* mesh = new ccMesh(vert);
+			mesh->reserve(12);
+			for (unsigned j = 0; j < 4; ++j)
+			{
+				const unsigned j1 = (j + 1) % 4;
+				mesh->addTriangle(j, j1, 4 + j1);
+				mesh->addTriangle(j, 4 + j1, 4 + j);
+			}
+			mesh->addTriangle(0, 2, 1), mesh->addTriangle(0, 3, 2);
+			mesh->addTriangle(4, 5, 6), mesh->addTriangle(4, 6, 7);
+			mesh->addChild(vert);
+			mesh->copyGlobalShiftAndScale(*m_cloud);
+			mesh->setName(pname);
+			mesh->computeNormals(true);
+			vert->setColor(ccColor::Rgba(120, 200, 255, 255));
+			mesh->showColors(true);
+			m = mesh;
+		}
+		m->setMetaData("SN_layer", "STLPY");
+		holder->addChild(m);
+	}
+	const double width = P.round ? (P.pieces.empty() ? 0.1 : std::max(P.pieces.back().r1, P.pieces.front().r0))
+	                             : (P.pieces.empty() ? 0.1 : 0.5 * std::hypot(P.pieces.back().a1, P.pieces.back().b1));
+	const QString armTxt = addPoleArms(holder, P.base, P.top, width);
+	group->addChild(holder);
+	addResult(holder, newGroup, group);
+	pushResult({holder->getUniqueID()}, 7);
+	edgecore::Plane shown;
+	shown.members = P.members;
+	showPreview(0, &shown);
+	const QString msg = QString::fromUtf8("Stĺp %1: %2, %3 mm, výška %4 m, %5 časti, sklon %6 cm, päta %7 m n. m.")
+	                        .arg(m_pipeCounter)
+	                        .arg(kind)
+	                        .arg(sizes.join(" | "))
+	                        .arg(H, 0, 'f', 2)
+	                        .arg(P.pieces.size())
+	                        .arg(100 * P.tilt, 0, 'f', 1)
+	                        .arg(m_cloud->toGlobal3d(CCVector3d(P.base[0], P.base[1], P.base[2])).z, 0, 'f', 2);
+	setInfo(msg + armTxt + QString::fromUtf8("<br>Klikni na ďalší stĺp (Backspace = odstrániť posledný)."));
+	m_app->dispToConsole(tag() + msg);
+	m_app->updateUI();
+	refresh();
+}
+
+void EdgeTool::makePipe(const float click[3])
+{
 	edgecore::PipeParams pp;
 	pp.maxRadius = float(m_pipeMax->value() / 2.0);
 	pp.maxGap = float(m_pipeGap->value());
@@ -6052,6 +6206,7 @@ void EdgeTool::makePipe(const float click[3])
 			v->copyGlobalShiftAndScale(*m_cloud);
 		prim->setColor(ccColor::Rgba(120, 200, 255, 255));
 		prim->showColors(true);
+		prim->setMetaData("SN_layer", "POTRUBIA");
 		holder->addChild(prim);
 	}
 	// vertical column: arms at its top
