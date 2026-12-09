@@ -52,6 +52,10 @@ const LayerDef kLayers[] = {{"HRANY", "Hrany (priesečníky rovín)", 1},
                             {"LINIE", "Sledované línie (obrubníky…)", 30},
                             {"ZNACENIE", "Vodorovné značenie (obrysy čiar)", 50},
                             {"VEDENIE", "Vzdušné vedenie (vodiče)", 150},
+                            {"TROLEJ", "Trolejový drôt (s nosným lanom)", 150},
+                            {"NOSNE_LANO", "Nosné lano trolejového vedenia", 140},
+                            {"VESIAKY", "Vešiaky medzi trolejom a nosným lanom", 8},
+                            {"KRIZENIE", "Kríženia / rozdvojenia vodičov", 2},
                             {"ZNACKY", "Dopravné značky (tabule)", 7},
                             {"PROFILY", "Línie prvkov podľa profilu (zvodidlá, koľajnice)", 230},
                             {"POTRUBIA", "Osi potrubí / valcov / kužeľov", 140},
@@ -66,6 +70,26 @@ QString layerOf(const ccHObject* o)
 {
 	const QString l = o->getMetaData("SN_layer").toString();
 	return l.isEmpty() ? QString("INE") : l;
+}
+
+//! every layer used by a polyline / tagged cloud under obj (also ones this table does not know: they are offered
+//! and exported too, instead of being dropped)
+void gatherLayers(const ccHObject* obj, std::set<QString>& out)
+{
+	if (!obj)
+		return;
+	if (obj->isA(CC_TYPES::POLY_LINE) || (obj->isA(CC_TYPES::POINT_CLOUD) && !obj->getMetaData("SN_layer").toString().isEmpty()))
+		out.insert(layerOf(obj));
+	for (unsigned i = 0; i < obj->getChildrenNumber(); ++i)
+		gatherLayers(obj->getChild(i), out);
+}
+
+bool knownLayer(const QString& l)
+{
+	for (const auto& L : kLayers)
+		if (l == L.name)
+			return true;
+	return false;
 }
 
 void collect(ccHObject* obj, std::vector<edgedxf::Polyline>& out, const std::set<QString>& layers, std::set<unsigned>& seen,
@@ -198,6 +222,12 @@ bool exportDxfDialog(QWidget* parent, ccMainAppInterface* app, const std::vector
 	std::set<QString> allLayers;
 	for (const auto& L : kLayers)
 		allLayers.insert(L.name);
+	for (ccHObject* r : roots)
+		gatherLayers(r, allLayers);
+	std::vector<QString> extraLayers;
+	for (const QString& l : allLayers)
+		if (!knownLayer(l))
+			extraLayers.push_back(l);
 	std::vector<edgedxf::Polyline> probe;
 	std::vector<edgedxf::Point> probePts;
 	{
@@ -273,6 +303,15 @@ bool exportDxfDialog(QWidget* parent, ccMainAppInterface* app, const std::vector
 		vl->addWidget(cb);
 		layerBox[L.name] = cb;
 	}
+	for (const QString& l : extraLayers)
+	{
+		const int n = count.count(l) ? count[l] : 0;
+		auto* cb = new QCheckBox(QString("%1 (%2)").arg(l).arg(n));
+		cb->setChecked(n > 0 && st.value(QString("layer_%1").arg(l), true).toBool());
+		cb->setEnabled(n > 0);
+		vl->addWidget(cb);
+		layerBox[l] = cb;
+	}
 	v->addWidget(gLay);
 	v->addWidget(new QLabel(QString::fromUtf8("Súradnice sú globálne (pôvodný systém mračna). Exportujú sa len viditeľné vrstvy a objekty –\n"
 	                                          "vrstva vypnutá v strome DB alebo v paneli SLAM (Vrstvy) sa vynechá.")));
@@ -334,6 +373,9 @@ bool exportDxfDialog(QWidget* parent, ccMainAppInterface* app, const std::vector
 	for (const auto& L : kLayers)
 		if (chosen.count(L.name))
 			layers.push_back({L.name, L.color});
+	for (const QString& l : extraLayers)
+		if (chosen.count(l))
+			layers.push_back({l.toStdString(), 7});
 	edgedxf::Options opt;
 	opt.flat = r2d->isChecked();
 	opt.snap = snapOn->isChecked() ? snapTol->value() : 0.0;
