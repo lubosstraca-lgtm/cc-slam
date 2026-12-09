@@ -324,3 +324,10 @@ Doplnené (9. 12. popoludní): dva stĺpy blízko seba sa už nespájajú – ok
 nie) a ďalej len vnútri svojho obdĺžnika (+10 cm). Kus kružnice, ktorý je časťou niečoho väčšieho (roh mreže), nie je
 okrúhly stĺp. Tvar: Automaticky / Len okrúhly / Len hranatý / mrežový / Plný hranatý (podľa stien). Testy: dva
 okrúhle 16 cm od seba, dva mrežové 30 cm od seba.
+
+Doplnené (9. 12. večer): veci pripevnené na mrežovom stĺpe (konzola, tabuľa, výložník, izolátory) už stĺp
+nerozsekajú na hrubé kusy. Okno pri sledovaní nahor/nadol ide podľa mediánu posledných rezov (nerastie s tým, čo
+trčí), každá zo 4 strán stĺpa je priamka po kusoch a rez, ktorý zo strany trčí o viac ako 3 cm, sa pre tú stranu
+nepočíta. Nový kus len tam, kde sa mení zúženie (najmenej 1,5 m), kusy na seba nadväzujú bez schodu. Test: mrežový
+1,0 → 0,2 m s konzolou, tabuľou, 2 výložníkmi a izolátormi → 1 zrezaný ihlan. D1d4, mrežový stožiar: predtým 3 kusy so
+skokom 0,51 → 0,66 m, teraz 1 kus 0,99 × 0,78 → 0,40 × 0,40 m.

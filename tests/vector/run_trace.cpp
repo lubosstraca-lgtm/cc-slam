@@ -616,10 +616,12 @@ int main()
 		struct Case
 		{
 			const char* name;
-			int kind; // 0 stepped round, 1 tapering lattice, 2 lattice with a break, 3 tilted round, 4 two round side by side, 5 two lattices side by side
+			int kind; // 0 stepped round, 1 tapering lattice, 2 lattice with a break, 3 tilted round, 4 two round side by side, 5 two lattices side by side,
+			          // 6 tapering lattice with things fixed to it
 		};
 		for (const Case K : {Case{"stepped round pole", 0}, Case{"tapering lattice mast", 1}, Case{"lattice: taper then straight", 2}, Case{"tilted round pole", 3},
-		                     Case{"two round poles 16 cm apart", 4}, Case{"two lattice masts 30 cm apart", 5}})
+		                     Case{"two round poles 16 cm apart", 4}, Case{"two lattice masts 30 cm apart", 5},
+		                     Case{"tapering lattice with a bracket, a sign, a cantilever and insulators", 6}})
 		{
 			Cloud C;
 			ground(C, 0, 0);
@@ -650,6 +652,28 @@ int main()
 				round(C, 0.40, 0, 8, 0, [](double) { return 0.12; });
 				click[0] = 0, click[1] = -0.12f;
 			}
+			else if (K.kind == 6)
+			{
+				lattice(C, 0, 0, 10, [](double z) { return 1.0 - 0.08 * z; });
+				// a bracket box on +x at 6.0-6.5 m (0.4 m out), a sign on -y at 2.5-3.3 m (0.3 m out, 0.8 m wide),
+				// a cantilever tube along +x at 7.5 m (3 m), a second one at 8.6 m, insulators on top (to 10.6 m)
+				for (double z = 6.0; z <= 6.5; z += 0.012)
+					for (double t = 0; t <= 0.4; t += 0.012)
+						for (double y = -0.15; y <= 0.15; y += 0.03)
+							C.add(0.5 * (1.0 - 0.08 * z) + t, y, z, 1, 0, 0);
+				for (double z = 2.5; z <= 3.3; z += 0.012)
+					for (double x = -0.4; x <= 0.4; x += 0.012)
+						C.add(x, -0.5 * (1.0 - 0.08 * z) - 0.3, z, 0, -1, 0);
+				for (double zc : {7.5, 8.6})
+					for (double x = 0; x <= 3.0; x += 0.012)
+						for (double a = 0; a < 2 * PI_; a += 0.3)
+							C.add(x, 0.03 * std::cos(a), zc + 0.03 * std::sin(a), 0, std::cos(a), std::sin(a));
+				for (double z = 10.0; z <= 10.6; z += 0.012)
+					for (double a = 0; a < 2 * PI_; a += 0.2)
+						for (double xo : {-0.25, 0.25})
+							C.add(xo + 0.08 * std::cos(a), 0.08 * std::sin(a), z, std::cos(a), std::sin(a), 0);
+				click[0] = 0.2f, click[1] = -0.5f + 0.04f * 1.5f;
+			}
 			else
 			{
 				lattice(C, 0, 0, 10, [](double) { return 0.6; });
@@ -664,7 +688,7 @@ int main()
 			       P.lattice ? " lattice" : "", P.pieces.size(), P.base[2], P.top[2], P.tilt, P.rms);
 			for (const auto& q : P.pieces)
 				printf("    %.2f – %.2f: r %.3f → %.3f, a %.3f → %.3f, b %.3f → %.3f\n", q.z0, q.z1, q.r0, q.r1, q.a0, q.a1, q.b0, q.b1);
-			bool ok = P.ok && P.base[2] < 0.1 && P.top[2] > (K.kind == 1 || K.kind == 2 || K.kind == 5 ? 9.6 : 7.6);
+			bool ok = P.ok && P.base[2] < 0.1 && P.top[2] > (K.kind == 1 || K.kind == 2 || K.kind == 5 || K.kind == 6 ? 9.6 : 7.6);
 			if (K.kind == 4)
 				ok = ok && P.round && P.pieces.size() == 1 && std::fabs(P.pieces[0].r0 - 0.12) < 0.01 && std::hypot(P.base[0], P.base[1]) < 0.02;
 			if (K.kind == 5)
@@ -673,6 +697,22 @@ int main()
 			if (K.kind == 0)
 				ok = ok && P.round && P.pieces.size() == 2 && std::fabs(P.pieces[0].z1 - 3) < 0.15 && std::fabs(P.pieces[0].r0 - 0.15) < 0.01 &&
 				     std::fabs(P.pieces[0].r1 - 0.15) < 0.01 && std::fabs(P.pieces[1].r0 - 0.10) < 0.01 && std::fabs(P.pieces[1].r1 - 0.10) < 0.01;
+			if (K.kind == 6)
+			{
+				// at most 2 pieces, joined without a step, the sizes of the mast (not of what is fixed to it)
+				ok = ok && !P.round && P.pieces.size() <= 2 && std::fabs(P.pieces.front().a0 - 1.0) < 0.06 && std::fabs(P.pieces.front().b0 - 1.0) < 0.06;
+				for (size_t i = 0; ok && i < P.pieces.size(); ++i)
+				{
+					const auto& q = P.pieces[i];
+					const double zz[2] = {q.z0, q.z1}, aa[2] = {q.a0, q.a1}, bb[2] = {q.b0, q.b1};
+					for (int e = 0; e < 2; ++e)
+						if (zz[e] > 0.2 && zz[e] < 9.8)
+							ok = ok && std::fabs(aa[e] - (1.0 - 0.08 * zz[e])) < 0.06 && std::fabs(bb[e] - (1.0 - 0.08 * zz[e])) < 0.06;
+					if (i > 0)
+						ok = ok && std::fabs(q.a0 - P.pieces[i - 1].a1) < 0.005 && std::fabs(q.b0 - P.pieces[i - 1].b1) < 0.005;
+				}
+				ok = ok && std::hypot(P.base[0], P.base[1]) < 0.05;
+			}
 			if (K.kind == 1)
 				ok = ok && !P.round && P.lattice && P.pieces.size() == 1 && std::fabs(P.pieces[0].a0 - 1.0) < 0.05 && std::fabs(P.pieces[0].a1 - 0.2) < 0.05 &&
 				     std::fabs(P.pieces[0].b1 - 0.2) < 0.05;

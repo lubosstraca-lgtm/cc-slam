@@ -276,6 +276,46 @@ std::vector<uint32_t> sliceAt(const Index& idx, double cx, double cy, double z, 
 	}
 	return out;
 }
+
+//! a straight line f = q + k z over [a, b) that ignores what sticks out (truncated quadratic: a residual counts at
+//! most T^2 - a bracket, a sign or a cantilever fixed to a mast is left out); thresholds 4T, 2T, T in turn
+struct RobLine
+{
+	double k = 0, q = 0, cost = 0;
+};
+RobLine robustLine(const std::vector<double>& z, const std::vector<double>& f, size_t a, size_t b, double T)
+{
+	RobLine L;
+	std::vector<char> in(b - a, 1);
+	auto fitIn = [&]() {
+		double m = 0, sz = 0, szz = 0, sf = 0, szf = 0;
+		for (size_t i = a; i < b; ++i)
+			if (in[i - a])
+				m += 1, sz += z[i], szz += z[i] * z[i], sf += f[i], szf += z[i] * f[i];
+		if (m < 2)
+			return false;
+		const double den = m * szz - sz * sz;
+		L.k = den > 1e-12 ? (m * szf - sz * sf) / den : 0.0;
+		L.q = (sf - L.k * sz) / m;
+		return true;
+	};
+	fitIn();
+	for (double t : {4 * T, 2 * T, T, T})
+	{
+		size_t nIn = 0;
+		for (size_t i = a; i < b; ++i)
+			nIn += (in[i - a] = std::fabs(f[i] - L.q - L.k * z[i]) <= t) ? 1 : 0;
+		if (nIn < 2 || !fitIn())
+			break;
+	}
+	L.cost = 0;
+	for (size_t i = a; i < b; ++i)
+	{
+		const double r = f[i] - L.q - L.k * z[i];
+		L.cost += std::min(r * r, T * T);
+	}
+	return L;
+}
 } // namespace
 
 PoleFit tracePole(const Index& idx, const float click[3], const PoleParams& p)
@@ -435,20 +475,40 @@ PoleFit tracePole(const Index& idx, const float click[3], const PoleParams& p)
 		double z = last.z;
 		double missed = 0;
 		std::vector<Slice> got;
+		// a lattice: the window follows the median of the last slices - something fixed to the mast (a bracket, a
+		// sign, a cantilever) widens a few slices only, the window does not grow with it
+		auto ref = [&]() {
+			if (R.round || got.size() < 3)
+				return last;
+			const size_t m = std::min<size_t>(10, got.size());
+			std::vector<double> w[4];
+			for (size_t i = got.size() - m; i < got.size(); ++i)
+				w[0].push_back(got[i].cx), w[1].push_back(got[i].cy), w[2].push_back(got[i].s1), w[3].push_back(got[i].s2);
+			Slice M = last;
+			double* dst[4] = {&M.cx, &M.cy, &M.s1, &M.s2};
+			for (int k = 0; k < 4; ++k)
+			{
+				std::nth_element(w[k].begin(), w[k].begin() + std::ptrdiff_t(m / 2), w[k].end());
+				*dst[k] = w[k][m / 2];
+			}
+			return M;
+		};
 		while (std::fabs(z - click[2]) < p.maxHeight)
 		{
 			z += dir * slab;
-			const double half = R.round ? last.s1 : 0.5 * std::hypot(last.s1, last.s2);
-			std::vector<uint32_t> ids = sliceAt(idx, last.cx, last.cy, z, half + 0.12, slab, R.round ? roundLink : boxLink);
+			const Slice W = ref();
+			const double half = R.round ? W.s1 : 0.5 * std::hypot(W.s1, W.s2);
+			std::vector<uint32_t> ids = sliceAt(idx, W.cx, W.cy, z, half + 0.12, slab, R.round ? roundLink : boxLink);
 			if (!R.round)
-				ids = inRect(ids, last.cx, last.cy, angle, last.s1, last.s2, 0.1);
+				ids = inRect(ids, W.cx, W.cy, angle, W.s1, W.s2, 0.06);
 			Slice S{};
 			bool ok = fit(ids, z, S);
 			if (ok)
 			{
-				// it continues the pole: the centre near, the size not jumping more than a step would
-				const double moved = std::hypot(S.cx - last.cx, S.cy - last.cy);
-				const double grow = R.round ? S.s1 - last.s1 : std::max(S.s1 - last.s1, S.s2 - last.s2);
+				// it continues the pole: the centre near, the size not jumping more than a step would (a lattice:
+				// the window already limits it)
+				const double moved = std::hypot(S.cx - W.cx, S.cy - W.cy);
+				const double grow = R.round ? S.s1 - W.s1 : 0.0;
 				ok = moved <= 0.05 + 0.5 * missed + 0.3 * half && grow <= 0.06 + 0.1 * half;
 			}
 			if (!ok)
@@ -495,6 +555,89 @@ PoleFit tracePole(const Index& idx, const float click[3], const PoleParams& p)
 		}
 		R.lattice = hollow > sl.size() / 2;
 		R.angle = angle;
+	}
+	// ---- 2b. box / lattice: its four sides each a straight line per piece, what sticks out of a side (a bracket,
+	//      a sign, a cantilever, an insulator) left out; pieces only where the taper changes (dynamic programming),
+	//      joined without a step. The slices then take the sizes and centres of these lines.
+	struct LatSeg
+	{
+		size_t a, b;
+		RobLine side[4];
+	};
+	std::vector<LatSeg> latSegs;
+	std::vector<double> latZ;
+	if (!R.round && sl.size() >= 5)
+	{
+		const size_t n = sl.size();
+		const double c = std::cos(angle), sn = std::sin(angle);
+		std::vector<double> o[4];
+		latZ.resize(n);
+		for (size_t i = 0; i < n; ++i)
+		{
+			const double uc = c * sl[i].cx + sn * sl[i].cy, vc = -sn * sl[i].cx + c * sl[i].cy;
+			latZ[i] = sl[i].z;
+			o[0].push_back(-(uc - 0.5 * sl[i].s1)), o[1].push_back(uc + 0.5 * sl[i].s1);
+			o[2].push_back(-(vc - 0.5 * sl[i].s2)), o[3].push_back(vc + 0.5 * sl[i].s2);
+		}
+		const double T = 0.03;
+		auto cost = [&](size_t a, size_t b) {
+			double cc = 0;
+			for (int k = 0; k < 4; ++k)
+				cc += robustLine(latZ, o[k], a, b, T).cost;
+			return cc;
+		};
+		// noise of the sides along one line
+		double sig2 = 0;
+		{
+			std::vector<double> r2;
+			for (int k = 0; k < 4; ++k)
+			{
+				const RobLine L = robustLine(latZ, o[k], 0, n, T);
+				for (size_t i = 0; i < n; ++i)
+					r2.push_back((o[k][i] - L.q - L.k * latZ[i]) * (o[k][i] - L.q - L.k * latZ[i]));
+			}
+			std::nth_element(r2.begin(), r2.begin() + std::ptrdiff_t(r2.size() / 2), r2.end());
+			sig2 = r2[r2.size() / 2] / 0.455; // median of chi2(1)
+		}
+		const double penalty = std::max(0.012, 100.0 * sig2);
+		const size_t minLen = std::max<size_t>(5, size_t(std::lround(std::max(1.5, double(p.minPiece)) / slab)));
+		std::vector<double> best(n + 1, 1e300);
+		std::vector<size_t> from(n + 1, 0);
+		best[0] = 0;
+		for (size_t b = minLen; b <= n; ++b)
+			for (size_t a = 0; a + minLen <= b; ++a)
+			{
+				if (best[a] >= 1e299 || (a > 0 && a < minLen))
+					continue;
+				const double cc = best[a] + cost(a, b) + penalty;
+				if (cc < best[b])
+					best[b] = cc, from[b] = a;
+			}
+		std::vector<std::pair<size_t, size_t>> segs;
+		if (best[n] >= 1e299)
+			segs.push_back({0, n});
+		else
+			for (size_t b = n; b > 0; b = from[b])
+				segs.push_back({from[b], b});
+		std::reverse(segs.begin(), segs.end());
+		for (const auto& [a, b] : segs)
+		{
+			LatSeg L{a, b, {}};
+			for (int k = 0; k < 4; ++k)
+				L.side[k] = robustLine(latZ, o[k], a, b, T);
+			latSegs.push_back(L);
+		}
+		// the slices from the lines (centres for the axis, sizes)
+		for (size_t s = 0; s < latSegs.size(); ++s)
+			for (size_t i = latSegs[s].a; i < latSegs[s].b; ++i)
+			{
+				double v[4];
+				for (int k = 0; k < 4; ++k)
+					v[k] = latSegs[s].side[k].q + latSegs[s].side[k].k * sl[i].z;
+				const double uc = 0.5 * (v[1] - v[0]), vc = 0.5 * (v[3] - v[2]);
+				sl[i].cx = c * uc - sn * vc, sl[i].cy = sn * uc + c * vc;
+				sl[i].s1 = v[0] + v[1], sl[i].s2 = v[2] + v[3];
+			}
 	}
 	// ---- 3. the axis: a straight line through the centres (a bad centre left out)
 	double bx = 0, by = 0, ax = 0, ay = 0;
@@ -582,12 +725,16 @@ PoleFit tracePole(const Index& idx, const float click[3], const PoleParams& p)
 				best[b] = c, from[b] = a;
 		}
 	std::vector<std::pair<size_t, size_t>> segs;
-	if (best[n] >= 1e299)
+	if (!latSegs.empty())
+		for (const LatSeg& L : latSegs)
+			segs.push_back({L.a, L.b});
+	else if (best[n] >= 1e299)
 		segs.push_back({0, n});
 	else
 		for (size_t b = n; b > 0; b = from[b])
 			segs.push_back({from[b], b});
-	std::reverse(segs.begin(), segs.end());
+	if (latSegs.empty())
+		std::reverse(segs.begin(), segs.end());
 	// ---- 5. the pieces: their ends meet halfway between the slices; the foot down to the lowest points under it
 	double zFoot = z.front() - 0.5 * slab, zTop = z.back() + 0.5 * slab;
 	{
@@ -627,6 +774,24 @@ PoleFit tracePole(const Index& idx, const float click[3], const PoleParams& p)
 		P.c0 = axisAt(P.z0), P.c1 = axisAt(P.z1);
 		if (R.round)
 			P.r0 = sizeAt(a, b, P.z0, false), P.r1 = sizeAt(a, b, P.z1, false);
+		else if (!latSegs.empty())
+		{
+			// the sides of this piece; at a joint the mean of both pieces (no step)
+			auto sideAt = [&](size_t ss, int k, double zz) { return latSegs[ss].side[k].q + latSegs[ss].side[k].k * zz; };
+			double v0[4], v1[4];
+			for (int k = 0; k < 4; ++k)
+			{
+				v0[k] = s == 0 ? sideAt(s, k, P.z0) : 0.5 * (sideAt(s - 1, k, P.z0) + sideAt(s, k, P.z0));
+				v1[k] = s + 1 == segs.size() ? sideAt(s, k, P.z1) : 0.5 * (sideAt(s, k, P.z1) + sideAt(s + 1, k, P.z1));
+			}
+			P.a0 = v0[0] + v0[1], P.a1 = v1[0] + v1[1];
+			P.b0 = v0[2] + v0[3], P.b1 = v1[2] + v1[3];
+			// a slope within 1 cm over the piece: constant
+			if (std::fabs(P.a1 - P.a0) < 0.01)
+				P.a0 = P.a1 = 0.5 * (P.a0 + P.a1);
+			if (std::fabs(P.b1 - P.b0) < 0.01)
+				P.b0 = P.b1 = 0.5 * (P.b0 + P.b1);
+		}
 		else
 		{
 			P.a0 = sizeAt(a, b, P.z0, false), P.a1 = sizeAt(a, b, P.z1, false);
