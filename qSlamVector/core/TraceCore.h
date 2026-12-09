@@ -85,6 +85,7 @@ struct PoleParams
 	float maxGap = 0.6f;     //!< (m) heights without a good slice bridged
 	float maxTiltDeg = 10.f; //!< the axis may lean up to this
 	float minPiece = 0.5f;   //!< (m) shortest part of a different size (a step, a taper)
+	int shape = 0;           //!< 0 automatic, 1 only round, 2 only a box (lattice / square)
 };
 //! a part of the pole with one shape: a cylinder / cone (round) or a prism / frustum of a pyramid (box)
 struct PolePiece

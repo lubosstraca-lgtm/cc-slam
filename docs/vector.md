@@ -314,3 +314,9 @@ kliku a pri sledovaní rúry / stĺpa naozaj načíta (`Index::enableLazyNormals
   „Plný hranatý stĺp (podľa jeho stien)“ = doterajší hranol (keď je vidno len stenu).
 - Telesá (valce, kužele, ihlany stĺpov; valce potrubí; hranol) majú vrstvu a export DXF ich zapíše ako 3DFACE
   (v 2D pôdoryse sa vynechajú); DGN z nich spraví uzavreté plochy. Konzola vypíše počet plôch.
+
+Doplnené (9. 12. popoludní): dva stĺpy blízko seba sa už nespájajú – okrúhly stĺp sa berie len ako súvislý povrch
+(väzba 5 cm), mrežový ako konštrukcia spojená s klikom v 1 m hrubej vrstve (výstuhy spájajú rohy, susedný stožiar
+nie) a ďalej len vnútri svojho obdĺžnika (+10 cm). Kus kružnice, ktorý je časťou niečoho väčšieho (roh mreže), nie je
+okrúhly stĺp. Tvar: Automaticky / Len okrúhly / Len hranatý / mrežový / Plný hranatý (podľa stien). Testy: dva
+okrúhle 16 cm od seba, dva mrežové 30 cm od seba.

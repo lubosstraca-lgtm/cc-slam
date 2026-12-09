@@ -563,6 +563,8 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		pf->setContentsMargins(0, 0, 0, 0);
 		m_pipeShape = new QComboBox;
 		m_pipeShape->addItem(QString::fromUtf8("Automaticky – okrúhly / mrežový / hranatý"));
+		m_pipeShape->addItem(QString::fromUtf8("Len okrúhly"));
+		m_pipeShape->addItem(QString::fromUtf8("Len hranatý / mrežový"));
 		m_pipeShape->addItem(QString::fromUtf8("Plný hranatý stĺp (podľa jeho stien)"));
 		m_pipeShape->setToolTip(QString::fromUtf8("Automaticky: stĺp sa zmeria po vrstvách každých 10 cm (kružnica alebo obdĺžnik), os je priamka cez ich stredy\n"
 		                                          "(sklon do 10°) a priemer / strany po výške sa rozdelia na časti: valec, kužeľ, hranol, zrezaný ihlan.\n"
@@ -3597,7 +3599,7 @@ void EdgeTool::loadSettings()
 	m_trTol->setValue(st.value("trTol", m_trTol->value()).toDouble());
 	m_pipeMax->setValue(st.value("pipeMax", m_pipeMax->value()).toDouble());
 	m_pipeGap->setValue(st.value("pipeGap", m_pipeGap->value()).toDouble());
-	m_pipeShape->setCurrentIndex(st.value("pipeShape", 0).toInt());
+	m_pipeShape->setCurrentIndex(std::clamp(st.value("poleShape", 0).toInt(), 0, 3));
 	m_pipeArms->setChecked(st.value("pipeArms", true).toBool());
 	m_pipeWires->setChecked(st.value("pipeWires", false).toBool());
 	m_trForceLen->setValue(st.value("trForce", m_trForceLen->value()).toDouble());
@@ -3667,7 +3669,7 @@ void EdgeTool::saveSettings() const
 	st.setValue("trTol", m_trTol->value());
 	st.setValue("pipeMax", m_pipeMax->value());
 	st.setValue("pipeGap", m_pipeGap->value());
-	st.setValue("pipeShape", m_pipeShape->currentIndex());
+	st.setValue("poleShape", m_pipeShape->currentIndex());
 	st.setValue("pipeArms", m_pipeArms->isChecked());
 	st.setValue("pipeWires", m_pipeWires->isChecked());
 	st.setValue("trForce", m_trForceLen->value());
@@ -5987,12 +5989,13 @@ QString EdgeTool::addPoleArms(ccHObject* holder, const edgecore::Vertex& base, c
 
 void EdgeTool::makePole(const float click[3])
 {
-	if (m_pipeShape && m_pipeShape->currentIndex() == 1)
+	if (m_pipeShape && m_pipeShape->currentIndex() == 3)
 	{
 		makePrism(click);
 		return;
 	}
 	edgecore::PoleParams pp;
+	pp.shape = m_pipeShape ? m_pipeShape->currentIndex() : 0; // 0 auto, 1 only round, 2 only a box
 	pp.maxWidth = float(std::max(1.6, m_pipeMax->value())); // a lattice mast's foot is often wider than a pipe
 	pp.maxGap = float(std::max(0.3, m_pipeGap->value()));
 	QApplication::setOverrideCursor(Qt::WaitCursor);
@@ -6001,7 +6004,9 @@ void EdgeTool::makePole(const float click[3])
 	if (!P.ok)
 	{
 		QString why = QString::fromUtf8("na kliknutom mieste nie je stĺp");
-		if (P.error == "tilted")
+		if (P.error == "not round")
+			why = QString::fromUtf8("v kliknutej výške sa nenašla kružnica (Tvar je „Len okrúhly“)");
+		else if (P.error == "tilted")
 			why = QString::fromUtf8("os je naklonená viac ako 10° (na šikmé rúry je nástroj Potrubie)");
 		else if (P.error == "too short")
 			why = QString::fromUtf8("stĺp je príliš krátky alebo zakrytý");

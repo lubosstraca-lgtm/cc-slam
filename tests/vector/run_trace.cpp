@@ -616,9 +616,10 @@ int main()
 		struct Case
 		{
 			const char* name;
-			int kind; // 0 stepped round, 1 tapering lattice, 2 lattice with a break, 3 tilted round
+			int kind; // 0 stepped round, 1 tapering lattice, 2 lattice with a break, 3 tilted round, 4 two round side by side, 5 two lattices side by side
 		};
-		for (const Case K : {Case{"stepped round pole", 0}, Case{"tapering lattice mast", 1}, Case{"lattice: taper then straight", 2}, Case{"tilted round pole", 3}})
+		for (const Case K : {Case{"stepped round pole", 0}, Case{"tapering lattice mast", 1}, Case{"lattice: taper then straight", 2}, Case{"tilted round pole", 3},
+		                     Case{"two round poles 16 cm apart", 4}, Case{"two lattice masts 30 cm apart", 5}})
 		{
 			Cloud C;
 			ground(C, 0, 0);
@@ -638,10 +639,22 @@ int main()
 				lattice(C, 0, 0, 10, [](double z) { return z < 4 ? 1.0 - 0.1 * z : 0.6; });
 				click[0] = 0.2f, click[1] = -0.5f + 0.05f * 1.5f;
 			}
-			else
+			else if (K.kind == 3)
 			{
 				round(C, 0, 0, 8, std::tan(5 * PI_ / 180), [](double) { return 0.12; });
 				click[0] = float(std::tan(5 * PI_ / 180) * 1.5), click[1] = -0.12f;
+			}
+			else if (K.kind == 4)
+			{
+				round(C, 0, 0, 8, 0, [](double) { return 0.12; });
+				round(C, 0.40, 0, 8, 0, [](double) { return 0.12; });
+				click[0] = 0, click[1] = -0.12f;
+			}
+			else
+			{
+				lattice(C, 0, 0, 10, [](double) { return 0.6; });
+				lattice(C, 0.9, 0, 10, [](double) { return 0.6; });
+				click[0] = 0.1f, click[1] = -0.3f;
 			}
 			edgecore::Index idx;
 			idx.build(C.xyz.data(), C.nrm.data(), C.size(), 0.02f);
@@ -651,7 +664,12 @@ int main()
 			       P.lattice ? " lattice" : "", P.pieces.size(), P.base[2], P.top[2], P.tilt, P.rms);
 			for (const auto& q : P.pieces)
 				printf("    %.2f – %.2f: r %.3f → %.3f, a %.3f → %.3f, b %.3f → %.3f\n", q.z0, q.z1, q.r0, q.r1, q.a0, q.a1, q.b0, q.b1);
-			bool ok = P.ok && P.base[2] < 0.1 && P.top[2] > (K.kind == 1 || K.kind == 2 ? 9.6 : 7.6);
+			bool ok = P.ok && P.base[2] < 0.1 && P.top[2] > (K.kind == 1 || K.kind == 2 || K.kind == 5 ? 9.6 : 7.6);
+			if (K.kind == 4)
+				ok = ok && P.round && P.pieces.size() == 1 && std::fabs(P.pieces[0].r0 - 0.12) < 0.01 && std::hypot(P.base[0], P.base[1]) < 0.02;
+			if (K.kind == 5)
+				ok = ok && !P.round && P.pieces.size() == 1 && std::fabs(P.pieces[0].a0 - 0.6) < 0.05 && std::fabs(P.pieces[0].b0 - 0.6) < 0.05 &&
+				     std::hypot(P.base[0], P.base[1]) < 0.05;
 			if (K.kind == 0)
 				ok = ok && P.round && P.pieces.size() == 2 && std::fabs(P.pieces[0].z1 - 3) < 0.15 && std::fabs(P.pieces[0].r0 - 0.15) < 0.01 &&
 				     std::fabs(P.pieces[0].r1 - 0.15) < 0.01 && std::fabs(P.pieces[1].r0 - 0.10) < 0.01 && std::fabs(P.pieces[1].r1 - 0.10) < 0.01;

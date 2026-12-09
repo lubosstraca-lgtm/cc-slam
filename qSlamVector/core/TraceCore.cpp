@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <map>
 
 namespace edgecore
 {
@@ -188,6 +189,57 @@ double boxAngle(const std::vector<P2>& q)
 	return best;
 }
 
+//! the points of `ids` connected (in 3D, steps up to `link`) to the one nearest to `seed`: grid of `link` cells
+std::vector<uint32_t> component3D(const float* X, const std::vector<uint32_t>& ids, const float seed[3], double link)
+{
+	std::vector<uint32_t> out;
+	if (ids.empty())
+		return out;
+	auto key = [link](double x, double y, double z) {
+		return std::array<long long, 3>{(long long)std::floor(x / link), (long long)std::floor(y / link), (long long)std::floor(z / link)};
+	};
+	std::map<std::array<long long, 3>, std::vector<size_t>> grid;
+	size_t s0 = 0;
+	double bd = 1e300;
+	for (size_t k = 0; k < ids.size(); ++k)
+	{
+		const float* P = X + 3 * size_t(ids[k]);
+		grid[key(P[0], P[1], P[2])].push_back(k);
+		const double d = std::hypot(P[0] - seed[0], P[1] - seed[1], P[2] - seed[2]);
+		if (d < bd)
+			bd = d, s0 = k;
+	}
+	std::vector<char> done(ids.size(), 0);
+	std::vector<size_t> st{s0};
+	done[s0] = 1;
+	const double l2 = link * link;
+	while (!st.empty())
+	{
+		const size_t u = st.back();
+		st.pop_back();
+		out.push_back(ids[u]);
+		const float* P = X + 3 * size_t(ids[u]);
+		const auto c = key(P[0], P[1], P[2]);
+		for (long long dx = -1; dx <= 1; ++dx)
+			for (long long dy = -1; dy <= 1; ++dy)
+				for (long long dz = -1; dz <= 1; ++dz)
+				{
+					auto it = grid.find({c[0] + dx, c[1] + dy, c[2] + dz});
+					if (it == grid.end())
+						continue;
+					for (size_t k : it->second)
+					{
+						if (done[k])
+							continue;
+						const float* Q = X + 3 * size_t(ids[k]);
+						if ((P[0] - Q[0]) * (P[0] - Q[0]) + (P[1] - Q[1]) * (P[1] - Q[1]) + (P[2] - Q[2]) * (P[2] - Q[2]) <= l2)
+							done[k] = 1, st.push_back(k);
+					}
+				}
+	}
+	return out;
+}
+
 //! the points of a slice near (cx, cy): connected to the cell nearest the centre (link `link`)
 std::vector<uint32_t> sliceAt(const Index& idx, double cx, double cy, double z, double R, double slab, double link)
 {
@@ -231,7 +283,9 @@ PoleFit tracePole(const Index& idx, const float click[3], const PoleParams& p)
 	PoleFit R;
 	const float* X = idx.xyz();
 	const double slab = std::max(0.03, double(p.slab));
+	// links of a slice: a round pole's surface is continuous (two poles side by side stay apart); a lattice is open
 	const double link = std::max(0.2, 6.0 * double(idx.spacing()));
+	const double roundLink = std::max(0.05, 3.0 * double(idx.spacing()));
 	auto pts2 = [&](const std::vector<uint32_t>& ids) {
 		std::vector<P2> q;
 		q.reserve(ids.size());
@@ -239,8 +293,20 @@ PoleFit tracePole(const Index& idx, const float click[3], const PoleParams& p)
 			q.push_back({X[3 * size_t(i)], X[3 * size_t(i) + 1]});
 		return q;
 	};
+	//! only the points inside a rectangle (+ margin): a mast standing next to it stays out
+	auto inRect = [&](std::vector<uint32_t> ids, double cx, double cy, double ang, double a, double b, double margin) {
+		const double c = std::cos(ang), sn = std::sin(ang);
+		const double uc = c * cx + sn * cy, vc = -sn * cx + c * cy;
+		ids.erase(std::remove_if(ids.begin(), ids.end(),
+		                         [&](uint32_t i) {
+			                         const double x = X[3 * size_t(i)], y = X[3 * size_t(i) + 1];
+			                         return std::fabs(c * x + sn * y - uc) > 0.5 * a + margin || std::fabs(-sn * x + c * y - vc) > 0.5 * b + margin;
+		                         }),
+		          ids.end());
+		return ids;
+	};
 	// ---- 1. the clicked slice: what it is (a circle, or a box) and where its centre is
-	const std::vector<uint32_t> s0 = sliceAt(idx, click[0], click[1], click[2], 0.75 * p.maxWidth, slab, link);
+	std::vector<uint32_t> s0 = sliceAt(idx, click[0], click[1], click[2], 0.75 * p.maxWidth, slab, roundLink);
 	if (s0.size() < 8)
 	{
 		R.error = "no points";
@@ -248,53 +314,65 @@ PoleFit tracePole(const Index& idx, const float click[3], const PoleParams& p)
 	}
 	std::vector<P2> q0 = pts2(s0);
 	const CircleFit C0 = circleOf(q0);
-	R.round = goodCircle(C0, 0.5 * p.maxWidth);
+	const bool circleOk = p.shape == 1 ? (C0.ok && C0.r <= 0.5 * p.maxWidth && C0.rms <= std::max(0.015, 0.1 * C0.r) && C0.arc >= 45)
+	                                   : goodCircle(C0, 0.5 * p.maxWidth);
+	bool partOfMore = false;
+	if (p.shape == 0 && circleOk)
+	{
+		// a small arc that is a part of something larger (a lattice's corner angle) is not a round pole
+		const std::vector<uint32_t> big = sliceAt(idx, click[0], click[1], click[2], 0.75 * p.maxWidth, slab, link);
+		const std::vector<P2> qb = pts2(big);
+		const BoxFit Bb = boxAt(qb, boxAngle(qb));
+		partOfMore = C0.r < 0.05 || std::max(Bb.a, Bb.b) > 5.0 * C0.r + 0.1;
+		if (partOfMore)
+		{
+			// ... unless it is a round pole with a neighbour: the neighbour is round too
+			partOfMore = std::max(Bb.a, Bb.b) > 2.0 * p.maxWidth || C0.r < 0.05;
+			if (!partOfMore)
+			{
+				std::vector<uint32_t> rest;
+				for (uint32_t i : big)
+					if (std::find(s0.begin(), s0.end(), i) == s0.end())
+						rest.push_back(i);
+				const CircleFit Cr = circleOf(pts2(rest));
+				partOfMore = !(goodCircle(Cr, 0.5 * p.maxWidth) && Cr.r > 0.04);
+			}
+		}
+	}
+	R.round = p.shape == 1 || (p.shape == 0 && circleOk && !partOfMore);
+	if (p.shape == 1 && !circleOk)
+	{
+		R.error = "not round";
+		return R;
+	}
+	if (!R.round)
+	{
+		s0 = sliceAt(idx, click[0], click[1], click[2], 0.75 * p.maxWidth, slab, link);
+		q0 = pts2(s0);
+	}
 	double angle = 0;
 	double boxLink = link;
 	if (!R.round)
 	{
-		// a lattice: its corners are apart in a thin slice - the clicked piece and the small pieces around it
-		// (within the widest mast) that together make a box
-		const std::vector<uint32_t> all = sliceAt(idx, click[0], click[1], click[2], 0.75 * p.maxWidth, slab, 1e9);
-		std::vector<std::vector<uint32_t>> comps;
+		// a lattice: its corners are apart in a thin slice, but its bracing joins them within a metre of height:
+		// the structure connected to the click in a 1 m thick slab, its points in the slice (a mast standing next to
+		// it is not joined to it)
+		std::vector<uint32_t> thick;
 		{
-			std::vector<char> done(all.size(), 0);
-			for (size_t s = 0; s < all.size(); ++s)
-			{
-				if (done[s])
-					continue;
-				std::vector<size_t> st{s};
-				done[s] = 1;
-				std::vector<uint32_t> c;
-				while (!st.empty())
-				{
-					const size_t u = st.back();
-					st.pop_back();
-					c.push_back(all[u]);
-					for (size_t k = 0; k < all.size(); ++k)
-						if (!done[k] && std::hypot(X[3 * size_t(all[k])] - X[3 * size_t(all[u])], X[3 * size_t(all[k]) + 1] - X[3 * size_t(all[u]) + 1]) <= link)
-							done[k] = 1, st.push_back(k);
-				}
-				comps.push_back(c);
-			}
+			std::vector<uint32_t> near;
+			const double Rt = 0.75 * p.maxWidth;
+			idx.radius(click, float(std::hypot(Rt, 0.5)), near);
+			for (uint32_t i : near)
+				if (std::fabs(X[3 * size_t(i) + 2] - click[2]) <= 0.5 && std::hypot(X[3 * size_t(i)] - click[0], X[3 * size_t(i) + 1] - click[1]) <= Rt)
+					thick.push_back(i);
 		}
-		std::vector<uint32_t> box = s0;
-		auto ext = [&](const std::vector<uint32_t>& ids) {
-			const std::vector<P2> q = pts2(ids);
-			const BoxFit B = boxAt(q, boxAngle(q));
-			return std::max(B.a, B.b);
-		};
-		for (const auto& c : comps)
-		{
-			if (c.size() < 3 || std::find(s0.begin(), s0.end(), c.front()) != s0.end() || ext(c) > 0.4)
-				continue;
-			std::vector<uint32_t> u = box;
-			u.insert(u.end(), c.begin(), c.end());
-			const std::vector<P2> q = pts2(u);
-			const BoxFit B = boxAt(q, boxAngle(q));
-			if (std::max(B.a, B.b) <= p.maxWidth && B.hollow)
-				box = u;
-		}
+		const std::vector<uint32_t> comp = component3D(X, thick, click, std::max(0.06, 3.0 * double(idx.spacing())));
+		std::vector<uint32_t> box;
+		for (uint32_t i : comp)
+			if (std::fabs(X[3 * size_t(i) + 2] - click[2]) <= 0.5 * slab)
+				box.push_back(i);
+		if (box.size() < s0.size())
+			box = s0;
 		if (box.size() > s0.size())
 		{
 			boxLink = 1e9; // a lattice: every point near its outline belongs to it
@@ -340,7 +418,7 @@ PoleFit tracePole(const Index& idx, const float click[3], const PoleParams& p)
 		if (!R.round && boxLink > 1e8)
 		{
 			const BoxFit B = boxAt(q0, angle);
-			first = sliceAt(idx, B.cx, B.cy, click[2], 0.5 * std::hypot(B.a, B.b) + 0.05, slab, boxLink);
+			first = inRect(sliceAt(idx, B.cx, B.cy, click[2], 0.5 * std::hypot(B.a, B.b) + 0.05, slab, boxLink), B.cx, B.cy, angle, B.a, B.b, 0.05);
 		}
 		if (!fit(first, click[2], S))
 		{
@@ -361,7 +439,9 @@ PoleFit tracePole(const Index& idx, const float click[3], const PoleParams& p)
 		{
 			z += dir * slab;
 			const double half = R.round ? last.s1 : 0.5 * std::hypot(last.s1, last.s2);
-			const std::vector<uint32_t> ids = sliceAt(idx, last.cx, last.cy, z, half + 0.12, slab, R.round ? link : boxLink);
+			std::vector<uint32_t> ids = sliceAt(idx, last.cx, last.cy, z, half + 0.12, slab, R.round ? roundLink : boxLink);
+			if (!R.round)
+				ids = inRect(ids, last.cx, last.cy, angle, last.s1, last.s2, 0.1);
 			Slice S{};
 			bool ok = fit(ids, z, S);
 			if (ok)
@@ -400,7 +480,7 @@ PoleFit tracePole(const Index& idx, const float click[3], const PoleParams& p)
 		double sa = 0, ca = 0;
 		for (const Slice& S : sl)
 		{
-			const std::vector<uint32_t> ids = sliceAt(idx, S.cx, S.cy, S.z, 0.5 * std::hypot(S.s1, S.s2) + 0.05, slab, boxLink);
+			const std::vector<uint32_t> ids = inRect(sliceAt(idx, S.cx, S.cy, S.z, 0.5 * std::hypot(S.s1, S.s2) + 0.05, slab, boxLink), S.cx, S.cy, angle, S.s1, S.s2, 0.05);
 			const double a = boxAngle(pts2(ids));
 			sa += std::sin(4 * a) * double(ids.size()), ca += std::cos(4 * a) * double(ids.size());
 		}
@@ -408,7 +488,7 @@ PoleFit tracePole(const Index& idx, const float click[3], const PoleParams& p)
 		size_t hollow = 0;
 		for (Slice& S : sl)
 		{
-			const std::vector<uint32_t> ids = sliceAt(idx, S.cx, S.cy, S.z, 0.5 * std::hypot(S.s1, S.s2) + 0.05, slab, boxLink);
+			const std::vector<uint32_t> ids = inRect(sliceAt(idx, S.cx, S.cy, S.z, 0.5 * std::hypot(S.s1, S.s2) + 0.05, slab, boxLink), S.cx, S.cy, angle, S.s1, S.s2, 0.05);
 			const BoxFit B = boxAt(pts2(ids), angle);
 			S.cx = B.cx, S.cy = B.cy, S.s1 = B.a, S.s2 = B.b;
 			hollow += B.hollow;
@@ -564,7 +644,7 @@ PoleFit tracePole(const Index& idx, const float click[3], const PoleParams& p)
 	// members for the preview: points within the outline at every slice
 	for (const Slice& S : sl)
 	{
-		const std::vector<uint32_t> ids = sliceAt(idx, S.cx, S.cy, S.z, (R.round ? S.s1 : 0.5 * std::hypot(S.s1, S.s2)) + 0.04, slab, R.round ? link : boxLink);
+		const std::vector<uint32_t> ids = sliceAt(idx, S.cx, S.cy, S.z, (R.round ? S.s1 : 0.5 * std::hypot(S.s1, S.s2)) + 0.04, slab, R.round ? roundLink : boxLink);
 		R.members.insert(R.members.end(), ids.begin(), ids.end());
 	}
 	R.ok = true;
