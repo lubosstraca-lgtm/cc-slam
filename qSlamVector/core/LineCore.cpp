@@ -678,6 +678,43 @@ void TileSource::query(const Vertex& c, double r, std::vector<TracePt>& out) con
 		}
 }
 
+void TileSource::queryColumn(double cx, double cy, double r, double z0, double z1, std::vector<TracePt>& out) const
+{
+	out.clear();
+	const int tx0 = int(std::floor((cx - r) / m_tile)), tx1 = int(std::floor((cx + r) / m_tile));
+	const int ty0 = int(std::floor((cy - r) / m_tile)), ty1 = int(std::floor((cy + r) / m_tile));
+	const double r2 = r * r, gc = m_tile / m_gn;
+	for (int ty = ty0; ty <= ty1; ++ty)
+		for (int tx = tx0; tx <= tx1; ++tx)
+		{
+			auto it = m_tiles.find(key(tx, ty));
+			if (it == m_tiles.end())
+			{
+				build(tx, ty);
+				it = m_tiles.find(key(tx, ty));
+				if (it == m_tiles.end())
+					continue;
+			}
+			Tile& T = it->second;
+			T.lastUse = ++m_clock;
+			const double x0 = tx * m_tile, y0 = ty * m_tile;
+			const int cx0 = std::max(0, int((cx - r - x0) / gc)), cx1 = std::min(m_gn - 1, int((cx + r - x0) / gc));
+			const int cy0 = std::max(0, int((cy - r - y0) / gc)), cy1 = std::min(m_gn - 1, int((cy + r - y0) / gc));
+			for (int gy = cy0; gy <= cy1; ++gy)
+				for (int gx = cx0; gx <= cx1; ++gx)
+				{
+					const size_t k = size_t(gy) * size_t(m_gn) + size_t(gx);
+					for (uint32_t j = T.start[k]; j < T.start[k + 1]; ++j)
+					{
+						const TracePt& p = T.pts[j];
+						const double dx = p.x - cx, dy = p.y - cy;
+						if (p.z >= z0 && p.z <= z1 && dx * dx + dy * dy <= r2)
+							out.push_back(p);
+					}
+				}
+		}
+}
+
 // =====================================================================================
 // line tracing
 

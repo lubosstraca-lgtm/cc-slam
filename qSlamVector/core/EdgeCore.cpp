@@ -132,6 +132,49 @@ bool Index::build(const float* xyz, const float* normals, size_t n, float spacin
 	return true;
 }
 
+void Index::estimateNormals(int k, int threads)
+{
+	const size_t n = d->ad.n;
+	if (!d->tree || n < size_t(k))
+		return;
+	d->nrm.assign(3 * n, 0.f);
+	const unsigned nt = threads > 0 ? unsigned(threads) : std::max(1u, std::thread::hardware_concurrency());
+	std::vector<std::thread> pool;
+	for (unsigned t = 0; t < nt; ++t)
+		pool.emplace_back([&, t]() {
+			std::vector<uint32_t> idx(static_cast<size_t>(k));
+			std::vector<float> d2(static_cast<size_t>(k));
+			for (size_t i = t; i < n; i += nt)
+			{
+				const float* P = d->xyz.data() + 3 * i;
+				const size_t m = d->tree->knnSearch(P, size_t(k), idx.data(), d2.data());
+				double c[3] = {0, 0, 0};
+				for (size_t j = 0; j < m; ++j)
+					for (int a = 0; a < 3; ++a)
+						c[a] += d->xyz[3 * size_t(idx[j]) + a];
+				for (double& v : c)
+					v /= double(std::max<size_t>(m, 1));
+				double C[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+				for (size_t j = 0; j < m; ++j)
+				{
+					double r[3];
+					for (int a = 0; a < 3; ++a)
+						r[a] = d->xyz[3 * size_t(idx[j]) + a] - c[a];
+					for (int a = 0; a < 3; ++a)
+						for (int b = 0; b < 3; ++b)
+							C[a][b] += r[a] * r[b];
+				}
+				double w[3], V[3][3];
+				slamnrm::eigenSym3(C, w, V);
+				// the smallest eigenvector (eigenSym3: ascending order)
+				for (int a = 0; a < 3; ++a)
+					d->nrm[3 * i + size_t(a)] = float(V[a][0]);
+			}
+		});
+	for (auto& th : pool)
+		th.join();
+}
+
 size_t Index::size() const
 {
 	return d->ad.n;

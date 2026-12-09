@@ -101,6 +101,9 @@ public:
 	float spacing() const;
 	const float* xyz() const;
 	const float* normals() const;
+	//! normals from the points themselves (plane through the k nearest, PCA) where the cloud has none - not
+	//! oriented (+-): enough for what needs only the direction (pipes, poles, prisms)
+	void estimateNormals(int k = 16, int threads = 0);
 	//! nearest working point to P
 	uint32_t nearest(const float P[3]) const;
 	//! working points within radius r of P (unsorted)

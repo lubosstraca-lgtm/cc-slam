@@ -56,3 +56,10 @@ Na výreze presovx_1 (7 × 8 m, 12 M bodov, 17 rovín s referenčnými normálam
 Testy jadier (čisté C++ bez CloudCompare) sú v `test/` – spúšťajú sa v CI: hrany, útvary (aj L s uskočením,
 pôdorys), miestnosti, otvory, terén s terasami, priamky a oblúky, sledovanie línie (obrubník s nájazdom: päta 3,9 mm, vrch
 5,0 mm; značenie podľa intenzity), potrubia, DXF.
+
+## Spojené skeny (9. 12.)
+
+Mračno spojené z viacerých skenov a k nemu trajektória spojená z ich trajektórií (v CloudCompare za sebou): časy skenov
+sa môžu prekrývať (sekundy GPS týždňa z rôznych dní) – k bodu sa predtým vzala poloha skenera z iného skenu a výpočet
+skončil „Vzdialenosti bod–skener sú nereálne“. Trajektória sa teraz rozdelí na časti (čas ide späť, skok > 10 s alebo
+> 10 m) a k bodu sa vezme časť, ktorá jeho čas obsahuje a je k nemu najbližšie. Test `tests/normals/run_merged.cpp`.

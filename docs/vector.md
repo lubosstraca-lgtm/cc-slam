@@ -292,3 +292,9 @@ počet objektov a vypínač každej vrstvy naraz vo všetkých skupinách. Vypnu
 Shader X-ray (*Display → Shaders → X-ray*) je samostatný plugin `QXRAY_PLUGIN.dll` v repozitári
 [cc-xray](https://github.com/lubosstraca-lgtm/cc-xray). Polylínie z nástrojov tohto pluginu sa v ňom kreslia
 navrch a *orez výšky (stály)* platí aj v X-ray.
+
+## Potrubia a valce bez normál (9. 12.)
+
+Ak mračno nemá normály, nástroj „Potrubia a valce“ ich odhadne v pracovnom mračne (rovina cez 16 najbližších, bez
+orientácie) – rúry, okrúhle aj hranaté stĺpy potrebujú len smer normály. Ostatné nástroje normály naďalej vyžadujú.
+Test `run_trace` aj s `ESTN=1` (rovnaké výsledky).

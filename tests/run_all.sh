@@ -23,6 +23,7 @@ run() { build "$@"; "$OUT/$1" > "$OUT/$1.log" 2>&1 || { tail -20 "$OUT/$1.log"; 
 
 # SLAM normals
 build normals_core -I$N tests/normals/run_core.cpp $N/SlamNormalsCore.cpp $SK/Voxel.cpp
+run normals_merged -I$N tests/normals/run_merged.cpp $N/SlamNormalsCore.cpp $SK/Voxel.cpp
 # SLAM vectorization
 build vector_edge -I$V tests/vector/run_edge.cpp $V/EdgeCore.cpp
 build vector_shape -I$V tests/vector/run_shape.cpp $V/EdgeCore.cpp
@@ -32,6 +33,7 @@ build vector_dev -I$V tests/vector/run_dev.cpp $V/EdgeCore.cpp
 build vector_room -I$V tests/vector/run_room.cpp $V/EdgeCore.cpp
 build vector_open -I$V tests/vector/run_open.cpp $V/EdgeCore.cpp
 run vector_trace -I$V tests/vector/run_trace.cpp $V/LineCore.cpp $V/TraceCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
+ESTN=1 "$OUT/vector_trace" > "$OUT/vector_trace_estn.log" 2>&1 || { tail -20 "$OUT/vector_trace_estn.log"; exit 1; }; echo "pipes without normals: $(tail -1 $OUT/vector_trace_estn.log)"
 run vector_sharpness -I$V tests/vector/run_sharpness.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run vector_arms -I$V tests/vector/run_arms.cpp $V/TraceCore.cpp $V/WireCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run vector_profile -I$V tests/vector/run_profile.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp

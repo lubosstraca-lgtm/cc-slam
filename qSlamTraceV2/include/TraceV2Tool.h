@@ -144,7 +144,8 @@ private:
 	void wireClick(const edgecore::Vertex& P);
 	bool extendWire(const edgecore::Vertex& P); //!< a click ahead of an end of the wire: it goes on from there
 	ccHObject* commitWire(QString& layer, QString& report);
-	v2::WireShape wireShapeCur(const std::vector<v2::Station>& st) const; //!< supports with the ones set by hand
+	//! supports (from the masts when given, else the kinks) with the ones set by hand
+	v2::WireShape wireShapeCur(const std::vector<v2::Station>& st, const std::vector<v2::WireMast>* masts = nullptr) const;
 	void showFork(bool atFront);   //!< the wire stopped at a fork: its branches offered (1..4)
 	void takeFork(int i);
 	void toggleSupport();          //!< P: a support at the selected vertex on / off
@@ -252,6 +253,8 @@ private:
 	QDoubleSpinBox* m_wSpacing = nullptr;
 	class QTableWidget* m_wTable = nullptr;
 	std::vector<edgecore::Vertex> m_wTableAt;
+	std::vector<char> m_wTableSpan; //!< rows of spans (shown in italics)
+	QLabel* m_wSummary = nullptr;
 	std::vector<edgecore::Vertex> m_polesDone; //!< supports already saved (not twice for the next wire)
 	QStringList m_wireRows;                     //!< measurements of the saved wires (CSV)
 	int m_wireCount = 0;

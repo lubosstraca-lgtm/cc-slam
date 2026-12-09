@@ -44,11 +44,39 @@ using slamkit::parallelFor;
 struct Traj
 {
 	std::vector<double> t, x, y, z;
+	//! a trajectory joined from several scans (merged in CloudCompare: one after another): its parts, each
+	//! interpolated on its own - their times may overlap (scans of different days in GPS week seconds...), the
+	//! part nearest the point is used
+	std::vector<Traj> parts;
 	bool fromInput(const Trajectory& in)
 	{
 		const size_t m = in.t.size();
 		if (m < 2 || in.x.size() != m || in.y.size() != m || in.z.size() != m)
 			return false;
+		parts.clear();
+		{
+			// parts: where the time goes back, jumps by more than 10 s or the position by more than 10 m
+			std::vector<size_t> cut{0};
+			for (size_t i = 1; i < m; ++i)
+				if (in.t[i] < in.t[i - 1] || in.t[i] - in.t[i - 1] > 10.0 ||
+				    std::hypot(in.x[i] - in.x[i - 1], in.y[i] - in.y[i - 1], in.z[i] - in.z[i - 1]) > 10.0)
+					cut.push_back(i);
+			cut.push_back(m);
+			if (cut.size() > 2)
+				for (size_t c = 0; c + 1 < cut.size(); ++c)
+				{
+					if (cut[c + 1] - cut[c] < 2)
+						continue;
+					Trajectory sub;
+					for (size_t i = cut[c]; i < cut[c + 1]; ++i)
+						sub.t.push_back(in.t[i]), sub.x.push_back(in.x[i]), sub.y.push_back(in.y[i]), sub.z.push_back(in.z[i]);
+					Traj T;
+					if (T.fromInput(sub))
+						parts.push_back(std::move(T));
+				}
+			if (parts.size() < 2)
+				parts.clear();
+		}
 		std::vector<size_t> o(m);
 		std::iota(o.begin(), o.end(), size_t(0));
 		std::sort(o.begin(), o.end(), [&](size_t a, size_t b) { return in.t[a] < in.t[b]; });
@@ -61,6 +89,28 @@ struct Traj
 			z[i] = in.z[o[i]];
 		}
 		return t.back() > t.front();
+	}
+	//! the scanner at time q for the point p: with parts, the part whose time span holds q (+-1 s) nearest to p
+	void at(double q, double s[3], const float* p) const
+	{
+		if (parts.empty() || !p)
+		{
+			at(q, s);
+			return;
+		}
+		double best = 1e300;
+		const Traj* bestT = nullptr;
+		for (const Traj& T : parts)
+			if (q >= T.t.front() - 1.0 && q <= T.t.back() + 1.0)
+			{
+				double c[3];
+				T.at(q, c);
+				const double d = std::hypot(c[0] - p[0], c[1] - p[1], c[2] - p[2]);
+				if (d < best)
+					best = d, bestT = &T, s[0] = c[0], s[1] = c[1], s[2] = c[2];
+			}
+		if (!bestT)
+			at(q, s);
 	}
 	//! linear interpolation, clamped at the ends (like numpy.interp)
 	void at(double q, double s[3]) const
@@ -112,7 +162,7 @@ bool timeChecks(const Input& in, const Params& p, const Traj& tr, Report& rep)
 		if (q >= tr.t.front() && q <= tr.t.back())
 			++inside;
 		double s[3];
-		tr.at(q, s);
+		tr.at(q, s, in.xyz + 3 * i);
 		const double dx = s[0] - in.xyz[3 * i], dy = s[1] - in.xyz[3 * i + 1], dz = s[2] - in.xyz[3 * i + 2];
 		range.push_back(std::sqrt(dx * dx + dy * dy + dz * dz));
 	}
@@ -528,7 +578,7 @@ bool compute(const Input& in, const Params& pIn, Output& out, Report& rep, const
 			{
 				const size_t src = identity ? i : size_t(rep_idx[i]);
 				double s[3];
-				tr.at(in.time(src), s);
+				tr.at(in.time(src), s, W + 3 * i);
 				double r[3] = {s[0] - W[3 * i], s[1] - W[3 * i + 1], s[2] - W[3 * i + 2]};
 				double len = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
 				double d = (N[3 * i] * r[0] + N[3 * i + 1] * r[1] + N[3 * i + 2] * r[2]) / std::max(len, 1e-9);

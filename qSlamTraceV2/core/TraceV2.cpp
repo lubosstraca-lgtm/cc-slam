@@ -10,6 +10,8 @@
 #include <memory>
 #include <queue>
 #include <limits>
+#include <map>
+#include <set>
 
 namespace v2
 {
@@ -3817,6 +3819,8 @@ std::vector<Vertex> wireDrawn(const std::vector<Station>& st, const WireShape& W
 		}
 		else
 		{
+			// the stations, their noise (a few mm, more by a crossing / where branches were taken) evened out over
+			// +-2 stations so that the 1 cm tolerance follows the wire, not the noise; the ends stay
 			size_t low = a;
 			for (size_t k = a; k <= b; ++k)
 			{
@@ -3825,8 +3829,20 @@ std::vector<Vertex> wireDrawn(const std::vector<Station>& st, const WireShape& W
 			}
 			for (size_t k = a; k <= b; ++k)
 			{
-				span.push_back(st[k].pos);
-				spanFixed.push_back(k == a || k == b || k == low || st[k].manual);
+				Vertex q = st[k].pos;
+				if (k > a && k < b)
+				{
+					// plan: the mean; height: the median (a station jumped onto a fitting does not lift its neighbours)
+					const size_t r = std::min<size_t>({2, k - a, b - k});
+					double mx = 0, my = 0;
+					std::vector<double> zs;
+					for (size_t j = k - r; j <= k + r; ++j)
+						mx += st[j].pos[0], my += st[j].pos[1], zs.push_back(st[j].pos[2]);
+					std::nth_element(zs.begin(), zs.begin() + std::ptrdiff_t(r), zs.end());
+					q = {mx / double(2 * r + 1), my / double(2 * r + 1), zs[r]};
+				}
+				span.push_back(q);
+				spanFixed.push_back(k == a || k == b || k == low);
 			}
 		}
 		if (mode == 1 && spacing > 0)
@@ -4077,6 +4093,38 @@ std::vector<Dropper> findDroppers(const PointSource& src, const std::vector<Stat
 	return out;
 }
 
+
+std::vector<Station> clipAlong(const std::vector<Station>& wire, const std::vector<Station>& ref, double margin, double side)
+{
+	std::vector<Station> out;
+	if (ref.size() < 2)
+		return wire;
+	std::vector<double> cum(ref.size(), 0);
+	for (size_t k = 1; k < ref.size(); ++k)
+		cum[k] = cum[k - 1] + sideStep(ref[k - 1].pos, ref[k].pos);
+	const double L = cum.back();
+	for (const Station& s : wire)
+	{
+		// the nearest point of ref in plan, and how far along it lies (before the start / past the end: negative / > L)
+		double bd = 1e300, along = 0;
+		for (size_t k = 0; k + 1 < ref.size(); ++k)
+		{
+			const Vertex &A = ref[k].pos, &B = ref[k + 1].pos;
+			const double dx = B[0] - A[0], dy = B[1] - A[1], L2 = dx * dx + dy * dy;
+			double t = L2 > 1e-12 ? ((s.pos[0] - A[0]) * dx + (s.pos[1] - A[1]) * dy) / L2 : 0.0;
+			// the first and the last segment run on beyond the ends
+			const double lo = k == 0 ? -1e9 : 0.0, hi = k + 2 == ref.size() ? 1e9 : 1.0;
+			t = std::clamp(t, lo, hi);
+			const double d = std::hypot(s.pos[0] - A[0] - t * dx, s.pos[1] - A[1] - t * dy);
+			if (d < bd)
+				bd = d, along = cum[k] + t * std::sqrt(L2);
+		}
+		if (bd <= side && along >= -margin && along <= L + margin)
+			out.push_back(s);
+	}
+	renumber(out);
+	return out;
+}
 
 std::vector<Vertex> wiresAbove(const PointSource& src, const WireTpl& T, const std::vector<Station>& st, double maxUp, double side)
 {
@@ -4401,6 +4449,191 @@ bool takeWireBranch(const PointSource& src, WireTpl& T, std::vector<Station>& st
 	return true;
 }
 
+namespace
+{
+//! a circle through 2D points (algebraic fit): centre, radius, rms of the distances to it, the arc it covers
+struct Circle
+{
+	double cx = 0, cy = 0, r = 0, rms = 1e9, arcDeg = 0;
+	bool ok = false;
+};
+Circle fitCircle(const std::vector<P2w>& q)
+{
+	Circle C;
+	if (q.size() < 6)
+		return C;
+	double mx = 0, my = 0;
+	for (const auto& p : q)
+		mx += p[0], my += p[1];
+	mx /= double(q.size()), my /= double(q.size());
+	// Kasa: x^2 + y^2 + D x + E y + F = 0, in coordinates about the mean
+	double S[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}}, Y[3] = {0, 0, 0};
+	for (const auto& p : q)
+	{
+		const double x = p[0] - mx, y = p[1] - my, w = -(x * x + y * y);
+		const double v[3] = {x, y, 1};
+		for (int i = 0; i < 3; ++i)
+		{
+			for (int j = 0; j < 3; ++j)
+				S[i][j] += v[i] * v[j];
+			Y[i] += v[i] * w;
+		}
+	}
+	auto det3 = [](const double M[3][3]) {
+		return M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+	};
+	const double D = det3(S);
+	if (std::fabs(D) < 1e-15)
+		return C;
+	double sol[3];
+	for (int k = 0; k < 3; ++k)
+	{
+		double M[3][3];
+		for (int i = 0; i < 3; ++i)
+			for (int j = 0; j < 3; ++j)
+				M[i][j] = j == k ? Y[i] : S[i][j];
+		sol[k] = det3(M) / D;
+	}
+	const double cx = -sol[0] / 2, cy = -sol[1] / 2, r2 = cx * cx + cy * cy - sol[2];
+	if (r2 <= 0)
+		return C;
+	C.cx = cx + mx, C.cy = cy + my, C.r = std::sqrt(r2);
+	double ss = 0;
+	std::vector<double> ang;
+	for (const auto& p : q)
+	{
+		const double d = std::hypot(p[0] - C.cx, p[1] - C.cy) - C.r;
+		ss += d * d;
+		ang.push_back(std::atan2(p[1] - C.cy, p[0] - C.cx));
+	}
+	C.rms = std::sqrt(ss / double(q.size()));
+	// the arc covered: 360 minus the largest gap between the angles
+	std::sort(ang.begin(), ang.end());
+	double gap = ang.front() + 2 * kPi - ang.back();
+	for (size_t i = 1; i < ang.size(); ++i)
+		gap = std::max(gap, ang[i] - ang[i - 1]);
+	C.arcDeg = (2 * kPi - gap) * 180.0 / kPi;
+	C.ok = true;
+	return C;
+}
+
+bool roundSection(const Circle& C)
+{
+	// (a square's points sit on a circle within ~ 0.1 r: a lattice is not taken for a round pole)
+	return C.ok && C.r >= 0.06 && C.r <= 0.4 && C.rms <= std::max(0.01, 0.045 * C.r) && C.arcDeg >= 70;
+}
+
+//! a cross-section of a structure (points in plan): its kind, centre and size
+struct PoleSection
+{
+	int kind = Pole::OTHER;
+	double cx = 0, cy = 0;
+	double cx2 = 0, cy2 = 0; //!< double: the second circle
+	double d = 0;            //!< round: diameter
+	double a = 0, b = 0;     //!< lattice / other: sides of its rectangle
+	double ext = 0;
+};
+PoleSection classifySection(const std::vector<P2w>& q)
+{
+	PoleSection S;
+	if (q.empty())
+		return S;
+	// the rectangle: oriented by the dominant direction of the point pairs (mod 90 deg), its bounds in that frame
+	double best = 0, bestScore = -1;
+	for (int k = 0; k < 18; ++k)
+	{
+		const double th = k * 5.0 * kPi / 180;
+		const double c = std::cos(th), sn = std::sin(th);
+		double u0 = 1e300, u1 = -1e300, v0 = 1e300, v1 = -1e300;
+		for (const auto& p : q)
+		{
+			const double u = c * p[0] + sn * p[1], v = -sn * p[0] + c * p[1];
+			u0 = std::min(u0, u), u1 = std::max(u1, u), v0 = std::min(v0, v), v1 = std::max(v1, v);
+		}
+		const double score = -(u1 - u0) * (v1 - v0); // the smallest box
+		if (bestScore < -1e299 || score > bestScore || k == 0)
+			if (k == 0 || score > bestScore)
+				bestScore = score, best = th;
+	}
+	const double c = std::cos(best), sn = std::sin(best);
+	double u0 = 1e300, u1 = -1e300, v0 = 1e300, v1 = -1e300;
+	for (const auto& p : q)
+	{
+		const double u = c * p[0] + sn * p[1], v = -sn * p[0] + c * p[1];
+		u0 = std::min(u0, u), u1 = std::max(u1, u), v0 = std::min(v0, v), v1 = std::max(v1, v);
+	}
+	S.a = u1 - u0, S.b = v1 - v0;
+	S.ext = std::max(S.a, S.b);
+	{
+		const double uc = 0.5 * (u0 + u1), vc = 0.5 * (v0 + v1);
+		S.cx = c * uc - sn * vc, S.cy = sn * uc + c * vc;
+	}
+	// round: a circle through the points (its centre is the pole's even if the scanner saw one side only)
+	const Circle C = fitCircle(q);
+	if (roundSection(C))
+	{
+		S.kind = Pole::ROUND, S.cx = C.cx, S.cy = C.cy, S.d = 2 * C.r;
+		return S;
+	}
+	// double round: split along the long side at the widest gap, a circle each
+	if (S.ext >= 0.3 && S.ext <= 2.0 && q.size() >= 12)
+	{
+		const bool alongU = S.a >= S.b;
+		std::vector<std::pair<double, size_t>> t;
+		for (size_t i = 0; i < q.size(); ++i)
+			t.push_back({alongU ? c * q[i][0] + sn * q[i][1] : -sn * q[i][0] + c * q[i][1], i});
+		std::sort(t.begin(), t.end());
+		size_t cut = t.size() / 2;
+		double g = 0;
+		for (size_t i = t.size() / 5; i + 1 < t.size() - t.size() / 5; ++i)
+			if (t[i + 1].first - t[i].first > g)
+				g = t[i + 1].first - t[i].first, cut = i + 1;
+		std::vector<P2w> A, B;
+		for (size_t i = 0; i < t.size(); ++i)
+			(i < cut ? A : B).push_back(q[t[i].second]);
+		const Circle CA = fitCircle(A), CB = fitCircle(B);
+		if (roundSection(CA) && roundSection(CB) && std::hypot(CA.cx - CB.cx, CA.cy - CB.cy) > CA.r + CB.r - 0.02 &&
+		    std::max(CA.r, CB.r) < 1.6 * std::min(CA.r, CB.r))
+		{
+			S.kind = Pole::DOUBLE_ROUND;
+			S.cx = CA.cx, S.cy = CA.cy, S.cx2 = CB.cx, S.cy2 = CB.cy;
+			S.d = CA.r + CB.r;
+			return S;
+		}
+	}
+	// lattice: a box 0.25..1.6 m with its inside (mostly) empty
+	if (S.ext >= 0.25 && S.ext <= 1.6 && std::min(S.a, S.b) >= 0.2)
+	{
+		int inside = 0;
+		const double uc = 0.5 * (u0 + u1), vc = 0.5 * (v0 + v1);
+		for (const auto& p : q)
+		{
+			const double u = c * p[0] + sn * p[1], v = -sn * p[0] + c * p[1];
+			if (std::fabs(u - uc) < 0.3 * S.a && std::fabs(v - vc) < 0.3 * S.b)
+				++inside;
+		}
+		if (inside < 0.1 * double(q.size()))
+		{
+			S.kind = Pole::LATTICE;
+			return S;
+		}
+	}
+	return S;
+}
+
+//! the points of a structure's cross-section at height z (+-dz) within rad of (cx, cy)
+std::vector<P2w> sectionAt(const PointSource& src, double cx, double cy, double z, double rad, double dz)
+{
+	std::vector<edgecore::TracePt> q;
+	src.query({cx, cy, z}, std::hypot(rad, dz), q);
+	std::vector<P2w> out;
+	for (const edgecore::TracePt& p : q)
+		if (std::hypot(p.x - cx, p.y - cy) <= rad && std::fabs(p.z - z) <= dz)
+			out.push_back({p.x, p.y});
+	return out;
+}
+} // namespace
+
 bool portalAt(const PointSource& src, const Vertex& sup, const Vertex& wireDir, Portal& out)
 {
 	Vertex t = wireDir;
@@ -4410,8 +4643,18 @@ bool portalAt(const PointSource& src, const Vertex& sup, const Vertex& wireDir, 
 	t = unit(t);
 	const Vertex hl = {-t[1], t[0], 0}; // across, in plan
 	// points above the wire within 0.6 m along it: occupancy in (across, height) cells of 0.25 m
+	// the points above the wire across it: small spheres along the line (one big sphere would bring the ground)
 	std::vector<edgecore::TracePt> pts;
-	src.query(add(sup, Vertex{0, 0, 3.0}), std::hypot(15.0, 3.5), pts);
+	{
+		std::vector<edgecore::TracePt> q;
+		for (double xa = -15.0; xa <= 15.01; xa += 1.0)
+			for (double zc : {1.25, 3.15, 5.05})
+			{
+				q.clear();
+				src.query(add(add(sup, mul(hl, xa)), Vertex{0, 0, zc}), std::sqrt(0.5 * 0.5 + 0.6 * 0.6 + 0.95 * 0.95) + 0.01, q);
+				pts.insert(pts.end(), q.begin(), q.end());
+			}
+	}
 	const double cell = 0.25, reachX = 15.0;
 	const int nx = int(2 * reachX / cell), nz = int(6.0 / cell);
 	std::vector<char> occ(size_t(nx * nz), 0);
@@ -4545,40 +4788,91 @@ bool portalAt(const PointSource& src, const Vertex& sup, const Vertex& wireDir, 
 	P.height = beamZ - std::min(P.footA[2], P.footB[2]);
 	if (P.span < 4.0)
 		return false;
+	// the legs: what they are (round, lattice...) and where exactly (the centre of the cross-section)
+	auto legKind = [&](Vertex& foot, Vertex& top) {
+		const double z = std::min(foot[2] + 2.5, 0.5 * (foot[2] + top[2]));
+		const PoleSection T = classifySection(sectionAt(src, foot[0], foot[1], z, 0.9, 0.5));
+		if (T.kind != Pole::OTHER || T.ext > 0)
+		{
+			const double cx = T.kind == Pole::DOUBLE_ROUND ? 0.5 * (T.cx + T.cx2) : T.cx, cy = T.kind == Pole::DOUBLE_ROUND ? 0.5 * (T.cy + T.cy2) : T.cy;
+			if (std::hypot(cx - foot[0], cy - foot[1]) < 0.9)
+				foot[0] = top[0] = cx, foot[1] = top[1] = cy;
+		}
+		return T.kind;
+	};
+	P.kindA = legKind(P.footA, P.topA);
+	P.kindB = legKind(P.footB, P.topB);
+	P.span = sideStep(P.footA, P.footB);
 	out = P;
 	return true;
 }
 
-std::vector<Pole> polesNear(const PointSource& src, const Vertex& at, double reach)
+
+const char* poleKindName(int kind)
+{
+	switch (kind)
+	{
+	case Pole::ROUND:
+		return "okrúhly betónový";
+	case Pole::LATTICE:
+		return "mrežový";
+	case Pole::DOUBLE_ROUND:
+		return "dvojitý okrúhly";
+	default:
+		return "iný";
+	}
+}
+
+namespace
+{
+struct SlabPt
+{
+	double x, y;
+	float zc; //!< the slice's centre height there (2.5 m below the wire)
+};
+
+//! the slice points (zc +- 1 m) within `reach` of (cx, cy), from small spheres over 2 m cells (a big sphere would
+//! bring millions of ground points); cells already done are skipped
+void addSlab(const PointSource& src, double cx, double cy, double zc, double reach, std::set<std::pair<long long, long long>>& done, std::vector<SlabPt>& out)
+{
+	const double a = 2.0, r = std::sqrt(2 * 1.0 * 1.0 + 1.0 * 1.0) + 0.01;
+	const long long i0 = (long long)std::floor((cx - reach) / a), i1 = (long long)std::floor((cx + reach) / a);
+	const long long j0 = (long long)std::floor((cy - reach) / a), j1 = (long long)std::floor((cy + reach) / a);
+	std::vector<edgecore::TracePt> q;
+	for (long long i = i0; i <= i1; ++i)
+		for (long long j = j0; j <= j1; ++j)
+		{
+			const double x0 = double(i) * a, y0 = double(j) * a;
+			// the cell touches the disc?
+			const double nx = std::clamp(cx, x0, x0 + a), ny = std::clamp(cy, y0, y0 + a);
+			if (std::hypot(nx - cx, ny - cy) > reach || !done.insert({i, j}).second)
+				continue;
+			q.clear();
+			src.query({x0 + 0.5 * a, y0 + 0.5 * a, zc}, r, q);
+			for (const edgecore::TracePt& p : q)
+				if (p.x >= x0 && p.x < x0 + a && p.y >= y0 && p.y < y0 + a && std::fabs(p.z - zc) <= 1.0)
+					out.push_back({p.x, p.y, float(zc)});
+		}
+}
+
+std::vector<Pole> polesFromSlab(const PointSource& src, const std::vector<SlabPt>& pts, const std::vector<Vertex>& skip)
 {
 	std::vector<Pole> out;
-	// a slice 1.5..3.5 m below the wire: poles, masts, portal legs cut there (trees too, but wide)
-	std::vector<edgecore::TracePt> pts;
-	const Vertex c = {at[0], at[1], at[2] - 2.5};
-	src.query(c, std::hypot(reach, 1.0), pts);
 	const double cell = 0.1;
-	std::vector<std::pair<long long, P2w>> cells;
+	auto key = [cell](double x, double y) {
+		return std::make_pair((long long)std::floor(x / cell), (long long)std::floor(y / cell));
+	};
+	// cells -> index; connected groups (one empty cell bridged: a lattice is open)
+	std::map<std::pair<long long, long long>, int> cellIdx;
+	std::vector<std::pair<long long, long long>> cells;
+	for (const SlabPt& p : pts)
 	{
-		std::vector<long long> keys;
-		std::vector<P2w> xy;
-		for (const edgecore::TracePt& p : pts)
-			if (std::fabs(p.z - c[2]) <= 1.0 && std::hypot(p.x - at[0], p.y - at[1]) <= reach)
-			{
-				const long long ix = (long long)std::floor((p.x - at[0]) / cell) + 1000, iy = (long long)std::floor((p.y - at[1]) / cell) + 1000;
-				keys.push_back(ix * 4000 + iy);
-			}
-		std::sort(keys.begin(), keys.end());
-		keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
-		for (long long k : keys)
-			cells.push_back({k, {at[0] + (double(k / 4000 - 1000) + 0.5) * cell, at[1] + (double(k % 4000 - 1000) + 0.5) * cell}});
+		const auto k = key(p.x, p.y);
+		if (cellIdx.emplace(k, int(cells.size())).second)
+			cells.push_back(k);
 	}
-	// connected groups of cells (8-neighbours, one empty cell bridged: a lattice is open)
 	std::vector<int> grp(cells.size(), -1);
 	int ng = 0;
-	auto findCell = [&](long long k) {
-		auto it = std::lower_bound(cells.begin(), cells.end(), k, [](const std::pair<long long, P2w>& a, long long b) { return a.first < b; });
-		return it != cells.end() && it->first == k ? int(it - cells.begin()) : -1;
-	};
 	for (size_t i = 0; i < cells.size(); ++i)
 	{
 		if (grp[i] >= 0)
@@ -4589,44 +4883,120 @@ std::vector<Pole> polesNear(const PointSource& src, const Vertex& at, double rea
 		{
 			const size_t u = stack.back();
 			stack.pop_back();
-			const long long ix = cells[u].first / 4000, iy = cells[u].first % 4000;
 			for (int ox = -2; ox <= 2; ++ox)
 				for (int oy = -2; oy <= 2; ++oy)
 				{
-					const int j = findCell((ix + ox) * 4000 + (iy + oy));
-					if (j >= 0 && grp[size_t(j)] < 0)
-						grp[size_t(j)] = ng, stack.push_back(size_t(j));
+					auto it = cellIdx.find({cells[u].first + ox, cells[u].second + oy});
+					if (it != cellIdx.end() && grp[size_t(it->second)] < 0)
+						grp[size_t(it->second)] = ng, stack.push_back(size_t(it->second));
 				}
 		}
 		++ng;
 	}
-	for (int g = 0; g < ng; ++g)
+	std::vector<std::vector<P2w>> gpts(static_cast<size_t>(ng));
+	std::vector<double> gzc(static_cast<size_t>(ng), 0);
+	for (const SlabPt& p : pts)
 	{
-		double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300, cx = 0, cy = 0;
-		int n = 0;
-		for (size_t i = 0; i < cells.size(); ++i)
-			if (grp[i] == g)
+		const int g = grp[size_t(cellIdx[key(p.x, p.y)])];
+		gpts[size_t(g)].push_back({p.x, p.y});
+		gzc[size_t(g)] = p.zc;
+	}
+	// a lattice mast with sparse bracing falls apart into its corners: neighbouring small groups whose union is a
+	// hollow box up to 1.6 m become one
+	{
+		std::vector<PoleSection> gs(gpts.size());
+		std::vector<std::array<double, 2>> gc(gpts.size(), {0, 0});
+		for (size_t g = 0; g < gpts.size(); ++g)
+			if (gpts[g].size() >= 3 && gpts[g].size() < 200000)
 			{
-				const P2w& q = cells[i].second;
-				x0 = std::min(x0, q[0]), x1 = std::max(x1, q[0]), y0 = std::min(y0, q[1]), y1 = std::max(y1, q[1]);
-				cx += q[0], cy += q[1], ++n;
+				gs[g] = classifySection(gpts[g]);
+				for (const auto& q : gpts[g])
+					gc[g][0] += q[0], gc[g][1] += q[1];
+				gc[g][0] /= double(gpts[g].size()), gc[g][1] /= double(gpts[g].size());
 			}
-		const double ext = std::max(x1 - x0, y1 - y0) + cell;
-		if (n < 2 || ext > 2.0)
-			continue; // a tree crown, a wall
-		cx /= n, cy /= n;
-		const double rad = std::max(0.25, 0.5 * ext + 0.1);
-		// the column: occupied every 0.4 m from the slice down to the ground and up to the top
+			else
+				gs[g].ext = 1e9;
+		for (size_t g = 0; g < gpts.size(); ++g)
+		{
+			if (gpts[g].size() < 3 || gs[g].ext > 1.0 || gs[g].kind == Pole::ROUND)
+				continue;
+			for (size_t h = 0; h < gpts.size(); ++h)
+			{
+				if (h == g || gpts[h].size() < 3 || gs[h].ext > 1.0 || gs[h].kind == Pole::ROUND || std::hypot(gc[g][0] - gc[h][0], gc[g][1] - gc[h][1]) > 1.6)
+					continue;
+				std::vector<P2w> u = gpts[g];
+				u.insert(u.end(), gpts[h].begin(), gpts[h].end());
+				const PoleSection U = classifySection(u);
+				if (U.kind == Pole::LATTICE && U.ext <= 1.6)
+				{
+					gpts[g] = std::move(u);
+					gpts[h].clear();
+					gs[g] = U;
+					h = size_t(-1); // again: more corners may join
+				}
+			}
+		}
+	}
+	for (size_t g = 0; g < gpts.size(); ++g)
+	{
+		const std::vector<P2w>& gp = gpts[g];
+		if (gp.size() < 6)
+			continue;
+		{
+			// too wide (a tree crown, a wall): a quick extent check before classifying
+			double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300;
+			for (const auto& q : gp)
+				x0 = std::min(x0, q[0]), x1 = std::max(x1, q[0]), y0 = std::min(y0, q[1]), y1 = std::max(y1, q[1]);
+			if (std::max(x1 - x0, y1 - y0) > 2.0)
+				continue;
+		}
+		const PoleSection Sx = classifySection(gp);
+		if (Sx.ext > 2.0)
+			continue;
+		{
+			bool known = false;
+			for (const Vertex& k : skip)
+				known = known || std::hypot(k[0] - Sx.cx, k[1] - Sx.cy) < 0.8;
+			if (known)
+				continue;
+		}
+		const Vertex c = {Sx.cx, Sx.cy, gzc[g]};
+		const double cx = Sx.cx, cy = Sx.cy;
+		const double rad = Sx.kind == Pole::DOUBLE_ROUND ? 0.5 * std::hypot(Sx.cx2 - Sx.cx, Sx.cy2 - Sx.cy) + 0.5 * Sx.d + 0.1 : std::max(0.25, 0.5 * Sx.ext + 0.1);
+		const double ccx = Sx.kind == Pole::DOUBLE_ROUND ? 0.5 * (Sx.cx + Sx.cx2) : cx, ccy = Sx.kind == Pole::DOUBLE_ROUND ? 0.5 * (Sx.cy + Sx.cy2) : cy;
+		// the column (read once): occupied every 0.4 m from the slice down to the ground and up to the top
+		std::vector<edgecore::TracePt> col;
+		src.queryColumn(ccx, ccy, rad, c[2] - 30.2, c[2] + 15.2, col);
+		// 5 cm bins: the lowest point in each
+		const double zb0 = c[2] - 30.2;
+		std::vector<float> binMin(size_t(45.4 / 0.05) + 2, 1e30f);
+		for (const edgecore::TracePt& p : col)
+		{
+			const long b = long((p.z - zb0) / 0.05);
+			if (b >= 0 && size_t(b) < binMin.size())
+				binMin[size_t(b)] = std::min(binMin[size_t(b)], p.z);
+		}
 		auto occupied = [&](double z, double& zMin) {
-			std::vector<edgecore::TracePt> q;
-			src.query({cx, cy, z}, std::hypot(rad, 0.2), q);
 			bool any = false;
-			for (const edgecore::TracePt& p : q)
-				if (std::hypot(p.x - cx, p.y - cy) <= rad && std::fabs(p.z - z) <= 0.2)
-					any = true, zMin = std::min(zMin, double(p.z));
+			const long b0 = long((z - 0.2 - zb0) / 0.05), b1 = long((z + 0.2 - zb0) / 0.05);
+			for (long b = std::max(0L, b0); b <= b1 && size_t(b) < binMin.size(); ++b)
+				if (binMin[size_t(b)] < 1e29f && std::fabs(binMin[size_t(b)] - z) <= 0.25)
+					any = true, zMin = std::min(zMin, double(binMin[size_t(b)]));
 			return any;
 		};
 		double zMin = 1e300, foot = c[2], top = c[2];
+		{
+			// quick: a pole reaches at least 1 m above the slice centre and goes on below it
+			double t1 = 1e300, t2 = 1e300;
+			if (!(occupied(c[2] + 0.8, t1) || occupied(c[2] + 1.0, t1)) || !(occupied(c[2] - 1.2, t2) || occupied(c[2] - 1.6, t2)))
+				continue;
+		}
+		{
+			// quick: a pole reaches at least 1 m above the slice centre and goes on below it
+			double t1 = 1e300, t2 = 1e300;
+			if (!(occupied(c[2] + 0.8, t1) || occupied(c[2] + 1.0, t1)) || !(occupied(c[2] - 1.2, t2) || occupied(c[2] - 1.6, t2)))
+				continue;
+		}
 		int filled = 0, total = 0, emptyRun = 0;
 		for (double z = c[2]; z > c[2] - 30; z -= 0.4)
 		{
@@ -4647,26 +5017,33 @@ std::vector<Pole> polesNear(const PointSource& src, const Vertex& at, double rea
 				break;
 		}
 		Pole P;
+		P.kind = Sx.kind;
 		P.foot = {cx, cy, zMin < 1e299 ? std::min(zMin, foot) : foot};
 		P.top = {cx, cy, top};
+		if (Sx.kind == Pole::DOUBLE_ROUND)
+			P.foot2 = {Sx.cx2, Sx.cy2, P.foot[2]}, P.diameter = Sx.d;
+		else if (Sx.kind == Pole::ROUND)
+			P.diameter = Sx.d;
+		else
+			P.sizeA = Sx.a, P.sizeB = Sx.b;
+		if (Sx.kind != Pole::DOUBLE_ROUND)
 		{
-			// the axis: centres of the cross-sections every 0.5 m from the foot up to the slice (above it the
-			// cantilevers and the wire fittings pull the centre aside), a straight line through them
+			// the axis: the centre of the cross-section (circle / box of the same kind) every 0.5 m from the foot up to
+			// the slice (above it the cantilevers and fittings pull it aside), a straight line through them
 			std::vector<std::array<double, 3>> cen;
-			for (double z = P.foot[2] + 0.5; z <= c[2] + 0.75; z += 0.5)
+			for (double z = P.foot[2] + 0.75; z <= c[2] + 0.75; z += 0.5)
 			{
-				std::vector<edgecore::TracePt> q;
-				src.query({cx, cy, z}, std::hypot(rad, 0.25), q);
-				double sx = 0, sy = 0;
-				int m = 0;
-				for (const edgecore::TracePt& p : q)
-					if (std::hypot(p.x - cx, p.y - cy) <= rad && std::fabs(p.z - z) <= 0.25)
-						sx += p.x, sy += p.y, ++m;
-				if (m >= 3)
-					cen.push_back({z, sx / m, sy / m});
+				std::vector<P2w> q;
+				for (const edgecore::TracePt& p : col)
+					if (std::fabs(p.z - z) <= 0.2)
+						q.push_back({p.x, p.y});
+				if (q.size() < 6)
+					continue;
+				const PoleSection T = classifySection(q);
+				if (T.kind == Sx.kind && std::hypot(T.cx - cx, T.cy - cy) < 0.25)
+					cen.push_back({z, T.cx, T.cy});
 			}
-			// (only where the centres lie on a line within 3 cm: a lattice's centre jumps with what the scanner saw)
-			if (ext < 0.9 && cen.size() >= 4 && cen.back()[0] - cen.front()[0] >= 2.0)
+			if (cen.size() >= 6 && cen.back()[0] - cen.front()[0] >= 2.0)
 			{
 				double sz = 0, sx = 0, sy = 0, szz = 0, szx = 0, szy = 0;
 				for (const auto& e : cen)
@@ -4679,25 +5056,179 @@ std::vector<Pole> polesNear(const PointSource& src, const Vertex& at, double rea
 					double rr = 0;
 					for (const auto& e : cen)
 						rr += std::pow(e[1] - ax - bx * e[0], 2) + std::pow(e[2] - ay - by * e[0], 2);
-					if (std::sqrt(rr / n) > 0.02 || cen.size() < 6)
-						bx = by = 0; // not a clean axis
-					P.foot[0] = ax + bx * P.foot[2], P.foot[1] = ay + by * P.foot[2];
-					P.top[0] = ax + bx * P.top[2], P.top[1] = ay + by * P.top[2];
-					P.tilt = std::hypot(P.top[0] - P.foot[0], P.top[1] - P.foot[1]);
-					P.tiltDir = std::atan2(P.top[1] - P.foot[1], P.top[0] - P.foot[0]);
+					// only a clean axis (the centres on a line within 2 cm)
+					if (std::sqrt(rr / n) <= 0.02)
+					{
+						P.foot[0] = ax + bx * P.foot[2], P.foot[1] = ay + by * P.foot[2];
+						P.top[0] = ax + bx * P.top[2], P.top[1] = ay + by * P.top[2];
+						P.tilt = std::hypot(P.top[0] - P.foot[0], P.top[1] - P.foot[1]);
+						P.tiltDir = std::atan2(P.top[1] - P.foot[1], P.top[0] - P.foot[0]);
+					}
 				}
 			}
 		}
 		P.height = P.top[2] - P.foot[2];
-		P.width = ext;
-		P.lattice = ext >= 0.45;
+		P.width = Sx.kind == Pole::ROUND ? Sx.d : Sx.ext;
+		P.lattice = Sx.kind == Pole::LATTICE;
 		P.fill = total ? double(filled) / total : 0;
-		// a pole stands on the ground and reaches near the wire
-		if (P.height >= 4.0 && P.fill >= 0.6 && P.top[2] >= at[2] - 1.5)
+		// a pole stands on the ground and reaches near the wire (2.5 m above the slice)
+		if (P.height >= 4.0 && P.fill >= 0.6 && P.top[2] >= c[2] + 2.5 - 1.5)
 			out.push_back(P);
 	}
+	// two round poles side by side (up to 1.2 m apart, alike): one double pole
+	for (size_t i = 0; i < out.size(); ++i)
+		for (size_t j = i + 1; j < out.size(); ++j)
+		{
+			Pole &A = out[i], &B = out[j];
+			if (A.kind != Pole::ROUND || B.kind != Pole::ROUND)
+				continue;
+			const double d = std::hypot(A.foot[0] - B.foot[0], A.foot[1] - B.foot[1]);
+			if (d <= 1.2 && d > 0.5 * (A.diameter + B.diameter) && std::max(A.diameter, B.diameter) < 1.6 * std::min(A.diameter, B.diameter) &&
+			    std::fabs(A.height - B.height) < 2.0)
+			{
+				A.kind = Pole::DOUBLE_ROUND;
+				A.foot2 = B.foot;
+				A.diameter = 0.5 * (A.diameter + B.diameter);
+				A.width = d + A.diameter;
+				A.height = std::max(A.height, B.height);
+				A.top[2] = std::max(A.top[2], B.top[2]);
+				out.erase(out.begin() + std::ptrdiff_t(j));
+				--j;
+			}
+		}
+	return out;
+}
+} // namespace
+
+std::vector<Pole> polesNear(const PointSource& src, const Vertex& at, double reach)
+{
+	return polesNearSkip(src, at, reach, {});
+}
+
+std::vector<Pole> polesNearSkip(const PointSource& src, const Vertex& at, double reach, const std::vector<Vertex>& skip)
+{
+	// a slice 1.5..3.5 m below the wire: poles, masts, portal legs cut there (trees too, but wide)
+	std::set<std::pair<long long, long long>> done;
+	std::vector<SlabPt> pts;
+	addSlab(src, at[0], at[1], at[2] - 2.5, reach, done, pts);
+	pts.erase(std::remove_if(pts.begin(), pts.end(), [&](const SlabPt& p) { return std::hypot(p.x - at[0], p.y - at[1]) > reach; }), pts.end());
+	std::vector<Pole> out = polesFromSlab(src, pts, skip);
 	std::sort(out.begin(), out.end(), [&](const Pole& a, const Pole& b) { return sideStep(a.foot, at) < sideStep(b.foot, at); });
 	return out;
+}
+
+std::vector<WireMast> mastsAlong(const PointSource& src, const std::vector<Station>& st, double reach)
+{
+	std::vector<WireMast> out;
+	if (st.size() < 2)
+		return out;
+	// the slice along the whole wire at once (each 2 m cell once), its structures
+	std::vector<Pole> all;
+	{
+		std::set<std::pair<long long, long long>> done;
+		std::vector<SlabPt> pts;
+		double acc = 1e9;
+		for (size_t k = 0; k < st.size(); ++k)
+		{
+			if (k)
+				acc += sideStep(st[k - 1].pos, st[k].pos);
+			if (acc < 2.0 && k + 1 != st.size())
+				continue;
+			acc = 0;
+			addSlab(src, st[k].pos[0], st[k].pos[1], st[k].pos[2] - 2.5, reach, done, pts);
+		}
+		for (const Pole& P : polesFromSlab(src, pts, {}))
+		{
+			bool dup = false;
+			for (const Pole& q : all)
+				dup = dup || std::hypot(q.foot[0] - P.foot[0], q.foot[1] - P.foot[1]) < 0.6;
+			if (!dup)
+				all.push_back(P);
+		}
+	}
+	for (const Pole& P : all)
+	{
+		// the nearest station in plan (not beyond the ends)
+		size_t j = 0;
+		double bd = 1e300;
+		for (size_t k = 0; k < st.size(); ++k)
+		{
+			const double d = std::hypot(st[k].pos[0] - P.foot[0], st[k].pos[1] - P.foot[1]);
+			if (d < bd)
+				bd = d, j = k;
+		}
+		if (bd > reach)
+			continue;
+		const Vertex& W = st[j].pos;
+		{
+			// beyond an end of the wire: not its mast
+			const Vertex d = st[j].dir;
+			const double along = (P.foot[0] - W[0]) * d[0] + (P.foot[1] - W[1]) * d[1];
+			if ((j == 0 && along < -2.0) || (j + 1 == st.size() && along > 2.0))
+				continue;
+		}
+		WireMast M;
+		M.pole = P;
+		M.station = j;
+		M.lateral = bd;
+		// does it hold this wire? a portal beam over it with a leg here, or a cantilever / bracket: something
+		// along the line from the mast to the wire, at the wire's height up to 2.5 m above it
+		Portal Pt;
+		if (portalAt(src, W, st[j].dir, Pt) &&
+		    (std::hypot(Pt.footA[0] - P.foot[0], Pt.footA[1] - P.foot[1]) < 1.2 || std::hypot(Pt.footB[0] - P.foot[0], Pt.footB[1] - P.foot[1]) < 1.2))
+			M.portal = true;
+		else
+		{
+			int occ = 0, n = 0;
+			const double L = bd;
+			for (double t = 0.4; t <= L - 0.3; t += 0.25)
+			{
+				const double f = t / L;
+				const double x = P.foot[0] + f * (W[0] - P.foot[0]), y = P.foot[1] + f * (W[1] - P.foot[1]);
+				std::vector<edgecore::TracePt> q;
+				src.query({x, y, W[2] + 1.0}, std::hypot(0.6, 1.7), q);
+				bool any = false;
+				for (const auto& p : q)
+					if (std::hypot(p.x - x, p.y - y) <= 0.6 && p.z >= W[2] - 0.5 && p.z <= W[2] + 2.5)
+						any = true;
+				++n;
+				occ += any;
+			}
+			if (n > 0 && occ < 0.7 * n)
+				continue;
+		}
+		out.push_back(M);
+	}
+	std::sort(out.begin(), out.end(), [](const WireMast& a, const WireMast& b) { return a.station < b.station; });
+	return out;
+}
+
+WireShape wireShapeMasts(const std::vector<Station>& st, const std::vector<WireMast>& masts)
+{
+	const WireShape K = wireShape(st);
+	if (masts.empty())
+		return K;
+	std::vector<double> cum(st.size(), 0);
+	for (size_t k = 1; k < st.size(); ++k)
+		cum[k] = cum[k - 1] + sideStep(st[k - 1].pos, st[k].pos);
+	std::vector<size_t> sup;
+	for (const WireMast& M : masts)
+		sup.push_back(M.station);
+	for (size_t k : K.supports)
+	{
+		bool near = false;
+		for (const WireMast& M : masts)
+			near = near || std::fabs(cum[k] - cum[M.station]) < 4.0;
+		if (!near)
+			sup.push_back(k);
+	}
+	// two masts holding the wire at one place (a portal's legs, a mast each side): one support
+	std::sort(sup.begin(), sup.end());
+	std::vector<size_t> merged;
+	for (size_t k : sup)
+		if (merged.empty() || cum[k] - cum[merged.back()] >= 4.0)
+			merged.push_back(k);
+	return wireShapeWith(st, merged);
 }
 
 } // namespace v2

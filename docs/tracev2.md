@@ -24,6 +24,27 @@ Mračno nemusí mať normály – sklon povrchu sa počíta z bodov rezu. Intenz
 konci posunie bod len čiastočne. Pri profile sa porovnáva napasovaný profil s tým istým profilom posunutým do
 strany, takže znížený obrubník pri vjazde sa sleduje ďalej, ale rovina za koncom obrubníka už nie.
 
+## Vedenie V2 – stožiare, tabuľka, menej vrcholov (9. 12.)
+
+- **Stožiare** (`polesNear` / `mastsAlong`): rez 1,5–3,5 m pod vodičom, skupiny bodov a ich prierez (`classifySection`):
+  **okrúhly betónový** (kružnica, stred z kružnice aj keď je vidieť len pol stĺpa, ⌀), **mrežový** (dutý obdĺžnik
+  0,25–1,6 m; rohy riedkeho mreža sa spoja), **dvojitý okrúhly** (dve kružnice vedľa seba do 1,2 m), inak „iný“
+  (oceľový profil…). Brány (`portalAt`) majú druh každej nohy (okrúhly / mrežový…) – brána z dvoch okrúhlych, z
+  okrúhleho a mrežového, z dvoch mrežových. Sklon zo stredov prierezov rovnakého druhu.
+- **Podpery podľa stožiarov** (`wireShapeMasts`): stožiar, ktorý vodič drží (výložník od stožiara k vodiču, alebo brána
+  nad ním) = podpera pri najbližšej stanici; zlomy vodiča bez stožiara do 4 m ostanú. Stožiar susednej koľaje bez
+  výložníka k tomuto vodiču sa neráta. Pri uložení (dosah z „Podpery do …“).
+- Čítanie stĺpca bodov naraz (`PointSource::queryColumn`), rez pozdĺž celého vodiča naraz, brána z malých gúľ:
+  D1d4 106 m: 21 s → 6 s.
+- **Tabuľka**: riadky po poradí pozdĺž vodiča (podpera – pole – podpera…, kríženia medzi nimi), stĺpce Miesto |
+  Staničenie | Výška nad terénom | Dĺžka poľa | Previs | Stĺp / brána | Pozn., polia kurzívou, súhrn nad ňou; konce
+  vodiča bez stožiara = „začiatok / koniec vodiča“. CSV v rovnakom poradí, nový stĺpec staničenie, druh stĺpa v poznámke.
+- **Nosné lano** sa oreže na úsek troleja (`clipAlong`, ±1 m) – predtým sa sledovalo celé.
+- **Menej vrcholov pri kríženiach**: body vetiev už nie sú pevné; kde parabola nesedí, stanice sa pred zjednodušením
+  vyrovnajú (poloha priemer ±2, výška medián ±2). D1d4 s vetvami: 50 → 28 a 37 → 16 vrcholov, p95 1,2 cm.
+- Export DXF: vrstvy TROLEJ, NOSNE_LANO, VESIAKY, KRIZENIE (chýbali – troleje sa neexportovali) a každá ďalšia vrstva,
+  ktorú export nepozná.
+
 ## Vedenie V2 – úpravy (8. 12.): menej vrcholov, lano bokom, šikmé vešiaky, kríženia, portály
 
 - **Uloženie línie** (*Uložiť ako*): Všetky stanice / **Zjednodušiť** (nové: 3D Douglas–Peucker `simplify3`, vrchol

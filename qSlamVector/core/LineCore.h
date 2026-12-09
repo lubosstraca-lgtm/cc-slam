@@ -25,6 +25,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <cmath>
 #include <vector>
 
 namespace edgecore
@@ -43,6 +44,17 @@ public:
 	virtual ~PointSource() = default;
 	//! points within r of c (unsorted)
 	virtual void query(const Vertex& c, double r, std::vector<TracePt>& out) const = 0;
+	//! points within r of (cx, cy) in plan with z0 <= z <= z1 (a vertical column; unsorted)
+	virtual void queryColumn(double cx, double cy, double r, double z0, double z1, std::vector<TracePt>& out) const
+	{
+		std::vector<TracePt> q;
+		out.clear();
+		const double h = 0.5 * (z1 - z0);
+		query({cx, cy, z0 + h}, std::hypot(r, h), q);
+		for (const TracePt& p : q)
+			if (p.z >= z0 && p.z <= z1 && (p.x - cx) * (p.x - cx) + (p.y - cy) * (p.y - cy) <= r * r)
+				out.push_back(p);
+	}
 	virtual bool hasIntensity() const { return false; }
 	virtual bool hasColor() const { return false; }
 };
@@ -74,6 +86,7 @@ public:
 	};
 	explicit TileSource(Access a, double voxel = 0.01, double tile = 6.0, size_t maxTiles = 40);
 	void query(const Vertex& c, double r, std::vector<TracePt>& out) const override;
+	void queryColumn(double cx, double cy, double r, double z0, double z1, std::vector<TracePt>& out) const override;
 	bool hasIntensity() const override { return bool(m_a.intensity); }
 	bool hasColor() const override { return bool(m_a.color); }
 	size_t tilesBuilt() const { return m_built; }

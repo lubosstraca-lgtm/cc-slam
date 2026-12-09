@@ -387,9 +387,13 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 		                                  "previs, najnižší bod, stĺp (päta, výška)."));
 		connect(csv, &QPushButton::clicked, this, [this] { exportWireCsv(); });
 		f->addRow(csv);
-		m_wTable = new QTableWidget(0, 6);
-		m_wTable->setHorizontalHeaderLabels({QString::fromUtf8("bod"), QString::fromUtf8("výška"), QString::fromUtf8("pole"), QString::fromUtf8("previs"),
-		                                     QString::fromUtf8("stĺp"), QString::fromUtf8("pozn.")});
+		m_wSummary = new QLabel(QString::fromUtf8("<i>Tabuľka sa vyplní po uložení vodiča (Enter).</i>"));
+		m_wSummary->setWordWrap(true);
+		f->addRow(m_wSummary);
+		m_wTable = new QTableWidget(0, 7);
+		m_wTable->setHorizontalHeaderLabels({QString::fromUtf8("Miesto"), QString::fromUtf8("Staničenie [m]"), QString::fromUtf8("Výška nad terénom [m]"),
+		                                     QString::fromUtf8("Dĺžka poľa [m]"), QString::fromUtf8("Previs [m]"), QString::fromUtf8("Stĺp / brána"),
+		                                     QString::fromUtf8("Pozn.")});
 		m_wTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
 		m_wTable->setSelectionBehavior(QAbstractItemView::SelectRows);
 		m_wTable->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -397,7 +401,10 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 		m_wTable->horizontalHeader()->setStretchLastSection(true);
 		m_wTable->setMinimumHeight(140);
 		m_wTable->setFocusPolicy(Qt::NoFocus);
-		m_wTable->setToolTip(QString::fromUtf8("Podpery a polia posledného uloženého vodiča. Klik na riadok = priblíž pohľad na to miesto."));
+		m_wTable->setToolTip(QString::fromUtf8("Posledný uložený vodič po poradí od začiatku: podpera – pole – podpera – …\n"
+		                                       "Podpera: výška vodiča nad terénom v nej a stĺp / brána, ktorá ho drží.\n"
+		                                       "Pole (kurzívou): jeho najnižší bod – výška nad terénom, dĺžka poľa a previs.\n"
+		                                       "Staničenie = vzdialenosť od začiatku vodiča. Klik na riadok = priblíž pohľad na to miesto."));
 		connect(m_wTable, &QTableWidget::cellClicked, this, [this](int r, int) {
 			if (r >= 0 && size_t(r) < m_wTableAt.size())
 				zoomAt(m_wTableAt[size_t(r)]);
@@ -1719,9 +1726,9 @@ void TraceV2Tool::wireClick(const Vertex& P)
 	startWire(P);
 }
 
-v2::WireShape TraceV2Tool::wireShapeCur(const std::vector<v2::Station>& st) const
+v2::WireShape TraceV2Tool::wireShapeCur(const std::vector<v2::Station>& st, const std::vector<v2::WireMast>* masts) const
 {
-	v2::WireShape W = v2::wireShape(st);
+	v2::WireShape W = masts && !masts->empty() ? v2::wireShapeMasts(st, *masts) : v2::wireShape(st);
 	if (st.size() < 2 || (m_cur.supAdd.empty() && m_cur.supDel.empty()))
 		return W;
 	std::vector<size_t> sup;
@@ -1780,8 +1787,20 @@ void TraceV2Tool::fillWireTable(const QList<QStringList>& rows, const std::vecto
 	{
 		const int i = m_wTable->rowCount();
 		m_wTable->insertRow(i);
+		const bool span = size_t(i) < m_wTableSpan.size() && m_wTableSpan[size_t(i)];
 		for (int c = 0; c < m_wTable->columnCount() && c < r.size(); ++c)
-			m_wTable->setItem(i, c, new QTableWidgetItem(r[c]));
+		{
+			auto* it = new QTableWidgetItem(r[c]);
+			if (c >= 1 && c <= 4)
+				it->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+			if (span)
+			{
+				QFont fi = it->font();
+				fi.setItalic(true);
+				it->setFont(fi);
+			}
+			m_wTable->setItem(i, c, it);
+		}
 	}
 	m_wTable->resizeColumnsToContents();
 }
@@ -1945,6 +1964,12 @@ ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
 				continue;
 			T2.forks = false;
 			v2::Result U = v2::traceWire(*src, T2, wp);
+			// only along the contact wire: the messenger is followed on its own, often far beyond it
+			U.st = v2::clipAlong(U.st, R.st, 1.0, 2.0);
+			U.length = 0;
+			for (size_t k = 1; k < U.st.size(); ++k)
+				U.length += std::hypot(U.st[k].pos[0] - U.st[k - 1].pos[0], U.st[k].pos[1] - U.st[k - 1].pos[1]);
+			U.ok = U.st.size() >= 2;
 			if (!U.ok || (!m_cur.upManual && U.length < 0.3 * R.length))
 				continue;
 			const std::vector<v2::Dropper> D = v2::findDroppers(*src, R.st, U.st);
@@ -1953,7 +1978,25 @@ ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
 		}
 	}
 	layer = hasUp ? "TROLEJ" : "VEDENIE";
-	const v2::WireShape W = wireShapeCur(R.st);
+	// the masts holding it (a cantilever to it, a portal over it): supports where they stand, their kinds
+	std::vector<v2::WireMast> masts;
+	if (src && m_wPoles->isChecked())
+		masts = v2::mastsAlong(*src, R.st, m_wReach->value());
+	const v2::WireShape W = wireShapeCur(R.st, &masts);
+	std::vector<double> cum(R.st.size(), 0);
+	for (size_t k = 1; k < R.st.size(); ++k)
+		cum[k] = cum[k - 1] + std::hypot(R.st[k].pos[0] - R.st[k - 1].pos[0], R.st[k].pos[1] - R.st[k - 1].pos[1]);
+	auto chainage = [&](const Vertex& q) {
+		size_t b = 0;
+		double bd = 1e300;
+		for (size_t k = 0; k < R.st.size(); ++k)
+		{
+			const double d = std::hypot(R.st[k].pos[0] - q[0], R.st[k].pos[1] - q[1]);
+			if (d < bd)
+				bd = d, b = k;
+		}
+		return cum.empty() ? 0.0 : cum[b];
+	};
 	const QString what = hasUp ? QString::fromUtf8("Trolej") : QString::fromUtf8("Vodič");
 	auto* holder = new ccHObject(QString::fromUtf8("%1 V2 %2  (%3 m, %4 polí)").arg(what).arg(m_counter).arg(R.length, 0, 'f', 1).arg(W.spans.size()));
 	holder->setMetaData("SN_layer", layer);
@@ -2000,18 +2043,35 @@ ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
 	auto glob = [this](const Vertex& v) { return m_cloud->toGlobal3d(CCVector3(float(v[0]), float(v[1]), float(v[2]))); };
 	auto num = [](double v, int dec) { return QString::number(v, 'f', dec).replace('.', ','); };
 	const QString id = QString::number(m_wireCount);
-	// a CSV row: vodič;vrstva;bod;X;Y;Z;výška;dĺžka poľa;previs;stĺp X;stĺp Y;stĺp päta Z;stĺp výška;stĺp sklon;dĺžka vešiaka;sklon vešiaka;poznámka
+	// rows along the wire (sorted by chainage at the end): CSV
+	// vodič;vrstva;bod;staničenie;X;Y;Z;výška;dĺžka poľa;previs;stĺp X;stĺp Y;stĺp päta Z;stĺp výška;stĺp sklon;dĺžka vešiaka;sklon vešiaka;typ / poznámka
+	// and the table (Miesto | Staničenie | Výška n. t. | Pole | Previs | Stĺp / brána | Pozn.)
+	struct Row
+	{
+		double s = 0;
+		QString csv;
+		QStringList cells;
+		Vertex at{0, 0, 0};
+		bool span = false;
+	};
+	std::vector<Row> rows;
 	auto csvRow = [&](const QString& point, const Vertex& at, const QString& h, const QString& span, const QString& sag, const QStringList& pole, const QString& drop,
-	                  const QString& dropTilt, const QString& note) {
+	                  const QString& dropTilt, const QString& note, const QStringList& cells = {}, bool isSpan = false) {
 		const CCVector3d g = glob(at);
-		QStringList f{id, layer, point, num(g.x, 3), num(g.y, 3), num(g.z, 3), h, span, sag};
+		Row r;
+		r.s = chainage(at);
+		QStringList f{id, layer, point, num(r.s, 2), num(g.x, 3), num(g.y, 3), num(g.z, 3), h, span, sag};
 		for (int k = 0; k < 5; ++k)
 			f << (k < pole.size() ? pole[k] : QString());
 		f << drop << dropTilt << note;
-		m_wireRows << f.join(';');
+		r.csv = f.join(';');
+		r.cells = cells;
+		if (!r.cells.isEmpty())
+			r.cells.insert(1, QString::number(r.s, 'f', 1));
+		r.at = at;
+		r.span = isSpan;
+		rows.push_back(r);
 	};
-	QList<QStringList> table;
-	std::vector<Vertex> tableAt;
 	if (hasUp)
 	{
 		addWire(up.st, QString::fromUtf8("Nosné lano"), ccColor::Rgba(60, 170, 255, 255), "NOSNE_LANO", holder);
@@ -2054,7 +2114,7 @@ ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
 			txt << QString::fromUtf8("%1 vešiakov%2").arg(drops.size()).arg(tiltMax > 3 ? QString::fromUtf8(" (sklon do %1°)").arg(tiltMax, 0, 'f', 0) : QString());
 		}
 	}
-	// supports: heights above the ground, poles / portals (numbered along the wire)
+	// supports: heights above the ground, their masts / portals (numbered along the wire)
 	double minH = 1e300;
 	int poles = 0;
 	ccHObject* poleGroup = nullptr;
@@ -2072,6 +2132,36 @@ ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
 				return true;
 		return false;
 	};
+	auto kindText = [&](const v2::Pole& P) {
+		const QString k = QString::fromUtf8(v2::poleKindName(P.kind));
+		switch (P.kind)
+		{
+		case v2::Pole::ROUND:
+		case v2::Pole::DOUBLE_ROUND:
+			return QString::fromUtf8("%1 ⌀ %2 m").arg(k).arg(P.diameter, 0, 'f', 2);
+		case v2::Pole::LATTICE:
+			return QString::fromUtf8("%1 %2 × %3 m").arg(k).arg(std::max(P.sizeA, P.sizeB), 0, 'f', 2).arg(std::min(P.sizeA, P.sizeB), 0, 'f', 2);
+		default:
+			return QString::fromUtf8("%1 %2 × %3 m").arg(k).arg(std::max(P.sizeA, P.sizeB), 0, 'f', 2).arg(std::min(P.sizeA, P.sizeB), 0, 'f', 2);
+		}
+	};
+	auto addPoleLine = [&](const Vertex& foot, const Vertex& top, const QString& name, const v2::Pole* P) {
+		if (ccPolyline* pl = makePolyline({foot, top}, false, name, ccColor::Rgba(255, 60, 60, 255), "STLPY", *m_cloud))
+		{
+			if (P)
+			{
+				pl->setMetaData("SN_poleHeight", P->height);
+				pl->setMetaData("SN_poleWidth", P->width);
+				pl->setMetaData("SN_poleKind", QString::fromUtf8(v2::poleKindName(P->kind)));
+				pl->setMetaData("SN_poleDiameter", P->diameter);
+				pl->setMetaData("SN_poleLattice", P->lattice);
+				pl->setMetaData("SN_poleTilt", P->tilt);
+				pl->setMetaData("SN_poleTiltDir", P->tiltDir * 180.0 / 3.14159265358979);
+			}
+			pl->setWidth(3);
+			poleGroupGet()->addChild(pl);
+		}
+	};
 	for (size_t i = 0; i < W.supports.size(); ++i)
 	{
 		const size_t k = W.supports[i];
@@ -2085,79 +2175,76 @@ ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
 		QString note, poleTxt;
 		if (src && m_wPoles->isChecked())
 		{
+			// this support's masts: those holding the wire within 4 m along
+			std::vector<const v2::WireMast*> here;
+			bool portal = false;
+			for (const v2::WireMast& M : masts)
+				if (std::fabs(cum[M.station] - cum[k]) < 4.0)
+					here.push_back(&M), portal = portal || M.portal;
 			v2::Portal Pt;
-			if (v2::portalAt(*src, at, R.st[k].dir, Pt))
+			if (portal && v2::portalAt(*src, at, R.st[k].dir, Pt))
 			{
+				const QString kinds = QString::fromUtf8("%1 + %2").arg(QString::fromUtf8(v2::poleKindName(Pt.kindA)), QString::fromUtf8(v2::poleKindName(Pt.kindB)));
 				const CCVector3d f = glob(Pt.footA);
 				poleCols = QStringList{num(f.x, 3), num(f.y, 3), num(f.z, 3), num(Pt.height, 2), QString()};
-				note = QString::fromUtf8("portál, rozpätie %1 m").arg(num(Pt.span, 2));
-				poleTxt = QString::fromUtf8("portál %1 m").arg(Pt.span, 0, 'f', 1);
+				note = QString::fromUtf8("brána (%1), rozpätie %2 m").arg(kinds, num(Pt.span, 2));
+				poleTxt = QString::fromUtf8("brána %1 m (%2)").arg(Pt.span, 0, 'f', 1).arg(kinds);
 				if (!known(Pt.footA) && !known(Pt.footB))
 				{
 					m_polesDone.push_back(Pt.footA);
 					m_polesDone.push_back(Pt.footB);
 					if (ccPolyline* pl = makePolyline({Pt.footA, Pt.topA, Pt.topB, Pt.footB}, false,
-					                                  QString::fromUtf8("Portál pri podpere %1 (rozpätie %2 m, v. %3 m)").arg(i + 1).arg(Pt.span, 0, 'f', 2).arg(Pt.height, 0, 'f', 2),
+					                                  QString::fromUtf8("Brána pri podpere %1 – %2 (rozpätie %3 m, v. %4 m)").arg(i + 1).arg(kinds).arg(Pt.span, 0, 'f', 2).arg(Pt.height, 0, 'f', 2),
 					                                  ccColor::Rgba(255, 60, 60, 255), "STLPY", *m_cloud))
 					{
 						pl->setMetaData("SN_portalSpan", Pt.span);
 						pl->setMetaData("SN_portalHeight", Pt.height);
+						pl->setMetaData("SN_portalLegs", kinds);
 						pl->setWidth(3);
 						poleGroupGet()->addChild(pl);
 						++poles;
 					}
 				}
 			}
-			else
+			else if (!here.empty())
 			{
-				const auto P = v2::polesNear(*src, at, m_wReach->value());
-				// the pole of this support stands across the wire from it (not the next support's pole along)
-				const Vertex d = R.st[k].dir;
-				const double dn = std::max(1e-9, std::hypot(d[0], d[1]));
-				const v2::Pole* found = nullptr;
-				double bestAlong = 3.0;
-				for (const v2::Pole& q : P)
+				// the nearest mast holding it
+				const v2::WireMast* M = here.front();
+				for (const v2::WireMast* q : here)
+					if (q->lateral < M->lateral)
+						M = q;
+				const v2::Pole& pole = M->pole;
+				const CCVector3d f = glob(pole.foot);
+				poleCols = QStringList{num(f.x, 3), num(f.y, 3), num(f.z, 3), num(pole.height, 2), pole.tilt > 0 ? num(pole.tilt, 3) : QString()};
+				note = kindText(pole);
+				poleTxt = QString::fromUtf8("%1, v. %2 m").arg(kindText(pole)).arg(pole.height, 0, 'f', 1);
+				if (pole.tilt >= 0.05)
+					poleTxt += QString::fromUtf8(", sklon %1 cm").arg(100 * pole.tilt, 0, 'f', 0);
+				if (!known(pole.foot))
 				{
-					const double along = std::fabs(((q.foot[0] - at[0]) * d[0] + (q.foot[1] - at[1]) * d[1]) / dn);
-					if (along < bestAlong)
-						bestAlong = along, found = &q;
-				}
-				if (found)
-				{
-					const v2::Pole& pole = *found;
-					const CCVector3d f = glob(pole.foot);
-					poleCols = QStringList{num(f.x, 3), num(f.y, 3), num(f.z, 3), num(pole.height, 2), num(pole.tilt, 3)};
-					poleTxt = QString::fromUtf8("%1 m").arg(pole.height, 0, 'f', 1);
-					if (pole.tilt >= 0.05)
-						poleTxt += QString::fromUtf8(", sklon %1 cm").arg(100 * pole.tilt, 0, 'f', 0);
-					if (!known(pole.foot))
+					m_polesDone.push_back(pole.foot);
+					const QString name = QString::fromUtf8("Stĺp pri podpere %1 – %2 (v. %3 m%4)")
+					                         .arg(i + 1)
+					                         .arg(kindText(pole))
+					                         .arg(pole.height, 0, 'f', 2)
+					                         .arg(pole.tilt >= 0.02 ? QString::fromUtf8(", sklon %1 cm").arg(100 * pole.tilt, 0, 'f', 1) : QString());
+					addPoleLine(pole.foot, pole.top, name, &pole);
+					if (pole.kind == v2::Pole::DOUBLE_ROUND)
 					{
-						m_polesDone.push_back(pole.foot);
-						if (ccPolyline* pl = makePolyline({pole.foot, pole.top}, false,
-						                                  QString::fromUtf8("Stĺp pri podpere %1 (v. %2 m, š. %3 m%4%5)")
-						                                      .arg(i + 1)
-						                                      .arg(pole.height, 0, 'f', 2)
-						                                      .arg(pole.width, 0, 'f', 2)
-						                                      .arg(pole.lattice ? QString::fromUtf8(", priehradový") : QString())
-						                                      .arg(pole.tilt >= 0.02 ? QString::fromUtf8(", sklon %1 cm").arg(100 * pole.tilt, 0, 'f', 1) : QString()),
-						                                  ccColor::Rgba(255, 60, 60, 255), "STLPY", *m_cloud))
-						{
-							pl->setMetaData("SN_poleHeight", pole.height);
-							pl->setMetaData("SN_poleWidth", pole.width);
-							pl->setMetaData("SN_poleLattice", pole.lattice);
-							pl->setMetaData("SN_poleTilt", pole.tilt);
-							pl->setMetaData("SN_poleTiltDir", pole.tiltDir * 180.0 / 3.14159265358979);
-							pl->setWidth(3);
-							poleGroupGet()->addChild(pl);
-							++poles;
-						}
+						m_polesDone.push_back(pole.foot2);
+						addPoleLine(pole.foot2, {pole.foot2[0], pole.foot2[1], pole.top[2]}, name + QString::fromUtf8(" – druhý"), &pole);
 					}
+					++poles;
 				}
 			}
+			else if (i > 0 && i + 1 < W.supports.size())
+				note = QString::fromUtf8("stĺp sa nenašiel");
 		}
-		csvRow(QString::fromUtf8("podpera %1").arg(i + 1), at, hasH ? num(h, 2) : QString(), QString(), QString(), poleCols, QString(), QString(), note);
-		table << QStringList{QString::fromUtf8("podpera %1").arg(i + 1), hasH ? QString::number(h, 'f', 2) : QString(), QString(), QString(), poleTxt, QString()};
-		tableAt.push_back(at);
+		// the wire's ends without a mast are where the tracing stopped, not supports
+		const bool end = (i == 0 || i + 1 == W.supports.size()) && poleCols.isEmpty();
+		const QString place = end ? (i == 0 ? QString::fromUtf8("začiatok vodiča") : QString::fromUtf8("koniec vodiča")) : QString::fromUtf8("podpera %1").arg(i + 1);
+		csvRow(place, at, hasH ? num(h, 2) : QString(), QString(), QString(), poleCols, QString(), QString(), note,
+		       {place, hasH ? QString::number(h, 'f', 2) : QString(), QString(), QString(), poleTxt.isEmpty() ? note : poleTxt, QString()});
 	}
 	if (poleGroup)
 		holder->addChild(poleGroup);
@@ -2169,10 +2256,11 @@ ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
 		const bool hasH = src && m_wHeight->isChecked() && v2::heightAboveGround(*src, S.lowest, h, g);
 		if (hasH)
 			minH = std::min(minH, h);
-		csvRow(QString::fromUtf8("pole %1").arg(i + 1), S.lowest, hasH ? num(h, 2) : QString(), num(S.length, 2), num(S.sag, 3), {}, QString(), QString(), QString());
-		table << QStringList{QString::fromUtf8("pole %1 (najnižší)").arg(i + 1), hasH ? QString::number(h, 'f', 2) : QString(), QString::number(S.length, 'f', 1),
-		                     QString::number(S.sag, 'f', 3), QString(), QString()};
-		tableAt.push_back(S.lowest);
+		csvRow(QString::fromUtf8("pole %1 (najnižší bod)").arg(i + 1), S.lowest, hasH ? num(h, 2) : QString(), num(S.length, 2), num(S.sag, 3), {}, QString(), QString(),
+		       QString(),
+		       {QString::fromUtf8("   pole %1 – najnižší bod").arg(i + 1), hasH ? QString::number(h, 'f', 2) : QString(), QString::number(S.length, 'f', 1),
+		        QString::number(S.sag, 'f', 3), QString(), QString()},
+		       true);
 	}
 	// forks met on the way: a small X (layer KRIZENIE) and a row
 	if (!m_cur.forks.empty())
@@ -2197,14 +2285,35 @@ ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
 				}
 			}
 			csvRow(QString::fromUtf8("%1 %2").arg(kind).arg(i + 1), F.at, QString(), QString(), QString(), {}, QString(), QString(),
-			       QString::fromUtf8("uhol %1°").arg(num(F.angle, 1)));
-			table << QStringList{QString::fromUtf8("%1 %2").arg(kind).arg(i + 1), QString(), QString(), QString(), QString(), QString::fromUtf8("%1°").arg(F.angle, 0, 'f', 1)};
-			tableAt.push_back(F.at);
+			       QString::fromUtf8("uhol %1°").arg(num(F.angle, 1)),
+			       {QString::fromUtf8("%1 %2").arg(kind).arg(i + 1), QString(), QString(), QString(), QString(), QString::fromUtf8("uhol %1°").arg(F.angle, 0, 'f', 1)});
 		}
 		holder->addChild(g);
 		txt << QString::fromUtf8("%1 kríž./rozdv.").arg(m_cur.forks.size());
 	}
+	// along the wire: CSV rows and the table
+	std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.s < b.s; });
+	QList<QStringList> table;
+	std::vector<Vertex> tableAt;
+	std::vector<char> tableSpan;
+	for (const Row& r : rows)
+	{
+		m_wireRows << r.csv;
+		if (!r.cells.isEmpty())
+			table << r.cells, tableAt.push_back(r.at), tableSpan.push_back(r.span);
+	}
+	{
+		QString sum = QString::fromUtf8("<b>%1 %2</b>: %3 m, %4 polí").arg(what).arg(m_counter).arg(R.length, 0, 'f', 1).arg(W.spans.size());
+		if (minH < 1e299)
+			sum += QString::fromUtf8(", najnižšie <b>%1 m</b> nad terénom").arg(minH, 0, 'f', 2);
+		if (!masts.empty())
+			sum += QString::fromUtf8(", %1 stĺpov / brán").arg(masts.size());
+		if (m_wSummary)
+			m_wSummary->setText(sum);
+	}
+	m_wTableSpan = tableSpan;
 	fillWireTable(table, tableAt);
+	m_wTableSpan.clear();
 	if (minH < 1e299)
 	{
 		txt << QString::fromUtf8("najnižšie %1 m nad terénom").arg(minH, 0, 'f', 2);
@@ -2243,7 +2352,7 @@ void TraceV2Tool::exportWireCsv(QString path)
 	}
 	QTextStream ts(&f);
 	ts << QString::fromUtf8("\xEF\xBB\xBF"); // BOM: Excel opens UTF-8
-	ts << QString::fromUtf8("vodič;vrstva;bod;X;Y;Z;výška nad terénom;dĺžka poľa;previs;stĺp X;stĺp Y;stĺp päta Z;stĺp výška;stĺp sklon;dĺžka vešiaka;sklon vešiaka °;poznámka\n");
+	ts << QString::fromUtf8("vodič;vrstva;bod;staničenie;X;Y;Z;výška nad terénom;dĺžka poľa;previs;stĺp X;stĺp Y;stĺp päta Z;stĺp výška;stĺp sklon;dĺžka vešiaka;sklon vešiaka °;typ / poznámka\n");
 	for (const QString& r : m_wireRows)
 		ts << r << "\n";
 	setInfo(QString::fromUtf8("Merania uložené: %1 (%2 riadkov).").arg(path).arg(m_wireRows.size()));

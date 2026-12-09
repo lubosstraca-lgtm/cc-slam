@@ -197,7 +197,23 @@ void qSlamVector::doEdgeTool(int family)
 		m_edgeIndexSize = pc->size();
 		m_edgeIndexNormals = pc->hasNormals();
 		m_edgeIndexNormalsRev = normalsRev;
+		m_edgeIndexEstimated = false;
 		m_app->dispToConsole(kTag() + QString("Hrany: pracovné mračno %1 bodov (voxel 2 cm)").arg(index->size()));
+	}
+	if (!pc->hasNormals() && family == EdgeTool::F_PIPES && !m_edgeIndexEstimated)
+	{
+		// pipes and poles need only the direction of the surface: from the points (not oriented)
+		QString error;
+		auto index = m_edgeIndex;
+		const bool ok = runWithProgress(m_app->getMainWindow(), QString::fromUtf8("Normály pracovného mračna '%1' (mračno ich nemá)").arg(pc->getName()),
+		                                [&](const slamkit::Progress&) { index->estimateNormals(16); }, error, "SLAM vektorizácia");
+		if (!ok)
+		{
+			m_app->dispToConsole(kTag() + "Výpočet normál zlyhal " + error, ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+			return;
+		}
+		m_edgeIndexEstimated = true;
+		m_app->dispToConsole(kTag() + QString::fromUtf8("Mračno nemá normály: pre potrubia a stĺpy sa odhadli z bodov (bez orientácie – stačí na osi a rozmery)."));
 	}
 
 	if (!m_edgeTool)

@@ -333,6 +333,19 @@ int main()
 				v2::WireTpl T2 = v2::learnWire(src, cand[0], wp);
 				v2::Result M = v2::traceWire(src, T2, wp);
 				const auto dr = v2::findDroppers(src, R.st, M.st);
+				// clipped to the stretch of the contact wire (here: x 30..50 of it)
+				{
+					std::vector<v2::Station> part;
+					for (const auto& s2 : R.st)
+						if (s2.pos[0] >= 30 && s2.pos[0] <= 50)
+							part.push_back(s2);
+					const auto C = v2::clipAlong(M.st, part, 1.0, 2.0);
+					double lo = 1e9, hi = -1e9;
+					for (const auto& s2 : C)
+						lo = std::min(lo, s2.pos[0]), hi = std::max(hi, s2.pos[0]);
+					printf("   messenger %.1f..%.1f clipped to %.1f..%.1f\n", M.st.front().pos[0], M.st.back().pos[0], lo, hi);
+					check(!C.empty() && lo > 28.5 && lo < 30.5 && hi > 49.5 && hi < 51.5, "messenger clipped to the contact wire's stretch");
+				}
 				int ok = 0;
 				for (const auto& D : dr)
 					ok += std::fabs(D.tiltDeg - std::atan2(0.9, messenger(D.bottom[0])[2] - z0) * 180 / PI) < 3.0;
@@ -349,6 +362,99 @@ int main()
 				printf("   pole tilt %.3f dir %.0f\n", P[0].tilt, P[0].tiltDir * 180 / PI);
 			check(!P.empty() && std::fabs(P[0].tilt - 0.2) < 0.06 && std::fabs(P[0].tiltDir) < 0.3, "the pole's tilt");
 		}
+	}
+	// ------------------------------------------------------------ masts: round, lattice, double, portals of each; supports from them
+	{
+		Cloud C;
+		const double z0 = 5.6;
+		auto round = [&](double cx, double cy, double r, double z1) {
+			// seen from the wire's side (+y) only: half a circle
+			for (double z = 0; z <= z1; z += 0.03)
+				for (double a = 0; a <= PI; a += 0.04)
+					C.add(cx + r * std::cos(a), cy + r * std::sin(a), z);
+		};
+		auto lattice = [&](double cx, double cy, double w, double z1) {
+			const double h = 0.5 * w;
+			for (double z = 0; z <= z1; z += 0.02)
+			{
+				// four corner angles (5 cm flanges)
+				for (int sx : {-1, 1})
+					for (int sy : {-1, 1})
+						for (double f = 0; f <= 0.05; f += 0.01)
+							C.add(cx + sx * (h - f), cy + sy * h, z), C.add(cx + sx * h, cy + sy * (h - f), z);
+				// bracing on the faces: a zigzag every 0.6 m
+				const double t = std::fmod(z, 0.6) / 0.6;
+				const double u = (t < 0.5 ? 2 * t : 2 - 2 * t) * w - h;
+				C.add(cx + u, cy - h, z), C.add(cx + u, cy + h, z), C.add(cx - h, cy + u, z), C.add(cx + h, cy + u, z);
+			}
+		};
+		auto cantilever = [&](double x, double y0, double y1) {
+			for (double t = 0; t <= 1; t += 0.005)
+			{
+				const double y = y0 + t * (y1 - y0);
+				for (double a = 0; a < 2 * PI; a += 0.8)
+					C.add(x + 0.03 * std::cos(a), y, z0 + 0.6 + 0.03 * std::sin(a)), C.add(x + 0.03 * std::cos(a), y, z0 + 1.6 - t + 0.03 * std::sin(a));
+			}
+		};
+		auto beam = [&](double x, double y0, double y1, double z) {
+			for (double y = y0; y <= y1; y += 0.02)
+				for (double a = -0.15; a <= 0.15; a += 0.05)
+					C.add(x + a, y, z), C.add(x + a, y, z + 0.3), C.add(x - 0.15, y, z + 0.15 + a), C.add(x + 0.15, y, z + 0.15 + a);
+		};
+		for (double x = 0; x <= 240; x += 0.01)
+			C.wire([&](double) { return Vertex{x, 0.0, z0}; }, 0, 0, 0.007);
+		round(20, -3, 0.15, 8), cantilever(20, -2.85, 0);
+		lattice(60, -3.5, 0.5, 8.5), cantilever(60, -3.25, 0);
+		round(99.65, -3, 0.13, 8), round(100.35, -3, 0.13, 8), cantilever(100, -2.87, 0);
+		round(40, 4, 0.15, 8), cantilever(40, 4, 7.5); // the next track's mast: holds the other wire, not this one
+		round(140, -5, 0.18, 8.5), lattice(140, 5, 0.6, 8.5), beam(140, -5, 5, 8.2);
+		round(180, -5, 0.18, 8.5), round(180, 5, 0.18, 8.5), beam(180, -5, 5, 8.2);
+		lattice(220, -5, 0.6, 8.5), lattice(220, 5, 0.6, 8.5), beam(220, -5, 5, 8.2);
+		for (double x = -2; x <= 242; x += 0.1)
+			for (double y = -7; y <= 9; y += 0.1)
+				C.add(x, y, 0.0);
+		edgecore::TileSource::Access acc;
+		acc.xyz = C.X.data();
+		acc.n = C.X.size() / 3;
+		const edgecore::TileSource src(acc, 0.01, 6.0);
+		v2::WireParams wp;
+		v2::WireTpl T = v2::learnWire(src, {10.0, 0.004, z0}, wp);
+		v2::Result R = v2::traceWire(src, T, wp);
+		check(R.ok && R.length > 230, "masts: wire traced");
+		const auto M = v2::mastsAlong(src, R.st, 12.0);
+		printf("masts:");
+		for (const auto& m : M)
+			printf(" [%.1f %.1f %s%s d %.2f %.2fx%.2f]", m.pole.foot[0], m.pole.foot[1], v2::poleKindName(m.pole.kind), m.portal ? " portal" : "", m.pole.diameter, m.pole.sizeA,
+			       m.pole.sizeB);
+		printf("\n");
+		auto kindAt = [&](double x, double y) {
+			for (const auto& m : M)
+				if (std::hypot(m.pole.foot[0] - x, m.pole.foot[1] - y) < 0.6 || (m.pole.kind == v2::Pole::DOUBLE_ROUND && std::fabs(m.pole.foot[0] - x) < 1 && std::fabs(m.pole.foot[1] - y) < 0.6))
+					return m.pole.kind;
+			return -1;
+		};
+		check(kindAt(20, -3) == v2::Pole::ROUND, "round concrete pole (seen from one side)");
+		check(kindAt(60, -3.5) == v2::Pole::LATTICE, "square lattice mast");
+		check(kindAt(99.65, -3) == v2::Pole::DOUBLE_ROUND, "double round pole");
+		check(kindAt(40, 4) == -1, "the next track's mast is not this wire's");
+		check(kindAt(140, -5) == v2::Pole::ROUND && kindAt(140, 5) == v2::Pole::LATTICE, "portal: round + lattice leg");
+		check(kindAt(180, -5) == v2::Pole::ROUND && kindAt(180, 5) == v2::Pole::ROUND, "portal: two round legs");
+		check(kindAt(220, -5) == v2::Pole::LATTICE && kindAt(220, 5) == v2::Pole::LATTICE, "portal: two lattice legs");
+		for (const auto& m : M)
+			if (m.pole.kind == v2::Pole::ROUND && std::hypot(m.pole.foot[0] - 20, m.pole.foot[1] + 3) < 0.6)
+				check(std::fabs(m.pole.diameter - 0.30) < 0.03 && std::hypot(m.pole.foot[0] - 20, m.pole.foot[1] + 3) < 0.03, "round: diameter and the centre (not the seen side)");
+		v2::Portal Pt;
+		check(v2::portalAt(src, {140, 0, z0}, {1, 0, 0}, Pt) && Pt.kindA == v2::Pole::ROUND && Pt.kindB == v2::Pole::LATTICE, "portalAt: the legs' kinds");
+		const v2::WireShape W = v2::wireShapeMasts(R.st, M);
+		printf("   supports:");
+		for (size_t k : W.supports)
+			printf(" %.1f", R.st[k].pos[0]);
+		printf("\n");
+		int hit = 0;
+		for (double x : {20.0, 60.0, 100.0, 140.0, 180.0, 220.0})
+			for (size_t k : W.supports)
+				hit += std::fabs(R.st[k].pos[0] - x) < 1.0;
+		check(hit == 6 && W.supports.size() == 8, "supports at the masts (and the ends), none at the next track's mast");
 	}
 	// ------------------------------------------------------------ power line: spans of 80 m, sag 2.2 m, an angle
 	{

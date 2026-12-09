@@ -43,5 +43,6 @@ private:
 	size_t m_edgeIndexSize = 0;
 	bool m_edgeIndexNormals = false;
 	qint64 m_edgeIndexNormalsRev = 0; //!< "SlamNormals.Revision" of the cloud when the index was built
+	bool m_edgeIndexEstimated = false; //!< normals estimated in the working index (the cloud has none)
 	std::shared_ptr<const std::vector<uint32_t>> m_edgeRep; //!< working point -> cloud point
 };

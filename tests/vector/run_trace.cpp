@@ -457,6 +457,8 @@ int main()
 				C.add(x, y, 0, 0, 0, 1);
 		edgecore::Index idx;
 		idx.build(C.xyz.data(), C.nrm.data(), C.size(), 0.02f);
+		if (getenv("ESTN"))
+			idx.estimateNormals(16); // the cloud without normals: estimated, not oriented
 		edgecore::PipeParams pp;
 		const float click[3] = {1.0f, float(-r * 0.7071), float(z0 + r * 0.7071)};
 		const edgecore::Pipe P = edgecore::tracePipe(idx, click, pp);
@@ -515,6 +517,8 @@ int main()
 				C.add(x, y, 0, 0, 0, 1);
 		edgecore::Index idx;
 		idx.build(C.xyz.data(), C.nrm.data(), C.size(), 0.02f);
+		if (getenv("ESTN"))
+			idx.estimateNormals(16); // the cloud without normals: estimated, not oriented
 		edgecore::PipeParams pp;
 		const double zc = 1.5, rc = rb + (rt - rb) * zc / H;
 		const float click[3] = {float(cx - rc * 0.7071), float(cy - rc * 0.7071), float(zc)};
@@ -557,6 +561,8 @@ int main()
 				C.add(x, y, 0, 0, 0, 1);
 		edgecore::Index idx;
 		idx.build(C.xyz.data(), C.nrm.data(), C.size(), 0.01f);
+		if (getenv("ESTN"))
+			idx.estimateNormals(16); // the cloud without normals: estimated, not oriented
 		// click on face 0 (seen from the scanner)
 		const float click[3] = {float(cx + st * 0.5 * B), float(cy - ct * 0.5 * B), 1.2f};
 		edgecore::PrismParams pp;

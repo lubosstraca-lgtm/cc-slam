@@ -64,7 +64,8 @@ public:
 	void setFamily(int family);
 	int family() const { return m_family; }
 	//! the family works without planar segmentation (no normals needed)
-	static bool familyNeedsNormals(int family) { return family != F_LINES; }
+	//! pipes / poles / prisms need only the direction of the normals: estimated in the working cloud when it has none
+	static bool familyNeedsNormals(int family) { return family != F_LINES && family != F_PIPES; }
 
 	//! cloud to work on + its working index (built by the caller)
 	//! rep[j] = cloud point of working point j (for terrain flags from the cloud's scalar fields)

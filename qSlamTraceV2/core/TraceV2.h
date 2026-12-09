@@ -356,6 +356,9 @@ bool heightAboveGround(const PointSource& src, const Vertex& at, double& h, Vert
 bool findWireAbove(const PointSource& src, const WireTpl& T, const std::vector<Station>& st, Vertex& seed, double maxUp = 2.5);
 //! all conductors running along above the wire (0.3..maxUp up, up to `side` beside it), the most
 //! consistently found first: seeds to follow (the messenger is the one with droppers to the wire)
+//! the part of `wire` alongside `ref` (in plan: within `side` of it, from `margin` before its start to `margin`
+//! past its end) - a messenger cut to the stretch of its contact wire
+std::vector<Station> clipAlong(const std::vector<Station>& wire, const std::vector<Station>& ref, double margin = 1.0, double side = 2.0);
 std::vector<Vertex> wiresAbove(const PointSource& src, const WireTpl& T, const std::vector<Station>& st, double maxUp = 2.5, double side = 1.5);
 //! droppers between a contact wire and its messenger: streaks of points between the two (vertical or
 //! slanted when the messenger is beside), each fitted by a line through its points
@@ -401,8 +404,38 @@ struct Pole
 	double fill = 0;    //!< share of the height with points
 	double tilt = 0;    //!< (m) the axis at the top off the foot, horizontally (centres of the cross-sections)
 	double tiltDir = 0; //!< (rad) its direction in plan
+	//! what it is, from its cross-section: a round (concrete) pole - a circle; a lattice mast - a hollow square /
+	//! rectangle; a double round pole - two circles side by side; other - something solid (a steel profile...)
+	enum Kind
+	{
+		OTHER = 0,
+		ROUND = 1,
+		LATTICE = 2,
+		DOUBLE_ROUND = 3
+	};
+	int kind = OTHER;
+	double diameter = 0;          //!< round: of the circle at the slice (each of the two when double)
+	Vertex foot2{0, 0, 0};        //!< double: the second pole's foot (foot = the first)
+	double sizeA = 0, sizeB = 0;  //!< lattice: the sides of its rectangle
 };
 std::vector<Pole> polesNear(const PointSource& src, const Vertex& at, double reach = 8.0);
+//! the same, skipping structures already known (their positions)
+std::vector<Pole> polesNearSkip(const PointSource& src, const Vertex& at, double reach, const std::vector<Vertex>& skip);
+//! Pole::Kind in words (Slovak)
+const char* poleKindName(int kind);
+
+//! the structures carrying a wire: poles and masts along it that hold it (a cantilever / bracket from the mast
+//! to the wire, or a portal beam over it), each with the station where it holds it
+struct WireMast
+{
+	Pole pole;
+	size_t station = 0;  //!< nearest station of the wire
+	double lateral = 0;  //!< (m) mast to wire in plan
+	bool portal = false; //!< a leg of a portal over the wire
+};
+std::vector<WireMast> mastsAlong(const PointSource& src, const std::vector<Station>& st, double reach = 12.0);
+//! supports of a wire from its masts: each mast's station, plus the kinks of wireShape farther than 4 m from any
+WireShape wireShapeMasts(const std::vector<Station>& st, const std::vector<WireMast>& masts);
 
 //! a portal over the wire at a support: a beam across above it (up to 6 m) carried by two legs
 struct Portal
@@ -410,6 +443,7 @@ struct Portal
 	Vertex footA{0, 0, 0}, topA{0, 0, 0}, footB{0, 0, 0}, topB{0, 0, 0};
 	double span = 0;   //!< (m) between the legs
 	double height = 0; //!< (m) the beam above the lower foot
+	int kindA = 0, kindB = 0; //!< Pole::Kind of each leg
 };
 bool portalAt(const PointSource& src, const Vertex& support, const Vertex& wireDir, Portal& out);
 
