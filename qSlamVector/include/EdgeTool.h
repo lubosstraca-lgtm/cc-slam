@@ -427,6 +427,10 @@ private:
 	QWidget* m_content = nullptr;
 	class QScrollArea* m_scroll = nullptr;
 	slamkit::DeleteGuard m_delGuard; //!< CloudCompare's Delete shortcut is off while the panel is open
+	slamkit::KeyCatcher* m_spaceCatch = nullptr; //!< Space wherever the focus is (not in a text field)
+	bool m_paused = false;                       //!< Space: clicks in the view trace nothing, no cursor / hover
+	void setPaused(bool paused);
+	QString m_infoBeforePause; //!< the hint shown again after the pause
 	slamclip::Panel* m_clipPanel = nullptr;
 	int m_clipPick = 0;
 	QTimer* m_clickTimer = nullptr;

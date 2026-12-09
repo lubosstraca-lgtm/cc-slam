@@ -219,6 +219,9 @@ private:
 	slamkit::ClickDetector* m_clicker = nullptr;
 	slamkit::DeleteGuard m_delGuard;
 	slamkit::KeyCatcher* m_keyCatch = nullptr; //!< the keys of the tool wherever the focus is
+	bool m_paused = false;                     //!< Space: clicks in the view trace nothing
+	void setPaused(bool paused);
+	QString m_infoBeforePause; //!< the hint shown again after the pause
 
 	// panel
 	QScrollArea* m_scroll = nullptr;

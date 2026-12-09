@@ -23,6 +23,9 @@ namespace slamkit
 bool depthPick(ccGLWindowInterface* win, int x, int y, CCVector3d& P, const std::function<bool(const CCVector3d&)>& accept = {},
                int radiusPx = 4);
 
+//! the "paused" banner of a tracing tool in the 3D view (Space: clicks trace nothing until Space again)
+void pauseMessage(ccGLWindowInterface* win, bool paused);
+
 //! a single left click in the 3D view (press and release without moving, not part of a double
 //! click - CloudCompare moves the pivot on a double click). Needs the interaction flags
 //! INTERACT_SIG_LB_CLICKED | INTERACT_SIG_MOUSE_MOVED | INTERACT_SIG_BUTTON_RELEASED.

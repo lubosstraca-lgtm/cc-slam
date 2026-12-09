@@ -43,6 +43,19 @@ bool depthPick(ccGLWindowInterface* win, int x, int y, CCVector3d& P, const std:
 	return false;
 }
 
+void pauseMessage(ccGLWindowInterface* win, bool paused)
+{
+	if (!win)
+		return;
+	// own message type: replaces only itself (the hint of the tool stays)
+	if (paused)
+		win->displayNewMessage(QString::fromUtf8("PAUZA – kliky nič nesledujú. Medzerník = pokračovať"), ccGLWindowInterface::UPPER_CENTER_MESSAGE, false,
+		                       24 * 3600, ccGLWindowInterface::MANUAL_TRANSFORMATION_MESSAGE);
+	else
+		win->displayNewMessage(QStringLiteral(" "), ccGLWindowInterface::UPPER_CENTER_MESSAGE, false, 0, ccGLWindowInterface::MANUAL_TRANSFORMATION_MESSAGE);
+	win->redraw(true, false);
+}
+
 ClickDetector::ClickDetector(QObject* parent)
     : QObject(parent)
     , m_timer(new QTimer(this))

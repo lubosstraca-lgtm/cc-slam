@@ -7,6 +7,10 @@ Mračno musí mať normály (plugin [SLAM normály](normals.md)). Terén pre hra
 berie z `Classification` = 2 (plugin [SLAM terén](ground.md), TreeSeg) alebo zo staršieho poľa
 `SN Ground`.
 
+**Medzerník = pauza.** Kým je pauza zapnutá (v 3D okne svieti „PAUZA“), kliky do mračna nič nesledujú
+ani neuložia – dá sa voľne otáčať, posúvať a dvojklikom meniť stred otáčania. Rozpracovaná línia ostáva;
+druhý medzerník pokračuje tam, kde si skončil. V textovom poli (napr. číslo) medzerník píše normálne.
+
 ## Inštalácia
 
 Plugin je súčasťou balíka SLAM pluginov – návod na inštaláciu je v [README](../README.md).

@@ -1105,6 +1105,7 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	m_cursorTimer->setSingleShot(true);
 	m_cursorTimer->setInterval(15);
 	connect(m_cursorTimer, &QTimer::timeout, this, &EdgeTool::updateCursor);
+	m_spaceCatch = new slamkit::KeyCatcher(this);
 	m_clickTimer = new QTimer(this);
 	m_clickTimer->setSingleShot(true);
 	m_clickTimer->setInterval(110); // a second press within this time = double click (CloudCompare: pivot)
@@ -1231,12 +1232,38 @@ bool EdgeTool::start()
 	onToolChanged();
 	blockAppDelete(true);
 	const bool ok = ccOverlayDialog::start();
+	m_paused = false;
+	m_spaceCatch->engage({int(Qt::Key_Space)}, [this](int) { setPaused(!m_paused); });
 	fitPanel();
 	return ok;
 }
 
+void EdgeTool::setPaused(bool paused)
+{
+	if (paused && !m_paused)
+		m_infoBeforePause = m_info->text();
+	m_paused = paused;
+	if (paused)
+	{
+		m_cursorTimer->stop();
+		m_hoverTimer->stop();
+		m_clickTimer->stop();
+		setHoverRegion(-1);
+		hideCursor(false);
+	}
+	slamkit::pauseMessage(m_associatedWin, paused);
+	if (paused)
+		setInfo(QString::fromUtf8("<b>Pauza</b> – kliky do mračna nič nesledujú (otáčaj, posúvaj, dvojklik = stred otáčania). "
+		                          "<b>Medzerník</b> = pokračovať."));
+	else
+		setInfo(m_infoBeforePause); // the trace in progress goes on
+}
+
 void EdgeTool::stop(bool accepted)
 {
+	m_spaceCatch->release();
+	if (m_paused)
+		setPaused(false);
 	blockAppDelete(false);
 	saveSettings();
 	traceDiscard();
@@ -1834,7 +1861,7 @@ void EdgeTool::onButtonReleased()
 
 void EdgeTool::onClickTimer()
 {
-	if (!m_associatedWin || !m_index || !m_cloud)
+	if (!m_associatedWin || !m_index || !m_cloud || m_paused)
 		return;
 	// the visible point under the cursor (also through the clip). 1) the point found under the
 	// resting cursor - exactly what is highlighted - when the click is where the cursor rested;
@@ -3388,7 +3415,7 @@ void EdgeTool::onMouseMoved(int x, int y, Qt::MouseButtons buttons)
 		m_mouseX = x; // also used to pick through the clip
 		m_mouseY = y;
 	}
-	if (!m_cursorOn->isChecked() && !m_hoverOn->isChecked())
+	if (m_paused || (!m_cursorOn->isChecked() && !m_hoverOn->isChecked()))
 		return;
 	if (buttons != Qt::NoButton) // camera is being moved
 	{

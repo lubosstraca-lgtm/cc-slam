@@ -532,9 +532,9 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	v->addLayout(br);
 	v->addWidget(hint(wire ? QString::fromUtf8("Klik na vodič → sleduje sa oboma smermi cez podpery. Klik na iný vodič = tento sa uloží a sleduje sa ten. "
 	                                           "Klik pred koncom vodiča = pokračovať odtiaľ, klik na zle sledované miesto = oprava. Enter = uložiť, "
-	                                           "Esc = zahodiť, Backspace = späť.")
+	                                           "Esc = zahodiť, Backspace = späť, medzerník = pauza (kliky nesledujú).")
 	                       : QString::fromUtf8("2 kliky na líniu (smer = od 1. k 2.) → sleduje sa. Klik za koncom = pokračovať (len ak tam línia sedí). "
-	                                           "Enter = uložiť, Esc = zahodiť, Backspace = späť.")));
+	                                           "Enter = uložiť, Esc = zahodiť, Backspace = späť, medzerník = pauza (kliky nesledujú).")));
 	connect(bOk, &QPushButton::clicked, this, &TraceV2Tool::commit);
 	connect(bNo, &QPushButton::clicked, this, [this]() { onShortcut(Qt::Key_Escape); });
 	connect(bUndo, &QPushButton::clicked, this, [this]() { onShortcut(Qt::Key_Backspace); });
@@ -838,7 +838,7 @@ bool TraceV2Tool::start()
 	showPreview();
 	const bool ok = ccOverlayDialog::start();
 	{
-		QSet<int> keys{int(Qt::Key_Escape), int(Qt::Key_Return), int(Qt::Key_Enter), int(Qt::Key_Backspace)};
+		QSet<int> keys{int(Qt::Key_Escape), int(Qt::Key_Return), int(Qt::Key_Enter), int(Qt::Key_Backspace), int(Qt::Key_Space)};
 		for (int k : {int(Qt::Key_Up), int(Qt::Key_Down), int(Qt::Key_Tab), int(Qt::Key_A), int(Qt::Key_K), int(Qt::Key_M), int(Qt::Key_U), int(Qt::Key_Left),
 		              int(Qt::Key_Right), int(Qt::Key_Delete), int(Qt::Key_S), int(Qt::Key_X), int(Qt::Key_N), int(Qt::Key_V), int(Qt::Key_R), int(Qt::Key_1),
 		              int(Qt::Key_2), int(Qt::Key_3), int(Qt::Key_4), int(Qt::Key_L), int(Qt::Key_P)})
@@ -852,6 +852,8 @@ bool TraceV2Tool::start()
 void TraceV2Tool::stop(bool accepted)
 {
 	m_keyCatch->release();
+	if (m_paused)
+		setPaused(false);
 	saveSettings();
 	m_delGuard.release();
 	if (m_cur.active)
@@ -902,9 +904,20 @@ edgecore::PointSource* TraceV2Tool::source()
 
 // ------------------------------------------------------------------------------------------- clicks
 
+void TraceV2Tool::setPaused(bool paused)
+{
+	if (paused && !m_paused)
+		m_infoBeforePause = m_info->text();
+	m_paused = paused;
+	slamkit::pauseMessage(m_associatedWin, paused);
+	setInfo(paused ? QString::fromUtf8("<b>Pauza</b> – kliky do mračna nič nesledujú (otáčaj, posúvaj, dvojklik = stred otáčania). "
+	                                    "<b>Medzerník</b> = pokračovať.")
+	               : m_infoBeforePause);
+}
+
 void TraceV2Tool::onClick(int x, int y)
 {
-	if (!m_associatedWin || !m_cloud)
+	if (!m_associatedWin || !m_cloud || m_paused)
 		return;
 	CCVector3d P;
 	if (!slamkit::depthPick(m_associatedWin, x, y, P))
@@ -995,6 +1008,11 @@ void TraceV2Tool::handlePoint(const Vertex& P)
 
 void TraceV2Tool::onShortcut(int key)
 {
+	if (key == Qt::Key_Space)
+	{
+		setPaused(!m_paused);
+		return;
+	}
 	if (m_forkOn && key >= Qt::Key_1 && key <= Qt::Key_4)
 	{
 		takeFork(key - Qt::Key_1);
