@@ -1892,7 +1892,7 @@ void TraceV2Tool::showFork(bool atFront)
 		return std::fabs(d) < 1.0 ? QString::fromUtf8("rovno") : QString::fromUtf8("%1 %2°").arg(d > 0 ? QString::fromUtf8("vľavo") : QString::fromUtf8("vpravo")).arg(std::fabs(d), 0, 'f', 1);
 	};
 	static const char* colName[] = {"zelená", "modrá", "fialová"};
-	for (size_t i = 0; i < m_fork.branches.size() && i < 2; ++i)
+	for (size_t i = 0; i < m_fork.branches.size() && i < 3; ++i)
 		list += QString::fromUtf8("<br><b>%1</b> = vetva %1 (%2, %3, výška %4%5 cm)")
 		            .arg(i + 1)
 		            .arg(QString::fromUtf8(colName[i]))
@@ -1900,12 +1900,7 @@ void TraceV2Tool::showFork(bool atFront)
 		            .arg(m_fork.branches[i].rise >= 0 ? "+" : "")
 		            .arg(100.0 * m_fork.branches[i].rise, 0, 'f', 0);
 	if (m_fork.branches.size() >= 2)
-		list += QString::fromUtf8("<br><b>3</b> = obe (vetva 2 ako odbočka)<br><b>4</b> = stredom, kým idú spolu, potom vetvou 1");
-	if (m_fork.branches.size() >= 3)
-		list += QString::fromUtf8("<br><b>5</b> = vetva 3 (fialová, %1, výška %2%3 cm)")
-		            .arg(turn(m_fork.branches[2].turnDeg))
-		            .arg(m_fork.branches[2].rise >= 0 ? "+" : "")
-		            .arg(100.0 * m_fork.branches[2].rise, 0, 'f', 0);
+		list += QString::fromUtf8("<br><b>4</b> = obe (vetva 2 ako odbočka)<br><b>5</b> = stredom, kým idú spolu, potom vetvou 1");
 	setInfo(summary() + QString::fromUtf8("<br><b>%1</b>%2:").arg(kind).arg(m_fork.branches.size() >= 2 ? QString::fromUtf8(" pod uhlom %1°").arg(m_fork.angleDeg, 0, 'f', 1) : QString()) +
 	        list + QString::fromUtf8("<br>Esc = zastaviť tu."));
 }
@@ -1916,11 +1911,10 @@ void TraceV2Tool::takeFork(int i)
 	if (!m_forkOn || !src || !m_cur.wire)
 		return;
 	const int nb = int(m_fork.branches.size());
-	if (i >= nb && i < 2)
+	// 1, 2, 3 = branches (green, blue, purple); 4 = both (branch 2 as an offshoot); 5 = through the middle, then branch 1
+	if (i <= 2 && i >= nb)
 		return;
-	if (i >= 2 && nb < 2)
-		return;
-	if (i == 4 && nb < 3)
+	if (i >= 3 && nb < 2)
 		return;
 	m_forkOn = false;
 	pushUndo();
@@ -1930,7 +1924,7 @@ void TraceV2Tool::takeFork(int i)
 	m_cur.forks.push_back({m_fork.at, m_fork.crossing, m_fork.angleDeg});
 	std::string why;
 	QApplication::setOverrideCursor(Qt::WaitCursor);
-	if (i == 2)
+	if (i == 3)
 	{
 		// both: branch 2 on its own as a further wire (only its new stations), the line along branch 1
 		std::vector<v2::Station> other = st;
@@ -1951,8 +1945,7 @@ void TraceV2Tool::takeFork(int i)
 		i = 0;
 	}
 	const size_t before = st.size();
-	// 1, 2 = branches 1, 2; 4 = through the middle, then branch 1; 5 = branch 3
-	v2::takeWireBranch(*src, m_cur.wtpl, st, front, m_fork, i == 3 ? 0 : i == 4 ? 2 : i, i == 3, wp, why);
+	v2::takeWireBranch(*src, m_cur.wtpl, st, front, m_fork, i == 4 ? 0 : i, i == 4, wp, why);
 	QApplication::restoreOverrideCursor();
 	if (!front)
 		m_cur.seedIdx += int(st.size() - before);

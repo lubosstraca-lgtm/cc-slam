@@ -68,8 +68,8 @@ strany, takže znížený obrubník pri vjazde sa sleduje ďalej, ale rovina za 
 - **Kríženie / rozdvojenie**: v každej stanici aj širší rez (±0,6 m); ak je iný vodič do 0,6 m 2 stanice po sebe,
   sledovanie zastane („fork“; po kliku a po voľbe vetvy sa to nekontroluje, kým vodič nie je 4 stanice sám). Ponuka
   (`wireFork`): vetvy 1–12 m pred koncom (±1,5 m bokom, −1 až +1,5 m vo výške – vodič k ukotveniu stúpa), smer a sklon
-  každej, uhol v priestore, kríženie (iný vodič bol aj za koncom) / rozdvojenie. **1 / 2** = vetvou, **3** = obe (vetva 2
-  ako *Odbočka*), **4** = stredom, kým sú do 0,6 m, potom vetvou 1, **5** = vetva 3 (fialová, keď sú vetvy tri) (`takeWireBranch`). Miesto: vrstva KRIZENIE (malé X)
+  každej, uhol v priestore, kríženie (iný vodič bol aj za koncom) / rozdvojenie. **1 / 2 / 3** = vetvou (zelená / modrá /
+  fialová), **4** = obe (vetva 2 ako *Odbočka*), **5** = stredom, kým sú do 0,6 m, potom vetvou 1 (`takeWireBranch`). Miesto: vrstva KRIZENIE (malé X)
   a riadok v CSV s uhlom. D1d4: prekrytie pri x ≈ 4 (vodič stúpa 1,5 m k ukotveniu), kríženie pri miesto b ~4 m pred ním.
   Vypína sa zaškrtávatkom *Zastaviť pri krížení / rozdvojení*.
 - **Krokovanie oboma smermi**: v Krokovaní klik do 1 m od konca = ten koniec je aktívny (aj Tab); v texte je, od ktorého.
