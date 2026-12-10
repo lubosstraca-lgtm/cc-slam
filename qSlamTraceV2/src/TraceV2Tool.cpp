@@ -467,6 +467,11 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	pf->addRow(m_seedSec);
 	m_stepCount = spin(1, 50, 3, 0, 1, QString::fromUtf8(" staníc"), QString::fromUtf8("Koľko staníc pridá jedna šípka ↑ v režime Krokovanie."));
 	pf->addRow(QString::fromUtf8("Krokovanie po:"), m_stepCount);
+	m_followEnd = new QCheckBox(QString::fromUtf8("Pri krokovaní obraz sleduje koniec línie"));
+	m_followEnd->setChecked(true);
+	m_followEnd->setToolTip(QString::fromUtf8("Po každom kroku (↑) sa pohľad posunie tak, aby bol aktívny koniec línie v strede obrazu.\n"
+	                                          "Natočenie a priblíženie ostanú; koniec je aj stredom otáčania."));
+	pf->addRow(m_followEnd);
 	m_smooth = new QCheckBox(QString::fromUtf8("Vyhladiť (šum riedkeho mračna)"));
 	m_smooth->setChecked(true);
 	m_smooth->setToolTip(QString::fromUtf8("Stanice sa vyrovnajú krivkou cez susedov (do ±1 m) – odstráni rozptyl bodov ďaleko od trajektórie.\n"
@@ -644,6 +649,7 @@ void TraceV2Tool::loadSettings()
 	m_smooth->setChecked(s.value("smooth", true).toBool());
 	m_seedSec->setChecked(s.value("seedSections", false).toBool());
 	m_stepCount->setValue(s.value("stepCount", 3).toInt());
+	m_followEnd->setChecked(s.value("followEnd", true).toBool());
 	m_profileOut->setCurrentIndex(s.value("profileOut", 1).toInt());
 	m_markOut->setCurrentIndex(s.value("markOut", 2).toInt());
 	const int cues = s.value("cues", 0xF).toInt();
@@ -681,6 +687,7 @@ void TraceV2Tool::saveSettings() const
 	s.setValue("smooth", m_smooth->isChecked());
 	s.setValue("seedSections", m_seedSec->isChecked());
 	s.setValue("stepCount", int(m_stepCount->value()));
+	s.setValue("followEnd", m_followEnd->isChecked());
 	s.setValue("profileOut", m_profileOut->currentIndex());
 	s.setValue("markOut", m_markOut->currentIndex());
 	int cues = 0;
@@ -3518,6 +3525,20 @@ void TraceV2Tool::clearPreview()
 	m_prevLines.clear();
 }
 
+void TraceV2Tool::followEnd()
+{
+	if (m_editMode != 1 || !m_followEnd || !m_followEnd->isChecked() || !m_cur.active || !m_associatedWin || m_cur.profile)
+		return;
+	const auto& st = stations();
+	if (st.empty())
+		return;
+	const Vertex e = markPos(m_activeFront ? st.size() - 1 : 0);
+	if (vdist(e, m_followed) < 0.05)
+		return;
+	m_followed = e;
+	slamkit::centerViewOn(m_associatedWin, CCVector3d(e[0], e[1], e[2]));
+}
+
 void TraceV2Tool::showPreview()
 {
 	if (m_saveRow)
@@ -3666,6 +3687,7 @@ void TraceV2Tool::showPreview()
 			}
 		m_prevMarks->showColors(true);
 	}
+	followEnd();
 	if (m_associatedWin)
 		m_associatedWin->redraw(false, false);
 }

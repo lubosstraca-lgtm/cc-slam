@@ -8,6 +8,9 @@ vrstiev aj *Export do DXF*.
 
 Mračno nemusí mať normály – sklon povrchu sa počíta z bodov rezu. Intenzita a farby sa použijú, ak ich mračno má.
 
+**Pri krokovaní obraz sleduje koniec línie** (Parametre, zapnuté): po každom kroku (↑) sa pohľad posunie, aby bol
+aktívny koniec v strede 3D okna; natočenie a priblíženie ostanú, koniec je aj stredom otáčania.
+
 **Medzerník = pauza.** Kým je pauza zapnutá (v 3D okne svieti „PAUZA“), kliky do mračna nič nesledujú
 ani neuložia – dá sa voľne otáčať, posúvať a dvojklikom meniť stred otáčania. Rozpracovaná línia ostáva;
 druhý medzerník pokračuje tam, kde si skončil. V textovom poli (napr. číslo) medzerník píše normálne.

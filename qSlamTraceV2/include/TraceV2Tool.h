@@ -220,6 +220,9 @@ private:
 	slamkit::DeleteGuard m_delGuard;
 	slamkit::KeyCatcher* m_keyCatch = nullptr; //!< the keys of the tool wherever the focus is
 	bool m_paused = false;                     //!< Space: clicks in the view trace nothing
+	QCheckBox* m_followEnd = nullptr;          //!< stepping: the view follows the active end
+	edgecore::Vertex m_followed{1e300, 0, 0};  //!< where the view was last moved to
+	void followEnd();
 	void setPaused(bool paused);
 	QString m_infoBeforePause; //!< the hint shown again after the pause
 

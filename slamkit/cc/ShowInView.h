@@ -40,4 +40,17 @@ inline void addToDBShown(ccMainAppInterface* app, ccHObject* obj, const ccHObjec
 		obj->setDisplay_recursive(disp);
 	app->addToDB(obj, updateZoom, autoExpandDBTree, checkDimensions, autoRedraw);
 }
+
+//! the view moved (not turned, not zoomed) so that P is in the middle of it; P also becomes the centre of
+//! rotation. P in the coordinates of the displayed entities.
+inline void centerViewOn(ccGLWindowInterface* win, const CCVector3d& P)
+{
+	if (!win)
+		return;
+	win->setPivotPoint(P, true, false); // the picture stays, rotations about P
+	const CCVector3d V = win->getViewportParameters().computeViewMatrix() * P;
+	CCVector3d v(V.x, V.y, 0.0); // P's offset from the middle of the view, in the camera's frame
+	win->moveCamera(v);
+	win->redraw(false, false);
+}
 } // namespace slamkit
