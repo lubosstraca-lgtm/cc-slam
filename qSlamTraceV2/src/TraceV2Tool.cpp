@@ -564,7 +564,7 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	addOverriddenShortcut(Qt::Key_Backspace);
 	for (int k : {int(Qt::Key_Up), int(Qt::Key_Down), int(Qt::Key_Tab), int(Qt::Key_A), int(Qt::Key_K), int(Qt::Key_M), int(Qt::Key_U), int(Qt::Key_Left),
 	              int(Qt::Key_Right), int(Qt::Key_Delete), int(Qt::Key_S), int(Qt::Key_X), int(Qt::Key_N), int(Qt::Key_V), int(Qt::Key_R), int(Qt::Key_1),
-	              int(Qt::Key_2), int(Qt::Key_3), int(Qt::Key_4), int(Qt::Key_L), int(Qt::Key_P)})
+	              int(Qt::Key_2), int(Qt::Key_3), int(Qt::Key_4), int(Qt::Key_5), int(Qt::Key_L), int(Qt::Key_P)})
 		addOverriddenShortcut(Qt::Key(k));
 	connect(this, &ccOverlayDialog::shortcutTriggered, this, &TraceV2Tool::onShortcut);
 	// CloudCompare passes the overridden keys only when they reach a top-level window: the arrows never do
@@ -848,7 +848,7 @@ bool TraceV2Tool::start()
 		QSet<int> keys{int(Qt::Key_Escape), int(Qt::Key_Return), int(Qt::Key_Enter), int(Qt::Key_Backspace), int(Qt::Key_Space)};
 		for (int k : {int(Qt::Key_Up), int(Qt::Key_Down), int(Qt::Key_Tab), int(Qt::Key_A), int(Qt::Key_K), int(Qt::Key_M), int(Qt::Key_U), int(Qt::Key_Left),
 		              int(Qt::Key_Right), int(Qt::Key_Delete), int(Qt::Key_S), int(Qt::Key_X), int(Qt::Key_N), int(Qt::Key_V), int(Qt::Key_R), int(Qt::Key_1),
-		              int(Qt::Key_2), int(Qt::Key_3), int(Qt::Key_4), int(Qt::Key_L), int(Qt::Key_P)})
+		              int(Qt::Key_2), int(Qt::Key_3), int(Qt::Key_4), int(Qt::Key_5), int(Qt::Key_L), int(Qt::Key_P)})
 			keys.insert(k);
 		m_keyCatch->engage(keys, [this](int k) { onShortcut(k); });
 	}
@@ -1020,7 +1020,7 @@ void TraceV2Tool::onShortcut(int key)
 		setPaused(!m_paused);
 		return;
 	}
-	if (m_forkOn && key >= Qt::Key_1 && key <= Qt::Key_4)
+	if (m_forkOn && key >= Qt::Key_1 && key <= Qt::Key_5)
 	{
 		takeFork(key - Qt::Key_1);
 		return;
@@ -1901,6 +1901,11 @@ void TraceV2Tool::showFork(bool atFront)
 		            .arg(100.0 * m_fork.branches[i].rise, 0, 'f', 0);
 	if (m_fork.branches.size() >= 2)
 		list += QString::fromUtf8("<br><b>3</b> = obe (vetva 2 ako odbočka)<br><b>4</b> = stredom, kým idú spolu, potom vetvou 1");
+	if (m_fork.branches.size() >= 3)
+		list += QString::fromUtf8("<br><b>5</b> = vetva 3 (fialová, %1, výška %2%3 cm)")
+		            .arg(turn(m_fork.branches[2].turnDeg))
+		            .arg(m_fork.branches[2].rise >= 0 ? "+" : "")
+		            .arg(100.0 * m_fork.branches[2].rise, 0, 'f', 0);
 	setInfo(summary() + QString::fromUtf8("<br><b>%1</b>%2:").arg(kind).arg(m_fork.branches.size() >= 2 ? QString::fromUtf8(" pod uhlom %1°").arg(m_fork.angleDeg, 0, 'f', 1) : QString()) +
 	        list + QString::fromUtf8("<br>Esc = zastaviť tu."));
 }
@@ -1914,6 +1919,8 @@ void TraceV2Tool::takeFork(int i)
 	if (i >= nb && i < 2)
 		return;
 	if (i >= 2 && nb < 2)
+		return;
+	if (i == 4 && nb < 3)
 		return;
 	m_forkOn = false;
 	pushUndo();
@@ -1944,7 +1951,8 @@ void TraceV2Tool::takeFork(int i)
 		i = 0;
 	}
 	const size_t before = st.size();
-	v2::takeWireBranch(*src, m_cur.wtpl, st, front, m_fork, i == 3 ? 0 : i, i == 3, wp, why);
+	// 1, 2 = branches 1, 2; 4 = through the middle, then branch 1; 5 = branch 3
+	v2::takeWireBranch(*src, m_cur.wtpl, st, front, m_fork, i == 3 ? 0 : i == 4 ? 2 : i, i == 3, wp, why);
 	QApplication::restoreOverrideCursor();
 	if (!front)
 		m_cur.seedIdx += int(st.size() - before);
@@ -3859,7 +3867,7 @@ void TraceV2Tool::runTestScript()
 				                                        {"Esc", Qt::Key_Escape},  {"Left", Qt::Key_Left},   {"Right", Qt::Key_Right}, {"Delete", Qt::Key_Delete},
 				                                        {"S", Qt::Key_S},         {"X", Qt::Key_X},         {"N", Qt::Key_N},         {"V", Qt::Key_V},
 				                                        {"R", Qt::Key_R},         {"1", Qt::Key_1},         {"2", Qt::Key_2},         {"3", Qt::Key_3},
-				                                        {"4", Qt::Key_4},         {"L", Qt::Key_L},         {"P", Qt::Key_P},
+				                                        {"4", Qt::Key_4},         {"5", Qt::Key_5},         {"L", Qt::Key_L},         {"P", Qt::Key_P},
 				                                        {"Backspace", Qt::Key_Backspace}};
 				const int key = keys.value(k, Qt::Key_Backspace);
 				QTimer::singleShot(delay, this, [this, key]() { onShortcut(key); });
