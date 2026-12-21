@@ -112,91 +112,155 @@ void refineCircle(const std::vector<Pt2>& p, double& cx, double& cy, double& r)
 	}
 }
 
-CircleFit fitCircle(const std::vector<Pt2>& pts, double maxR, uint32_t seed)
+double circleTol(double r)
 {
-	CircleFit best;
-	const size_t m = pts.size();
-	if (m < 10)
-		return best;
+	return std::min(0.03, std::max(0.012, 0.06 * r));
+}
+
+//! evaluation of a circle on the points: inliers on the circle, points inside it (a stem is hollow
+//! in a slice, a shrub is not), angular coverage
+CircleFit evalCircle(const std::vector<Pt2>& pts, double cx, double cy, double r)
+{
+	CircleFit f;
+	f.cx = cx;
+	f.cy = cy;
+	f.r = r;
+	const double tol = circleTol(r);
+	double ss = 0;
+	size_t cnt = 0, inside = 0;
+	int bins[24] = {0};
+	for (const Pt2& q : pts)
+	{
+		const double dx = q.x - cx, dy = q.y - cy;
+		if (std::fabs(dx) > r + tol || std::fabs(dy) > r + tol)
+			continue;
+		const double d = std::hypot(dx, dy);
+		if (std::fabs(d - r) < tol)
+		{
+			ss += (d - r) * (d - r);
+			++cnt;
+			int bi = int(std::floor((std::atan2(dy, dx) + M_PI) / (2 * M_PI) * 24));
+			++bins[std::min(23, std::max(0, bi))];
+		}
+		else if (d < r - 2 * tol)
+			++inside;
+	}
+	// covered 15-degree sectors and the longest continuous arc (several separate stems on one big
+	// "circle" cover separate sectors, a real stem a continuous arc)
+	int covered = 0, run = 0, best = 0;
+	for (int bb : bins)
+		covered += bb >= 2 ? 1 : 0;
+	for (int i = 0; i < 48; ++i)
+	{
+		run = bins[i % 24] >= 2 ? run + 1 : 0;
+		best = std::max(best, std::min(run, 24));
+	}
+	f.rms = cnt ? std::sqrt(ss / double(cnt)) : 1;
+	f.cov = covered * 15.0;
+	f.inl = double(cnt);
+	// inside: relative to the inliers (a shrub has as many points inside as on the "circle")
+	const int minRun = r > 0.3 ? 8 : 6;
+	f.ok = cnt >= 10 && covered >= 8 && best >= minRun && double(inside) <= 0.15 * double(cnt) + 2;
+	return f;
+}
+
+//! up to maxCircles stems in a window of a slice: RANSAC with the second and third point near the
+//! first one (stems among shrubs), score = points on the circle minus points inside it
+void findCircles(std::vector<Pt2> pts, double maxR, uint32_t seed, int maxCircles, std::vector<CircleFit>& out)
+{
 	uint32_t s = seed * 2654435761u + 12345u;
 	auto rnd = [&]() {
 		s = s * 1664525u + 1013904223u;
 		return s >> 8;
 	};
-	auto tolOf = [](double r) { return std::min(0.03, std::max(0.01, 0.06 * r)); };
-	size_t bestCount = 0;
-	double bx = 0, by = 0, br = 0;
-	for (int it = 0; it < 160; ++it)
+	for (int found = 0; found < maxCircles; ++found)
 	{
-		const Pt2 &a = pts[rnd() % m], &b = pts[rnd() % m], &c = pts[rnd() % m];
-		double d = 2 * (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y));
-		if (std::fabs(d) < 1e-12)
-			continue;
-		double a2 = a.x * a.x + a.y * a.y, b2 = b.x * b.x + b.y * b.y, c2 = c.x * c.x + c.y * c.y;
-		double ux = (a2 * (b.y - c.y) + b2 * (c.y - a.y) + c2 * (a.y - b.y)) / d;
-		double uy = (a2 * (c.x - b.x) + b2 * (a.x - c.x) + c2 * (b.x - a.x)) / d;
-		double r = std::hypot(a.x - ux, a.y - uy);
-		if (r < 0.02 || r > maxR)
-			continue;
-		const double tol = tolOf(r);
-		size_t cnt = 0;
-		for (const Pt2& q : pts)
-			if (std::fabs(std::hypot(q.x - ux, q.y - uy) - r) < tol)
-				++cnt;
-		if (cnt > bestCount)
+		const size_t m = pts.size();
+		if (m < 10)
+			return;
+		double bestScore = 9;
+		double bx = 0, by = 0, br = 0;
+		std::vector<size_t> nb;
+		for (int it = 0; it < 250; ++it)
 		{
-			bestCount = cnt;
-			bx = ux;
-			by = uy;
-			br = r;
+			const Pt2& a = pts[rnd() % m];
+			// two more points within 2 * maxR of the first (tried at random)
+			const Pt2* bc[2] = {nullptr, nullptr};
+			for (int t = 0, got = 0; t < 40 && got < 2; ++t)
+			{
+				const Pt2& q = pts[rnd() % m];
+				const double d = std::hypot(q.x - a.x, q.y - a.y);
+				if (d > 0.02 && d < 2 * maxR && (got == 0 || std::hypot(q.x - bc[0]->x, q.y - bc[0]->y) > 0.02))
+					bc[got++] = &q;
+			}
+			if (!bc[1])
+				continue;
+			const Pt2 &b = *bc[0], &c = *bc[1];
+			double d = 2 * (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y));
+			if (std::fabs(d) < 1e-12)
+				continue;
+			double a2 = a.x * a.x + a.y * a.y, b2 = b.x * b.x + b.y * b.y, c2 = c.x * c.x + c.y * c.y;
+			double ux = (a2 * (b.y - c.y) + b2 * (c.y - a.y) + c2 * (a.y - b.y)) / d;
+			double uy = (a2 * (c.x - b.x) + b2 * (a.x - c.x) + c2 * (b.x - a.x)) / d;
+			double r = std::hypot(a.x - ux, a.y - uy);
+			if (r < 0.03 || r > maxR)
+				continue;
+			const double tol = circleTol(r);
+			size_t cnt = 0, inside = 0;
+			for (const Pt2& q : pts)
+			{
+				const double dx = q.x - ux, dy = q.y - uy;
+				if (std::fabs(dx) > r + tol || std::fabs(dy) > r + tol)
+					continue;
+				const double dd = std::hypot(dx, dy);
+				if (std::fabs(dd - r) < tol)
+					++cnt;
+				else if (dd < r - 2 * tol)
+					++inside;
+			}
+			const double score = double(cnt) - 3.0 * double(inside);
+			if (score > bestScore)
+			{
+				bestScore = score;
+				bx = ux;
+				by = uy;
+				br = r;
+			}
 		}
-	}
-	if (bestCount < 8)
-		return best;
-	// refine on the inliers (twice: the inlier set follows the better circle)
-	std::vector<Pt2> in;
-	for (int pass = 0; pass < 2; ++pass)
-	{
-		const double tol = tolOf(br);
-		in.clear();
-		for (const Pt2& q : pts)
-			if (std::fabs(std::hypot(q.x - bx, q.y - by) - br) < 1.5 * tol)
-				in.push_back(q);
-		if (in.size() < 8)
-			return best;
-		refineCircle(in, bx, by, br);
-		if (!(br > 0.02 && br < maxR))
-			return best;
-	}
-	const double tol = tolOf(br);
-	double ss = 0;
-	size_t cnt = 0, outside = 0;
-	int bins[12] = {0};
-	for (const Pt2& q : pts)
-	{
-		double d = std::hypot(q.x - bx, q.y - by);
-		if (std::fabs(d - br) < tol)
+		if (br <= 0)
+			return;
+		// refine on the inliers (twice)
+		std::vector<Pt2> in;
+		bool okR = true;
+		for (int pass = 0; pass < 2 && okR; ++pass)
 		{
-			ss += (d - br) * (d - br);
-			++cnt;
-			double a = std::atan2(q.y - by, q.x - bx);
-			int bi = int(std::floor((a + M_PI) / (2 * M_PI) * 12)) % 12;
-			++bins[std::max(0, bi)];
+			const double tol = circleTol(br);
+			in.clear();
+			for (const Pt2& q : pts)
+				if (std::fabs(std::hypot(q.x - bx, q.y - by) - br) < 1.5 * tol)
+					in.push_back(q);
+			if (in.size() < 8)
+			{
+				okR = false;
+				break;
+			}
+			refineCircle(in, bx, by, br);
+			okR = br > 0.03 && br < maxR;
 		}
-		else if (d > br + 3 * tol)
-			++outside;
+		if (!okR)
+			return;
+		CircleFit f = evalCircle(pts, bx, by, br);
+		if (!f.ok)
+			return;
+		out.push_back(f);
+		// remove its points (on and inside the circle) and look for the next stem
+		const double tol = circleTol(br);
+		std::vector<Pt2> rest;
+		for (const Pt2& q : pts)
+			if (std::hypot(q.x - bx, q.y - by) > br + 1.5 * tol)
+				rest.push_back(q);
+		pts.swap(rest);
 	}
-	int covered = 0;
-	for (int b : bins)
-		covered += b >= 2 ? 1 : 0;
-	best.cx = bx;
-	best.cy = by;
-	best.r = br;
-	best.rms = cnt ? std::sqrt(ss / double(cnt)) : 1;
-	best.cov = covered * 30.0;
-	best.inl = double(cnt) / double(m);
-	best.ok = best.inl >= 0.5 && covered >= 4 && double(outside) / double(m) <= 0.35;
-	return best;
 }
 
 struct DisjointSet
@@ -519,31 +583,72 @@ Result detect(const float* xyz, size_t n, const Params& p, const Progress& progr
 					mny = std::min(mny, y);
 					mxy = std::max(mxy, y);
 				}
-				if (cnt < 12 || std::max(mxx - mnx, mxy - mny) > 2 * p.maxStemRadius + 0.1)
+				if (cnt < 12)
 					continue;
-				const size_t stride = std::max<size_t>(1, cnt / 400);
-				std::vector<Pt2> pts;
-				size_t q = 0;
+				std::vector<Pt2> all;
+				all.reserve(cnt);
 				for (int c : cc.second)
-					for (size_t j = cellStart[size_t(c)]; j < cellStart[size_t(c) + 1]; ++j, ++q)
-						if (q % stride == 0)
+					for (size_t j = cellStart[size_t(c)]; j < cellStart[size_t(c) + 1]; ++j)
+					{
+						const float* P = xyz + 3 * size_t(key[j].second);
+						all.push_back({double(P[0]), double(P[1])});
+					}
+				// windows: the whole cluster, or overlapping windows over a large one (stems among shrubs, a hedge)
+				const double win = 1.6, step = 0.8;
+				const int wx = std::max(1, int(std::ceil((mxx - mnx + cs - win) / step)) + 1), wy = std::max(1, int(std::ceil((mxy - mny + cs - win) / step)) + 1);
+				for (int a = 0; a < wx; ++a)
+					for (int b = 0; b < wy; ++b)
+					{
+						const double x0 = mnx + a * step, y0 = mny + b * step;
+						std::vector<Pt2> pts;
+						for (const Pt2& q : all)
+							if ((wx == 1 || (q.x >= x0 && q.x < x0 + win)) && (wy == 1 || (q.y >= y0 && q.y < y0 + win)))
+								pts.push_back(q);
+						if (pts.size() < 12)
+							continue;
+						if (pts.size() > 700)
 						{
-							const float* P = xyz + 3 * size_t(key[j].second);
-							pts.push_back({double(P[0]), double(P[1])});
+							// thin evenly (keeps the shape)
+							std::vector<Pt2> t;
+							const double st = double(pts.size()) / 700.0;
+							for (double f = 0; size_t(f) < pts.size(); f += st)
+								t.push_back(pts[size_t(f)]);
+							pts.swap(t);
 						}
-				CircleFit f = fitCircle(pts, p.maxStemRadius, uint32_t(cc.first) + uint32_t(k) * 7919u);
-				if (!f.ok)
-					continue;
-				Arc a;
-				a.k = int(k);
-				a.h = p.sliceFrom + double(k) * p.sliceStep;
-				a.cx = f.cx;
-				a.cy = f.cy;
-				a.r = f.r;
-				a.cov = f.cov;
-				a.rms = f.rms;
-				a.inl = f.inl;
-				arcs.push_back(a);
+						std::vector<CircleFit> fits;
+						findCircles(pts, p.maxStemRadius, uint32_t(cc.first) * 31u + uint32_t(a * 977 + b) + uint32_t(k) * 7919u, 3, fits);
+						for (const CircleFit& f : fits)
+						{
+							Arc ar;
+							ar.k = int(k);
+							ar.h = p.sliceFrom + double(k) * p.sliceStep;
+							ar.cx = f.cx;
+							ar.cy = f.cy;
+							ar.r = f.r;
+							ar.cov = f.cov;
+							ar.rms = f.rms;
+							ar.inl = std::min(1.0, f.cov / 360.0);
+							arcs.push_back(ar);
+						}
+					}
+			}
+			// the same stem found from overlapping windows: keep the better circle
+			{
+				std::sort(arcs.begin(), arcs.end(), [](const Arc& a, const Arc& b) { return a.cov * a.r > b.cov * b.r; });
+				std::vector<Arc> keep;
+				for (const Arc& a : arcs)
+				{
+					bool dup = false;
+					for (const Arc& b : keep)
+						if (std::hypot(a.cx - b.cx, a.cy - b.cy) < 0.5 * std::max(a.r, b.r) + 0.02)
+						{
+							dup = true;
+							break;
+						}
+					if (!dup)
+						keep.push_back(a);
+				}
+				arcs.swap(keep);
 			}
 			std::sort(arcs.begin(), arcs.end(), [](const Arc& a, const Arc& b) { return a.cx != b.cx ? a.cx < b.cx : a.cy < b.cy; });
 			sliceArcs[k] = std::move(arcs);

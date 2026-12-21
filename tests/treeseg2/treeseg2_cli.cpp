@@ -38,6 +38,8 @@ int main(int argc, char** argv)
 		else if (k == "crownSaddle") p.crownSaddle = v;
 		else if (k == "structureMax") p.structureMax = v;
 		else if (k == "threads") p.threads = int(v);
+		else if (k == "sliceTo") p.sliceTo = v;
+		else if (k == "sliceFrom") p.sliceFrom = v;
 		else { std::cerr << "unknown " << k << "\n"; return 1; }
 	}
 	auto t0 = std::chrono::steady_clock::now();

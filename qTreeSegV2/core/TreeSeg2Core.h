@@ -3,7 +3,8 @@
 //
 // Step 2 of the V2 design (project doc treeseg-v2-navrh.md):
 //   1. terrain: the SLAM terrain engine (qSlamGround/core), or the cloud's own terrain class
-//   2. stems from below: circles in horizontal slices 0.6–3.0 m above the terrain, linked into
+//   2. stems from below: circles in horizontal slices 0.6–4.5 m above the terrain (above the shrubs
+//      too), linked into
 //      stem axes (tilt, taper, DBH at 1.3 m, base at the terrain, ± precision)
 //   3. tops from above: canopy height model (CHM), local maxima with a window growing with the
 //      height, crowns by a marker-controlled watershed
@@ -52,7 +53,7 @@ struct Params
 	double minDbh = 0.10;        //!< (m) trees from this DBH (multi-stem: equivalent DBH), smaller -> shrubs
 	double chmCell = 0.25;       //!< (m) canopy height model grid
 	double minTreeHeight = 3.0;  //!< (m) a top lower than this is not a tree
-	double sliceFrom = 0.6, sliceTo = 3.0, sliceStep = 0.3, sliceThickness = 0.24; //!< (m) stem slices above the terrain
+	double sliceFrom = 0.6, sliceTo = 4.5, sliceStep = 0.3, sliceThickness = 0.24; //!< (m) stem slices above the terrain
 	double maxStemRadius = 0.9;  //!< (m)
 	double multiStemBase = 0.35; //!< (m) stems whose bases are closer = one multi-stem tree
 	double crownSaddle = 0.75;   //!< a top without a stem joins the neighbouring crown when the valley between them is above this fraction of the lower top
