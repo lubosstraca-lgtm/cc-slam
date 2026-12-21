@@ -9,10 +9,10 @@ P=qSlamPano/core
 mkdir -p "$OUT"
 CXX="${CXX:-g++} -O2 -std=c++17 -pthread -Wall -Wextra -Werror -Islamkit/core"
 SK=slamkit/core
-N=qSlamNormals/core V=qSlamVector/core G=qSlamGround/core H=qGhostFilter/core T=qTreeSeg/core W=qSlamTraceV2/core I=qSlamIntensity/core
+N=qSlamNormals/core V=qSlamVector/core G=qSlamGround/core H=qGhostFilter/core T=qTreeSeg/core T2=qTreeSegV2/core W=qSlamTraceV2/core I=qSlamIntensity/core
 
 # the shared engine sources are compiled once (objects), the tests only link them
-obj() { local o="$OUT/$(echo "$1" | tr '/' '_').o"; [ "$o" -nt "$1" ] || $CXX -c "$1" -I$V -I$N -I$G -I$H -I$T -I$C -I$P -I$W -I$I -o "$o"; echo "$o"; }
+obj() { local o="$OUT/$(echo "$1" | tr '/' '_').o"; [ "$o" -nt "$1" ] || $CXX -c "$1" -I$V -I$N -I$G -I$H -I$T -I$T2 -I$C -I$P -I$W -I$I -o "$o"; echo "$o"; }
 build() {
 	local name=$1; shift; echo "--- $name"
 	local args=()
@@ -61,6 +61,9 @@ run ghosts_core -I$H tests/ghosts/run_core.cpp $H/GhostCore.cpp $SK/Trajectory.c
 build ghosts_file -I$H tests/ghosts/run_file.cpp $H/GhostCore.cpp $SK/Trajectory.cpp
 # TreeSeg (console app, needs data: built only)
 build treeseg_cli -I$T tests/treeseg/treeseg_cli.cpp $T/TreeSegCore.cpp $T/TreeSegDxf.cpp
+# TreeSeg V2 engine
+run treeseg2_synth -I$T2 -I$G tests/treeseg2/run_synth.cpp $T2/TreeSeg2Core.cpp $G/GroundCore.cpp
+build treeseg2_cli -I$T2 -I$G tests/treeseg2/treeseg2_cli.cpp $T2/TreeSeg2Core.cpp $G/GroundCore.cpp
 # SLAM panorámy (pano_check potrebuje dáta: len sa zostaví)
 run pano -I$P tests/pano/run_pano.cpp $P/PanoCore.cpp
 build pano_check -I$P tests/pano/pano_check.cpp $P/PanoCore.cpp
