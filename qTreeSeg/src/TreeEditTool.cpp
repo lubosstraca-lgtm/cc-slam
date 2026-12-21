@@ -7,6 +7,8 @@
 #include "TreeSegCore.h"
 #include "TreeSegUtils.h"
 #include "TreeSegDialog.h"
+#include "BuildInfo.h"
+#include "JobProfile.h"
 
 // CloudCompare
 #include <CCConst.h>
@@ -19,12 +21,24 @@
 #include <ccPointCloud.h>
 #include <ccPolyline.h>
 #include <ccScalarField.h>
+#include <FileIOFilter.h>
 
 // Qt
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QDoubleSpinBox>
 #include <QFrame>
 #include <QGridLayout>
@@ -228,6 +242,25 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	m_btnReviewed->setCheckable(true);
 	m_btnUndo = button("Späť", "Vrátiť poslednú úpravu (Ctrl+Z)");
 	auto* done = button("Hotovo", "Ukončiť editor (úpravy zostanú v TreeID)");
+	m_saveRef = new QCheckBox("Uložiť ako referenciu");
+	m_saveRef->setChecked(QSettings().value("qTreeSegEditor/saveReference", true).toBool());
+	auto* refDir = new QToolButton;
+	refDir->setText("…");
+	auto refTip = [this, refDir]() {
+		const QString t = QString("Pri Hotovo (ak boli úpravy) sa celé mračno s opravenými TreeID / TreeClass uloží\n"
+		                          "ako referenčné dáta (LAZ + JSON so skontrolovanými stromami) do priečinka:\n%1\n"
+		                          "Z nich sa bude overovať presnosť segmentácie a učiť TreeSeg V2.\n"
+		                          "Ďalšie uloženie toho istého mračna súbor prepíše.")
+		                      .arg(QDir::toNativeSeparators(referenceDir()));
+		m_saveRef->setToolTip(t);
+		refDir->setToolTip("Priečinok referenčných dát:\n" + QDir::toNativeSeparators(referenceDir()));
+	};
+	refTip();
+	connect(m_saveRef, &QCheckBox::toggled, this, [](bool on) { QSettings().setValue("qTreeSegEditor/saveReference", on); });
+	connect(refDir, &QToolButton::clicked, this, [this, refTip]() {
+		chooseReferenceDir();
+		refTip();
+	});
 
 	auto line = [&]() {
 		auto* l = new QFrame;
@@ -272,6 +305,8 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	auto* end = new QHBoxLayout;
 	end->addWidget(m_btnUndo);
 	end->addStretch();
+	end->addWidget(m_saveRef);
+	end->addWidget(refDir);
 	end->addWidget(done);
 
 	auto* qcRow = new QHBoxLayout;
@@ -500,6 +535,7 @@ bool TreeEditTool::start()
 	m_associatedWin->addToOwnDB(m_dbhCircle);
 	clearPolygon();
 	loadReviewed();
+	m_reviewedAtStart = m_reviewed;
 	m_dirty.clear();
 	m_geom.clear();
 
@@ -588,6 +624,8 @@ void TreeEditTool::stop(bool accepted)
 		}
 		pc->prepareDisplayForRefresh();
 		m_app->dispToConsole(QString("[TreeSeg] Editor ukončený, %1 úprav").arg(m_undo.size()));
+		if (accepted && m_saveRef && m_saveRef->isChecked() && (!m_undo.empty() || m_reviewed != m_reviewedAtStart))
+			saveReference(m_undo.size(), m_trees.size());
 	}
 	m_undo.clear();
 	m_trees.clear();
@@ -2062,6 +2100,120 @@ void TreeEditTool::toggleReviewed()
 	updateLabels();
 	updateInfo(QString("Strom %1 %2").arg(m_active).arg(on ? "označený ako skontrolovaný." : "už nie je označený ako skontrolovaný."));
 	refresh();
+}
+
+// ------------------------------------------------------------------ reference data
+
+QString TreeEditTool::referenceDir()
+{
+	const QString def = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/TreeSeg referencia";
+	const QString d = QSettings().value("qTreeSegEditor/referenceDir").toString();
+	return d.isEmpty() ? def : d;
+}
+
+void TreeEditTool::chooseReferenceDir()
+{
+	QDir().mkpath(referenceDir());
+	const QString d = QFileDialog::getExistingDirectory(this, "Priečinok referenčných dát TreeSeg", referenceDir());
+	if (!d.isEmpty())
+		QSettings().setValue("qTreeSegEditor/referenceDir", d);
+}
+
+bool TreeEditTool::saveReference(size_t edits, size_t trees)
+{
+	ccPointCloud* pc = m_cloud;
+	if (!pc || pc->size() == 0)
+		return false;
+	const QString dir = referenceDir();
+	if (!QDir().mkpath(dir))
+	{
+		m_app->dispToConsole("[TreeSeg] Referencia: priečinok sa nedá vytvoriť: " + QDir::toNativeSeparators(dir), ccMainAppInterface::WRN_CONSOLE_MESSAGE);
+		return false;
+	}
+
+	// file name: <file / folder above the cloud>_<cloud>_<points> (a crop of the same cloud gets its own file)
+	QString name = pc->getName();
+	if (ccHObject* parent = pc->getParent())
+		if (parent->getParent() && !parent->getName().isEmpty() && parent->getName() != name)
+		{
+			// CloudCompare names the file group "p1a.laz (E:/data/zahorska)"
+			QString file = parent->getName();
+			file.remove(QRegularExpression(R"(\s*\([^()]*\)\s*$)"));
+			const QString stem = QFileInfo(file).completeBaseName();
+			if (!name.startsWith(stem)) // "p1a.laz" + cloud "p1a" -> just "p1a"
+				name = stem + "_" + name;
+		}
+	name.replace(QRegularExpression(R"([\\/:*?"<>|\s]+)"), "_");
+	if (name.isEmpty())
+		name = "mracno";
+	name = name.left(80) + "_" + QString::number(pc->size());
+	const QString base = QDir(dir).filePath(name);
+
+	// LAZ (all scalar fields as extra bytes), else CloudCompare BIN
+	QString file = base + ".laz";
+	FileIOFilter::Shared filter = FileIOFilter::FindBestFilterForExtension("laz");
+	if (!filter)
+	{
+		file = base + ".bin";
+		filter = FileIOFilter::FindBestFilterForExtension("bin");
+	}
+	FileIOFilter::SaveParameters sp;
+	sp.alwaysDisplaySaveDialog = false;
+	sp.parentWidget = m_app->getMainWindow();
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	const CC_FILE_ERROR se = filter ? FileIOFilter::SaveToFile(pc, file, sp, filter) : CC_FERR_UNKNOWN_FILE;
+	QApplication::restoreOverrideCursor();
+	if (se != CC_FERR_NO_ERROR)
+	{
+		m_app->dispToConsole("[TreeSeg] Referencia sa nepodarila uložiť: " + QDir::toNativeSeparators(file), ccMainAppInterface::WRN_CONSOLE_MESSAGE);
+		return false;
+	}
+
+	// JSON next to it: which trees were checked, how many sessions / edits, coordinates
+	QJsonObject prev;
+	{
+		QFile f(base + ".json");
+		if (f.open(QIODevice::ReadOnly))
+			prev = QJsonDocument::fromJson(f.readAll()).object();
+	}
+	QJsonObject j;
+	j["format"] = "TreeSeg reference 1";
+	j["cloud"] = pc->getName();
+	if (pc->getParent())
+		j["parent"] = pc->getParent()->getName();
+	j["points"] = double(pc->size());
+	j["file"] = QFileInfo(file).fileName();
+	j["saved"] = QDateTime::currentDateTime().toString(Qt::ISODate);
+	j["firstSaved"] = prev.contains("firstSaved") ? prev.value("firstSaved") : j.value("saved");
+	j["plugin"] = "TreeSeg " + slamkit::buildInfo();
+	j["profile"] = slamkit::profileNames().value(slamkit::jobProfile(pc));
+	const CCVector3d sh = pc->getGlobalShift();
+	j["globalShift"] = QJsonArray{sh.x, sh.y, sh.z};
+	j["globalScale"] = pc->getGlobalScale();
+	j["trees"] = double(trees);
+	QJsonArray rev;
+	for (int id : m_reviewed)
+		rev.append(id);
+	j["reviewed"] = rev;
+	j["reviewedCount"] = rev.size();
+	j["edits"] = double(edits);
+	j["editsTotal"] = prev.value("editsTotal").toDouble() + double(edits);
+	j["sessions"] = prev.value("sessions").toInt() + 1;
+	QJsonArray fields;
+	for (unsigned k = 0; k < pc->getNumberOfScalarFields(); ++k)
+		fields.append(QString::fromStdString(std::string(pc->getScalarFieldName(int(k))))); // const char* (alpha) or std::string (beta)
+	j["fields"] = fields;
+	j["classes"] = QJsonObject{{"TreeClass", "0 nezaradené, 1 terén, 2 podrast, 3 kmeň, 4 koruna"}};
+	{
+		QFile f(base + ".json");
+		if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+			f.write(QJsonDocument(j).toJson(QJsonDocument::Indented));
+	}
+	m_app->dispToConsole(QString("[TreeSeg] Referenčné dáta uložené: %1 (%2 stromov, %3 skontrolovaných)")
+	                         .arg(QDir::toNativeSeparators(file))
+	                         .arg(trees)
+	                         .arg(rev.size()));
+	return true;
 }
 
 // ------------------------------------------------------------------ stem and crown of the active tree again

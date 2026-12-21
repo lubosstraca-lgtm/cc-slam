@@ -147,6 +147,12 @@ private:
 	void loadReviewed();
 	void saveReviewed();
 
+	// reference data: on Hotovo the cleaned cloud (TreeID / TreeClass) + a JSON with the reviewed trees
+	// are saved to the reference folder (later: evaluation of V1 / V2, training of the point classifier)
+	static QString referenceDir();
+	void chooseReferenceDir();
+	bool saveReference(size_t edits, size_t trees);
+
 	// state & display
 	int idAt(unsigned i) const;
 	int clsAt(unsigned i) const;
@@ -200,6 +206,7 @@ private:
 	std::map<int, Geom> m_geom;
 	std::set<int> m_dirty;    // trees changed since their last analysis
 	std::set<int> m_reviewed; // trees marked as checked by the user
+	std::set<int> m_reviewedAtStart; // to see whether anything changed in this session
 	bool m_outside = false;   // polygon acts on the points outside
 	std::set<QWidget*> m_topLevel; // windows filtered by ccOverlayDialog
 	std::vector<std::pair<ccHObject*, bool>> m_locks; // objects locked while editing (and their previous state)
@@ -232,5 +239,6 @@ private:
 	QPushButton* m_btnToNew;
 	QPushButton* m_btnToUncl;
 	QPushButton* m_btnUndo;
+	QCheckBox* m_saveRef;
 	QSpinBox* m_splitParts;
 };
