@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <numeric>
 #include <queue>
@@ -664,6 +665,13 @@ Result detect(const float* xyz, size_t n, const Params& p, const Progress& progr
 		}
 		arcStart.push_back(int(arcs.size()));
 		std::vector<std::vector<uint32_t>>().swap(slicePts);
+		if (const char* dbg = std::getenv("TREESEG2_ARCS"))
+		{
+			FILE* fa = std::fopen(dbg, "w");
+			for (const Arc& a : arcs)
+				std::fprintf(fa, "%d %.3f %.4f %.4f %.4f %.0f %.4f\n", a.k, a.h, a.cx, a.cy, a.r, a.cov, a.rms);
+			std::fclose(fa);
+		}
 		// link circles of different slices: mutual best match upwards / downwards
 		const size_t A = arcs.size();
 		std::vector<int> up(A, -1), down(A, -1);
@@ -1102,8 +1110,15 @@ Result detect(const float* xyz, size_t n, const Params& p, const Progress& progr
 			if (stems.empty())
 			{
 				// a top without a stem: a tree with a hidden stem, unless it looks like a structure or a shrub
-				if (structure || shrub || area < 3.0 || hMax < p.minTreeHeight)
+				if (structure || area < 3.0)
 					continue;
+				if (shrub || hMax < std::max(p.minTreeHeight, p.hiddenMinHeight))
+				{
+					// low crown without a stem of tree size: shrubs, a thicket
+					for (int L : cr.second)
+						regShrubStem[size_t(L)] = 1;
+					continue;
+				}
 				// ... and terrain seen near it (else the top is a far-away crown at the edge of the scan)
 				bool terrainSeen = false;
 				if (G.dtm.valid())
@@ -1350,6 +1365,7 @@ Result detect(const float* xyz, size_t n, const Params& p, const Progress& progr
 		R.hag = G.hag;
 
 		// ------------------------------------------------------------------ 5. score, numbering
+		std::vector<uint8_t> drop(R.trees.size(), 0);
 		for (size_t ti = 0; ti < R.trees.size(); ++ti)
 		{
 			Tree& t = R.trees[ti];
@@ -1381,19 +1397,35 @@ Result detect(const float* xyz, size_t n, const Params& p, const Progress& progr
 				s -= 0.3;
 			if (t.flags & F_DBH_IRREGULAR)
 				s -= 0.1;
+			// height vs. DBH: a thick "stem" under a low crown is a column, a planter, a pole with a sign ...
+			if (t.dbh > 0 && t.height < 2.0 + 8.0 * t.dbh)
+			{
+				s -= 0.25;
+				t.flags |= F_CHECK;
+				if ((t.flags & (F_STRUCTURE_LIKE | F_POLE_LIKE | F_DBH_IRREGULAR)) || t.height < 0.5 * (2.0 + 8.0 * t.dbh))
+					drop[ti] = 1;
+			}
+			// a smooth cylinder among planar surfaces without a crown of its own: a pole, a lamp post
+			if ((t.flags & F_POLE_LIKE) && (t.flags & F_STRUCTURE_LIKE) && (!(t.flags & F_OWN_TOP) || t.height < 8.0))
+				drop[ti] = 1;
 			t.score = std::max(0.0, std::min(1.0, s + 0.1));
 			if (t.score < 0.6 || (t.flags & (F_HIDDEN_STEM | F_POLE_LIKE | F_STRUCTURE_LIKE | F_DBH_IRREGULAR)))
 				t.flags |= F_CHECK;
 		}
 		// numbering by position (rows of 10 m from the north, west to east); point ids follow
-		std::vector<int> order(R.trees.size());
-		std::iota(order.begin(), order.end(), 0);
+		std::vector<int> order;
+		size_t dropped = 0;
+		for (size_t ti = 0; ti < R.trees.size(); ++ti)
+			if (drop[ti])
+				++dropped;
+			else
+				order.push_back(int(ti));
 		std::sort(order.begin(), order.end(), [&](int a, int b) {
 			const Tree &A_ = R.trees[size_t(a)], &B_ = R.trees[size_t(b)];
 			const long ra = long(std::floor(-A_.y / 10)), rb = long(std::floor(-B_.y / 10));
 			return ra != rb ? ra < rb : A_.x < B_.x;
 		});
-		std::vector<int> newIdx(R.trees.size());
+		std::vector<int> newIdx(R.trees.size(), -1);
 		std::vector<Tree> sorted;
 		for (size_t k = 0; k < order.size(); ++k)
 		{
@@ -1407,15 +1439,24 @@ Result detect(const float* xyz, size_t n, const Params& p, const Progress& progr
 				st.tree = newIdx[size_t(st.tree)];
 		for (size_t i = 0; i < n; ++i)
 			if (R.treeId[i] > 0)
-				R.treeId[i] = newIdx[size_t(R.treeId[i] - 1)] + 1;
+			{
+				R.treeId[i] = newIdx[size_t(R.treeId[i] - 1)] + 1; // 0 for a dropped one
+				if (R.treeId[i] == 0)
+					R.cls[i] = CLS_UNCLASSIFIED;
+			}
 		R.regionTree.assign(size_t(NR), -1);
 		for (int L = 0; L < NR; ++L)
 		{
 			const auto& v = rootTrees[size_t(regDs.find(L))];
 			if (regionTreeOwner[size_t(L)] >= 0)
 				R.regionTree[size_t(L)] = newIdx[size_t(regionTreeOwner[size_t(L)])];
-			else if (!v.empty())
-				R.regionTree[size_t(L)] = newIdx[size_t(v[0])];
+			if (R.regionTree[size_t(L)] < 0)
+				for (int t : v)
+					if (newIdx[size_t(t)] >= 0)
+					{
+						R.regionTree[size_t(L)] = newIdx[size_t(t)];
+						break;
+					}
 		}
 
 		size_t sure = 0, under = 0, hidden = 0, multi = 0, check = 0;
@@ -1428,6 +1469,8 @@ Result detect(const float* xyz, size_t n, const Params& p, const Progress& progr
 			check += (t.flags & F_CHECK) ? 1 : 0;
 		}
 		log << "Koruny: " << NR << " vrcholov v CHM\n";
+		if (dropped)
+			log << "Vyradené (hrubý \"kmeň\" pod nízkou korunou, stĺp medzi rovnými plochami): " << dropped << "\n";
 		log << "Stromy: " << R.trees.size() << " (kmeň + vrchol " << sure << ", pod korunou suseda " << under << ", kmeň nenájdený " << hidden
 		    << ", viackmeňové " << multi << "), na kontrolu " << check << "\n";
 		report("Párovanie", 1);

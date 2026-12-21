@@ -53,6 +53,7 @@ struct Params
 	double minDbh = 0.10;        //!< (m) trees from this DBH (multi-stem: equivalent DBH), smaller -> shrubs
 	double chmCell = 0.25;       //!< (m) canopy height model grid
 	double minTreeHeight = 3.0;  //!< (m) a top lower than this is not a tree
+	double hiddenMinHeight = 7.0; //!< (m) a top without a stem lower than this is a shrub / thicket, not a tree with a hidden stem
 	double sliceFrom = 0.6, sliceTo = 4.5, sliceStep = 0.3, sliceThickness = 0.24; //!< (m) stem slices above the terrain
 	double maxStemRadius = 0.9;  //!< (m)
 	double multiStemBase = 0.35; //!< (m) stems whose bases are closer = one multi-stem tree
