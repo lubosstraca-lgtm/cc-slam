@@ -58,6 +58,13 @@ int main(int argc, char** argv)
 		c << treeseg2::treesToCsv(r, o);
 	}
 	{
+		std::ofstream st(out + "_stems.csv");
+		st << "tree;x;y;dbh_cm;tilt;hFrom;hTo;slices;cov;rmsRel;pole;irr\n";
+		for (const auto& s : r.stems)
+			st << (s.tree >= 0 ? r.trees[size_t(s.tree)].id : 0) << ';' << s.x << ';' << s.y << ';' << s.dbh * 100 << ';' << s.tiltDeg << ';' << s.hFrom << ';' << s.hTo << ';'
+			   << s.slices << ';' << s.coverage << ';' << s.rmsRel << ';' << s.poleLike << ';' << s.irregular << '\n';
+	}
+	{
 		std::ofstream l(out + ".lab", std::ios::binary);
 		l.write(reinterpret_cast<const char*>(r.treeId.data()), std::streamsize(n * 4));
 		l.write(reinterpret_cast<const char*>(r.cls.data()), std::streamsize(n));

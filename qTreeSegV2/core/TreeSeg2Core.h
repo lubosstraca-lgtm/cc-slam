@@ -45,6 +45,7 @@ enum Flag : uint32_t
 	F_STRUCTURE_LIKE = 1u << 6, //!< planar surfaces in the crown: wall, fence, roof?
 	F_HEIGHT_INCOMPLETE = 1u << 7, //!< the crown touches the edge of the data
 	F_DBH_IRREGULAR = 1u << 8,  //!< DBH circles disagree (ivy, buttress, doubled surface)
+	F_STEM_PARTIAL = 1u << 9,   //!< stem measured only higher up (DBH and position extrapolated)
 	F_CHECK = 1u << 31          //!< should be checked in the editor
 };
 

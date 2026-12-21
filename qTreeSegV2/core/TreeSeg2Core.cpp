@@ -431,6 +431,7 @@ std::string flagText(uint32_t f)
 	add(F_STRUCTURE_LIKE, "rovné plochy (stavba?)");
 	add(F_HEIGHT_INCOMPLETE, "pri okraji dát");
 	add(F_DBH_IRREGULAR, "nepravidelný prierez");
+	add(F_STEM_PARTIAL, "kmeň zmeraný len vyššie");
 	add(F_CHECK, "skontrolovať");
 	return t;
 }
@@ -754,6 +755,36 @@ Result detect(const float* xyz, size_t n, const Params& p, const Progress& progr
 				if (stemFromArcs(m.second, G.dtm, s))
 					R.stems.push_back(s);
 			}
+		}
+		// a "stem" starting above the lower part of another stem, next to its axis, is a fork / a
+		// leader above it (one stem, DBH below the fork), not a tree of its own
+		{
+			std::vector<uint8_t> branch(R.stems.size(), 0);
+			for (size_t a = 0; a < R.stems.size(); ++a)
+			{
+				const Stem& s = R.stems[a];
+				if (s.hFrom < 1.6)
+					continue;
+				for (size_t b = 0; b < R.stems.size(); ++b)
+				{
+					const Stem& o = R.stems[b];
+					if (a == b || o.hFrom > s.hFrom - 0.5)
+						continue;
+					const double h = s.hFrom;
+					if (std::hypot(s.xAt(h) - o.xAt(h), s.yAt(h) - o.yAt(h)) <= 0.5 * (s.dbh + o.dbh) + 0.35)
+					{
+						branch[a] = 1;
+						break;
+					}
+				}
+			}
+			std::vector<Stem> keep;
+			for (size_t a = 0; a < R.stems.size(); ++a)
+				if (!branch[a])
+					keep.push_back(R.stems[a]);
+			if (keep.size() < R.stems.size())
+				log << "Vidlice nad 1,3 m (časť kmeňa, nie strom): " << R.stems.size() - keep.size() << "\n";
+			R.stems.swap(keep);
 		}
 		size_t thin = 0;
 		for (const Stem& s : R.stems)
@@ -1154,6 +1185,8 @@ Result detect(const float* xyz, size_t n, const Params& p, const Progress& progr
 				for (size_t b = a + 1; b < stems.size(); ++b)
 				{
 					const Stem &A_ = R.stems[size_t(stems[a])], &B_ = R.stems[size_t(stems[b])];
+					if (A_.hFrom >= 1.6 || B_.hFrom >= 1.6)
+						continue; // a stem seen only higher up: its base is extrapolated, no grouping by it
 					if (std::hypot(A_.x - B_.x, A_.y - B_.y) <= p.multiStemBase + 0.5 * (A_.dbh + B_.dbh) * 0.5)
 						sd.unite(int(a), int(b));
 				}
@@ -1193,6 +1226,8 @@ Result detect(const float* xyz, size_t n, const Params& p, const Progress& progr
 						fl |= F_POLE_LIKE;
 					if (st.irregular)
 						fl |= F_DBH_IRREGULAR;
+					if (st.hFrom >= 1.6)
+						fl |= F_STEM_PARTIAL;
 				}
 				const double dbh = std::sqrt(sumD2);
 				if (dbh < p.minDbh)
@@ -1409,7 +1444,9 @@ Result detect(const float* xyz, size_t n, const Params& p, const Progress& progr
 			if ((t.flags & F_POLE_LIKE) && (t.flags & F_STRUCTURE_LIKE) && (!(t.flags & F_OWN_TOP) || t.height < 8.0))
 				drop[ti] = 1;
 			t.score = std::max(0.0, std::min(1.0, s + 0.1));
-			if (t.score < 0.6 || (t.flags & (F_HIDDEN_STEM | F_POLE_LIKE | F_STRUCTURE_LIKE | F_DBH_IRREGULAR)))
+			if (t.flags & F_STEM_PARTIAL)
+				t.score = std::max(0.0, t.score - 0.15);
+			if (t.score < 0.6 || (t.flags & (F_HIDDEN_STEM | F_POLE_LIKE | F_STRUCTURE_LIKE | F_DBH_IRREGULAR | F_STEM_PARTIAL)))
 				t.flags |= F_CHECK;
 		}
 		// numbering by position (rows of 10 m from the north, west to east); point ids follow

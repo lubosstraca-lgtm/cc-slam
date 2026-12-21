@@ -14,6 +14,7 @@ zdieľajú kód (knižnica `slamkit`) a jeden spôsob zápisu výsledkov do mra�
 | **Ghosty** (`QGHOSTFILTER_PLUGIN`) | Plugins → Ghosty | odrazy zo zrkadiel, vody a skla | [docs/ghosts.md](docs/ghosts.md) |
 | **X-ray** (`QXRAY_PLUGIN`) | Display → Shaders → X-ray | röntgenový pohľad, export obrazu s world súborom | [docs/xray.md](docs/xray.md) |
 | **TreeSeg** (`QTREESEG_PLUGIN`) | Plugins → TreeSeg | segmentácia stromov, DXF, PDF | [docs/treeseg.md](docs/treeseg.md) |
+| **TreeSeg V2 – náhľad** (`QTREESEGV2_PLUGIN`) | SLAM → Stromy V2 (náhľad) | V2 vo vývoji: kmene zdola, vrcholy zhora, párovanie, poloha pri päte kmeňa, DBH ± presnosť, skóre spoľahlivosti; zapisuje TreeID / TreeClass pre editor TreeSeg | [docs/treeseg2.md](docs/treeseg2.md) |
 | **SLAM kontrola** (`QSLAMCHECK_PLUGIN`) | Plugins → SLAM kontrola | kontrola na GCP: stred šachovnice / značky z intenzity, 1D/2D/3D, protokol | [docs/check.md](docs/check.md) |
 | **SLAM panorámy** (`QSLAMPANO_PLUGIN`) | Plugins → SLAM panorámy | prehliadač panorám z OmniSLAM prepojený s 3D: fotka / mračno, DXF so zákrytom a odchýlkami, meranie, kresba, pasport, štetec klasifikácie, GCP, rozmazanie ŠPZ, fotodokumentácia | [docs/pano.md](docs/pano.md) |
 

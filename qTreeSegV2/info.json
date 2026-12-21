@@ -1,0 +1,16 @@
+{
+	"type": "Standard",
+	"name": "TreeSeg V2 (preview)",
+	"icon": ":/CC/plugin/qTreeSegV2/images/icon.png",
+	"description": "TreeSeg V2 preview: trees from stems (circles in slices) and tops (canopy height model), position at the stem base, DBH with precision, reliability score. Writes TreeID / TreeClass for the TreeSeg editor.",
+	"authors": [
+		{
+			"name": "lubosstraca-lgtm"
+		}
+	],
+	"maintainers": [
+		{
+			"name": "lubosstraca-lgtm"
+		}
+	]
+}
