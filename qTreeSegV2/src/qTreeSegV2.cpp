@@ -47,6 +47,8 @@ static_assert(sizeof(CCVector3) == 3 * sizeof(float), "qTreeSegV2 expects packed
 
 namespace
 {
+constexpr double kPi = 3.14159265358979323846; // M_PI is not standard (MSVC)
+
 QString kTag()
 {
 	return QStringLiteral("[TreeSeg V2] ");
@@ -202,7 +204,7 @@ ccPolyline* circlePolyline(ccPointCloud* pc, double x, double y, double z, doubl
 	}
 	for (int k = 0; k < N; ++k)
 	{
-		const double t = 2 * M_PI * k / N;
+		const double t = 2 * kPi * k / N;
 		vert->addPoint(CCVector3(PointCoordinateType(x + r * std::cos(t)), PointCoordinateType(y + r * std::sin(t)), PointCoordinateType(z)));
 	}
 	vert->copyGlobalShiftAndScale(*pc);

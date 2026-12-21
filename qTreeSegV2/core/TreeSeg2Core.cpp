@@ -19,6 +19,8 @@ namespace treeseg2
 {
 namespace
 {
+constexpr double kPi = 3.14159265358979323846; // M_PI is not standard (MSVC)
+
 
 struct CancelledEx
 {
@@ -140,7 +142,7 @@ CircleFit evalCircle(const std::vector<Pt2>& pts, double cx, double cy, double r
 		{
 			ss += (d - r) * (d - r);
 			++cnt;
-			int bi = int(std::floor((std::atan2(dy, dx) + M_PI) / (2 * M_PI) * 24));
+			int bi = int(std::floor((std::atan2(dy, dx) + kPi) / (2 * kPi) * 24));
 			++bins[std::min(23, std::max(0, bi))];
 		}
 		else if (d < r - 2 * tol)
@@ -385,7 +387,7 @@ bool stemFromArcs(std::vector<Arc> arcs, const groundcore::Raster& dtm, Stem& s)
 		s.dbh = 2 * r13;
 		s.dbhSigma = 2 * std::sqrt(sigR * sigR / n + 0.003 * 0.003);
 		s.posSigma = std::sqrt(sigC * sigC / n + 0.005 * 0.005);
-		s.tiltDeg = std::atan(std::hypot(bx, by)) * 180 / M_PI;
+		s.tiltDeg = std::atan(std::hypot(bx, by)) * 180 / kPi;
 		s.hFrom = 1e9;
 		s.hTo = -1e9;
 		double cov = 0, rmsRel = 0;
@@ -451,7 +453,7 @@ std::string treesToCsv(const Result& r, const double o[3])
 		s.precision(1);
 		s << t.posSigma * 100 << ';' << t.stems.size() << ';';
 		if (t.dbh > 0)
-			s << t.dbh * 100 << ';' << t.dbhSigma * 100 << ';' << t.dbh * M_PI * 100 << ';';
+			s << t.dbh * 100 << ';' << t.dbhSigma * 100 << ';' << t.dbh * kPi * 100 << ';';
 		else
 			s << ";;;";
 		s << t.height << ';' << t.crownArea << ';' << tilt << ';';
@@ -1174,7 +1176,7 @@ Result detect(const float* xyz, size_t n, const Params& p, const Progress& progr
 				t.x = tx;
 				t.y = ty;
 				t.z = G.dtm.valid() ? G.dtm.height(tx, ty) : 0;
-				t.posSigma = std::sqrt(area / M_PI) * 0.3; // a guess: the stem is somewhere under the top
+				t.posSigma = std::sqrt(area / kPi) * 0.3; // a guess: the stem is somewhere under the top
 				for (int L : cr.second)
 					regionTreeOwner[size_t(L)] = int(R.trees.size()) - 1;
 				continue;
