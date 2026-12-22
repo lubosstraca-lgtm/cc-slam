@@ -2,6 +2,7 @@
 #include "SymEigen3.h"
 #include "nanoflann.hpp"
 
+#include <functional>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -59,7 +60,7 @@ Graph buildGraph(const std::vector<Node>& P, double voxel, int threads)
 	const size_t n = P.size();
 	Cloud cl{P};
 	KD kd(3, cl, nanoflann::KDTreeSingleIndexAdaptorParams(16));
-	const int K = 13;
+	static constexpr int K = 13; // static: MSVC 2019 does not see a captured const as a constant
 	std::vector<uint32_t> nb(n * K, UINT32_MAX);
 	const float r2 = 0.45f * 0.45f;
 	parallel(n, threads, [&](size_t i) {
@@ -256,6 +257,8 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 		using QE = std::pair<float, uint32_t>;
 		std::vector<float> cost(N, 1e30f);
 		std::vector<int32_t> par(N, -1);
+		const double turn = 8;
+		std::vector<Node> bk(turn > 0 ? P : std::vector<Node>());
 		std::vector<uint32_t> order; order.reserve(N);
 		{
 			std::priority_queue<QE, std::vector<QE>, std::greater<QE>> q;
@@ -270,8 +273,16 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 				{
 					const uint32_t b = g.to[e];
 					if (flat[b]) continue;
-					const float c = t.first + g.w[e];
-					if (c < cost[b]) { cost[b] = c; par[b] = int32_t(a); q.push({c, b}); }
+					float c = t.first + g.w[e];
+					if (turn > 0 && par[a] >= 0)
+					{
+						// a branch goes on: the direction of the last ~0.3 m of the way
+						const float dx = P[a].x - bk[a].x, dy = P[a].y - bk[a].y, dz = P[a].z - bk[a].z, l = std::sqrt(dx * dx + dy * dy + dz * dz);
+						const float ex = P[b].x - P[a].x, ey = P[b].y - P[a].y, ez = P[b].z - P[a].z, m = std::sqrt(ex * ex + ey * ey + ez * ez);
+						if (l > 0.05f && m > 1e-4f) c += float(turn) * g.w[e] * (1.f - (dx * ex + dy * ey + dz * ez) / (l * m));
+					}
+					if (c < cost[b]) { cost[b] = c; par[b] = int32_t(a); q.push({c, b});
+						if (turn > 0) { const float ax = P[a].x - bk[a].x, ay = P[a].y - bk[a].y, az = P[a].z - bk[a].z; const float k = std::min(1.f, 0.07f / 0.3f); bk[b] = par[a] < 0 ? P[a] : bk[a]; if (std::sqrt(ax * ax + ay * ay + az * az) > 0.3f) { bk[b].x += k * ax; bk[b].y += k * ay; bk[b].z += k * az; } } }
 				}
 			}
 		}
@@ -358,7 +369,8 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 				stems.push_back({c.x, c.y, c.h, c.m});
 				same = int(stems.size()) - 1;
 			}
-			for (uint32_t i : c.c) seed[i] = same + 1;
+			// (light ways farther from the stem are the hedge or the shrub it stands in)
+			for (uint32_t i : c.c) if (std::hypot(P[i].x - c.x, P[i].y - c.y) < 0.45 || mass[i] > 0.1 * c.m) seed[i] = same + 1;
 		}
 		all += cand.size();
 		// ---------------------------------------------------------------- 2. growth: the ways of a stem are its tree
@@ -430,6 +442,7 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 		// a subtree held by a thin neck but touching another tree all over goes to that tree
 		step("Hranice korún", 0.8);
 		size_t moved = 0;
+		const double kEmbed = 0.25, kNeck = 2.0;
 		for (int round = 0; round < 3; ++round)
 		{
 			std::vector<uint32_t> pos(N, UINT32_MAX);
@@ -479,7 +492,7 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 				int32_t bl = 0, bc = 0;
 				for (auto& x : ext[a]) if (x.second > bc) { bc = x.second; bl = x.first; }
 				// (never the bulk of a tree - its trunk is a thin neck too - and only when it is embedded in the other one)
-				if (u >= 0 && sz[a] >= 25 && sz[a] < 0.45 * whole[size_t(lab[a])] && sz[a] < whole[size_t(bl)] && bc > 12 && bc > 0.25 * sz[a] && bc > 2.0 * std::max(1, inner[a])) to[a] = bl;
+				if (u >= 0 && sz[a] >= 25 && sz[a] < 0.45 * whole[size_t(lab[a])] && sz[a] < whole[size_t(bl)] && bc > 12 && bc > kEmbed * sz[a] && bc > kNeck * std::max(1, inner[a])) to[a] = bl;
 				if (u >= 0)
 				{
 					sz[size_t(u)] += sz[a]; inner[size_t(u)] += inner[a];
@@ -504,6 +517,92 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 		}
 		log << "Vetvy presunuté k susedovi: " << moved << " voxelov\n";
 
+		// ---------------------------------------------------------------- crowns that touch: grown once more
+		// from the cores of the found trees, all at once; the way along the wood (straight on is cheap)
+		// plus the distance from the own axis in units of the own crown radius at that height
+		const double kh = 10, kappa = 0.3, core = 0.4, turn2 = 8;
+		auto regrow = [&]() {
+			const int A = 12, HB = 8;
+			struct Shape { double ax = 0, ay = 0, bx = 0, by = 0, h = 0, m = 0; float r[HB]; double top = 1e9; bool ok = false; };
+			std::vector<Shape> sh(size_t(next) + 1);
+			for (size_t i = 0; i < N; ++i) if (lab[i] && !noise[i]) sh[size_t(lab[i])].h = std::max(sh[size_t(lab[i])].h, double(P[i].h));
+			for (size_t i = 0; i < N; ++i) if (lab[i] && !noise[i]) { Shape& q = sh[size_t(lab[i])]; if (P[i].h > 0.5 * q.h) { q.bx += P[i].x; q.by += P[i].y; ++q.m; } }
+			for (int t = 1; t <= next; ++t)
+			{
+				Shape& q = sh[size_t(t)];
+				if (q.m < 1) continue;
+				q.bx /= q.m; q.by /= q.m;
+				if (t <= S) { q.ax = stems[size_t(t - 1)].x; q.ay = stems[size_t(t - 1)].y; } else { q.ax = q.bx; q.ay = q.by; }
+				// the crown centre may be pulled by a captured part: lean at most 15 %
+				const double l = std::hypot(q.bx - q.ax, q.by - q.ay), lm = 0.15 * q.h;
+				if (l > lm) { q.bx = q.ax + (q.bx - q.ax) * lm / l; q.by = q.ay + (q.by - q.ay) * lm / l; }
+				q.ok = true;
+			}
+			auto axisD = [&](const Shape& q, const Node& v) { const double f = std::min(1.3, v.h / std::max(1.0, 0.7 * q.h)); return std::hypot(v.x - q.ax - f * (q.bx - q.ax), v.y - q.ay - f * (q.by - q.ay)); };
+			{
+				// radius per height band: median over the directions (contact on one side does not matter)
+				std::vector<float> sec((size_t(next) + 1) * HB * A, 0.f), hs((size_t(next) + 1) * A, 0.f);
+				for (size_t i = 0; i < N; ++i) if (lab[i] && !noise[i] && sh[size_t(lab[i])].ok)
+				{
+					const Shape& q = sh[size_t(lab[i])];
+					const int b = std::min(HB - 1, int(P[i].h / q.h * HB)), a = std::min(A - 1, int((std::atan2(P[i].y - q.ay, P[i].x - q.ax) + 3.14159265) / 6.2831854 * A));
+					float& r = sec[(size_t(lab[i]) * HB + size_t(b)) * A + size_t(a)];
+					r = std::max(r, float(axisD(q, P[i])));
+					float& z = hs[size_t(lab[i]) * A + size_t(a)]; z = std::max(z, P[i].h);
+				}
+				// own height: seen from the free side too (a captured part rises on one side only)
+				for (int t = 1; t <= next; ++t) { float* z = &hs[size_t(t) * A]; const int hq = 3; std::nth_element(z, z + hq, z + A); sh[size_t(t)].top = std::max(1.0, 1.2 * z[hq]); }
+				for (int t = 1; t <= next; ++t)
+				{
+					double mx = 0.3;
+					for (int b = 0; b < HB; ++b) { float* r = &sec[(size_t(t) * HB + size_t(b)) * A]; std::nth_element(r, r + A / 2, r + A); sh[size_t(t)].r[b] = r[A / 2]; mx = std::max(mx, double(r[A / 2])); }
+					float c[HB];
+					for (int b = 0; b < HB; ++b) c[b] = std::max({b ? sh[size_t(t)].r[b - 1] : 0.f, sh[size_t(t)].r[b], b < HB - 1 ? sh[size_t(t)].r[b + 1] : 0.f, float(0.35 * mx)});
+					std::copy(c, c + HB, sh[size_t(t)].r);
+				}
+			}
+			auto rel = [&](int t, const Node& v) { const Shape& q = sh[size_t(t)]; return axisD(q, v) / q.r[std::min(HB - 1, std::max(0, int(v.h / q.h * HB)))] + kh * std::max(0.0, v.h / q.top - 1.0); };
+			std::vector<float> c2(N, 1e30f), way(N, 0.f);
+			std::vector<int32_t> l2(N, 0);
+			std::vector<Node> bb(P);
+			std::priority_queue<QE, std::vector<QE>, std::greater<QE>> q;
+			for (size_t i = 0; i < N; ++i) if (lab[i] && sh[size_t(lab[i])].ok)
+			{
+				const double r = rel(lab[i], P[i]);
+				// objects without a stem (conifers, but also hedges, shrubs) keep what they have: only the
+				// crowns of trees with a stem are divided anew
+				if (r < core || lab[i] > S) { c2[i] = float(kappa * r); l2[i] = lab[i]; q.push({c2[i], uint32_t(i)}); }
+			}
+			std::vector<uint8_t> done(N, 0);
+			while (!q.empty())
+			{
+				const QE t = q.top(); q.pop();
+				const uint32_t a = t.second;
+				if (done[a] || t.first > c2[a]) continue;
+				done[a] = 1;
+				const float dx = P[a].x - bb[a].x, dy = P[a].y - bb[a].y, dz = P[a].z - bb[a].z, l = std::sqrt(dx * dx + dy * dy + dz * dz);
+				for (uint32_t e = g.start[a]; e < g.start[a + 1]; ++e)
+				{
+					const uint32_t b = g.to[e];
+					if (done[b] || !lab[b] || lab[b] > S) continue;
+					const float ex = P[b].x - P[a].x, ey = P[b].y - P[a].y, ez = P[b].z - P[a].z, m = std::sqrt(ex * ex + ey * ey + ez * ez);
+					float w = way[a] + g.w[e];
+					if (l > 0.05f && m > 1e-4f) w += float(turn2) * g.w[e] * (1.f - (dx * ex + dy * ey + dz * ez) / (l * m));
+					const float c = std::max(t.first, float(w + kappa * rel(l2[a], P[b])));
+					if (c < c2[b])
+					{
+						c2[b] = c; way[b] = w; l2[b] = l2[a];
+						bb[b] = bb[a];
+						if (l > 0.3f) { const float k = 0.25f; bb[b].x += k * dx; bb[b].y += k * dy; bb[b].z += k * dz; }
+						q.push({c, b});
+					}
+				}
+			}
+			size_t ch = 0;
+			for (size_t i = 0; i < N; ++i) if (l2[i] && l2[i] != lab[i]) { lab[i] = l2[i]; ++ch; }
+			return ch;
+		};
+		log << "Koruny znova: " << regrow() << " voxelov inam\n";
 		// ---------------------------------------------------------------- second check: two trees in one?
 		// the tops of every object again; a part with its own clear top is a tree of its own when it
 		// goes down to the ground by itself, or when it is too far away to be a branch
@@ -576,7 +675,7 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 					const double base = hs[hs.size() / 50];
 					const double sx = t <= S ? stems[size_t(t - 1)].x : (double(cc[size_t(kp)][0]) + .5) * c2, sy = t <= S ? stems[size_t(t - 1)].y : (double(cc[size_t(kp)][1]) + .5) * c2;
 					const double d = std::hypot((double(cc[size_t(pk)][0]) + .5) * c2 - sx, (double(cc[size_t(pk)][1]) + .5) * c2 - sy);
-					if (base < 0.25 * h || d > std::max(3.5, 0.65 * std::max(h, double(top[size_t(kp)]))))
+					if (base < 0.25 * h || d > std::max(3.5, 0.55 * std::max(h, double(top[size_t(kp)]))))
 					{
 						++next; ++split;
 						for (uint32_t i : kv.second) lab[i] = next;
@@ -585,8 +684,107 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 				}
 			}
 		}
+		// what is not one body from above: a crown standing apart = another tree; a long low strip outside the crown = fence, hedge
+		size_t apart = 0, strips = 0;
+		{
+			std::vector<std::vector<uint32_t>> own(size_t(next) + 1);
+			for (size_t i = 0; i < N; ++i) if (lab[i]) own[size_t(lab[i])].push_back(uint32_t(i));
+			const int last = next;
+			for (int t = 1; t <= last; ++t)
+			{
+				const std::vector<uint32_t>& M = own[size_t(t)];
+				if (M.size() < 200) continue;
+				struct C { int x, y, comp = -1; float top = 0; std::vector<uint32_t> n; };
+				std::vector<C> c; std::unordered_map<uint64_t, int> at;
+				float H = 0;
+				for (uint32_t i : M)
+				{
+					const int64_t x = fl(P[i].x * 4), y = fl(P[i].y * 4);
+					auto r = at.emplace(key3(x, y, 0), int(c.size()));
+					if (r.second) { C q; q.x = int(x); q.y = int(y); c.push_back(q); }
+					C& q = c[size_t(r.first->second)];
+					q.n.push_back(i);
+					if (!noise[i]) { q.top = std::max(q.top, P[i].h); H = std::max(H, P[i].h); }
+				}
+				// groups of cells accepted by ok, joined over a gap of r cells
+				auto groups = [&](int r, const std::function<bool(const C&)>& ok) {
+					std::vector<std::vector<int>> G;
+					for (C& q : c) q.comp = -1;
+					for (size_t s0 = 0; s0 < c.size(); ++s0)
+					{
+						if (c[s0].comp >= 0 || !ok(c[s0])) continue;
+						std::vector<int> st{int(s0)}; c[s0].comp = int(G.size());
+						for (size_t k = 0; k < st.size(); ++k)
+						{
+							const int x = c[size_t(st[k])].x, y = c[size_t(st[k])].y;
+							for (int dy = -r; dy <= r; ++dy) for (int dx = -r; dx <= r; ++dx)
+							{
+								auto it = at.find(key3(x + dx, y + dy, 0));
+								if (it != at.end() && c[size_t(it->second)].comp < 0 && ok(c[size_t(it->second)])) { c[size_t(it->second)].comp = int(G.size()); st.push_back(it->second); }
+							}
+						}
+						G.push_back(std::move(st));
+					}
+					return G;
+				};
+				if (H > 4.0f)
+				{
+					const float low = std::max(3.0f, 0.3f * H);
+					for (auto& G : groups(1, [&](const C& q) { return q.top < low; }))
+					{
+						if (G.size() < 8) continue;
+						double x = 0, y = 0, xx = 0, xy = 0, yy = 0; const double m = double(G.size());
+						for (int k : G) { const double a = c[size_t(k)].x * 0.25, b = c[size_t(k)].y * 0.25; x += a; y += b; xx += a * a; xy += a * b; yy += b * b; }
+						x /= m; y /= m; const double A = xx / m - x * x, B = yy / m - y * y, D = xy / m - x * y, E = std::sqrt((A - B) * (A - B) / 4 + D * D);
+						const double L = 3.46 * std::sqrt(std::max(0.0, (A + B) / 2 + E)), W = 3.46 * std::sqrt(std::max(0.0, (A + B) / 2 - E));
+						if (L < 2.5 || W > 0.3 * L) continue;
+						if (t <= S && std::hypot(x + .125 - stems[size_t(t - 1)].x, y + .125 - stems[size_t(t - 1)].y) < 0.5 * L) continue;
+						for (int k : G) for (uint32_t i : c[size_t(k)].n) lab[i] = 0;
+						++strips;
+					}
+				}
+				// a few loose points on the ground do not join two crowns
+				auto G = groups(2, [&](const C& q) { return lab[q.n[0]] != 0 && (H < 5.0f || (q.n.size() >= 4 && q.top > 2.5f)); });
+				if (G.size() < 2) continue;
+				size_t keep = 0; double best = -1;
+				std::vector<double> mass(G.size(), 0);
+				for (size_t k = 0; k < G.size(); ++k)
+				{
+					double near = 1e30;
+					for (int q : G[k]) { mass[k] += double(c[size_t(q)].n.size()); if (t <= S) near = std::min(near, std::hypot((c[size_t(q)].x + .5) * .25 - stems[size_t(t - 1)].x, (c[size_t(q)].y + .5) * .25 - stems[size_t(t - 1)].y)); }
+					const double v = t <= S ? 1e6 - near : mass[k];
+					if (v > best) { best = v; keep = k; }
+				}
+				for (size_t k = 0; k < G.size(); ++k)
+				{
+					if (k == keep || mass[k] < 400) continue;
+					float h = 0; for (int q : G[k]) h = std::max(h, c[size_t(q)].top);
+					if (h < p.minHeight) continue;
+					++next; ++apart;
+					for (int q : G[k]) for (uint32_t i : c[size_t(q)].n) lab[i] = next;
+					tops.push_back({0, h});
+				}
+			}
+		}
+		log << "Koruny stojace bokom: " << apart << ", odrezané pásy plotov: " << strips << "\n";
 		log << "Rozdelené zhluky: " << split << " stromov navyše\n";
 
+		// a crown without a stem hanging high above and shrubs on the ground, nothing between: the shrubs are not its foot
+		{
+			std::vector<std::vector<uint32_t>> own(size_t(next) + 1);
+			for (size_t i = 0; i < N; ++i) if (lab[i] > S) own[size_t(lab[i])].push_back(uint32_t(i));
+			for (int t = S + 1; t <= next; ++t)
+			{
+				const auto& M = own[size_t(t)];
+				std::vector<int> hist(256, 0); float H = 0;
+				for (uint32_t i : M) if (!noise[i]) { ++hist[size_t(std::min(255.f, P[i].h * 4))]; H = std::max(H, P[i].h); }
+				int from = -1, bestA = 0, bestB = 0;
+				for (int b = 0; b <= int(H * 4) && b < 256; ++b)
+					if (hist[size_t(b)] > 2) { if (from >= 0 && b - from > bestB - bestA) { bestA = from; bestB = b; } from = b + 1; }
+				if ((bestB - bestA) * 0.25 < std::max(1.5, 0.25 * H) || bestA * 0.25 > 0.4 * H) continue;
+				for (uint32_t i : M) if (P[i].h < bestB * 0.25f) lab[i] = 0;
+			}
+		}
 		// ---------------------------------------------------------------- 4. check of every object
 		step("Kontrola", 0.85);
 		struct Obj { double m = 0, x = 0, y = 0, xx = 0, xy = 0, yy = 0; float h = 0, tx = 0, ty = 0; size_t low = 0; std::vector<float> hs; size_t flatNb = 0, planar = 0, inside = 0, touch = 0; };
@@ -602,6 +800,53 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 			{ auto it = roof.find(key3(fl(q.x * 2), fl(q.y * 2), 0)); o.inside += it != roof.end() && it->second > q.h + 0.1f; }
 			for (uint32_t e = g.start[i]; e < g.start[i + 1]; ++e) if (lab[g.to[e]] && lab[g.to[e]] != lab[i] && g.w[e] < 0.15 * 0.15) { ++o.touch; break; }
 			for (uint32_t e = g.start[i]; e < g.start[i + 1]; ++e) if (flat[g.to[e]]) { ++o.flatNb; break; }
+		}
+		// inside of buildings: 0.5 m columns with something flat above 2.2 m, gaps up to 3 m closed; roof = the flat thing is level
+		std::vector<double> under(size_t(next) + 1, 0), within(size_t(next) + 1, 0);
+		{
+			std::vector<uint64_t> v; // distinct 0.07 m columns of every 0.5 x 0.5 x 0.3 m box
+			double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
+			for (size_t i = 0; i < N; ++i) { x0 = std::min(x0, double(P[i].x)); x1 = std::max(x1, double(P[i].x)); y0 = std::min(y0, double(P[i].y)); y1 = std::max(y1, double(P[i].y)); }
+			x0 -= 5; y0 -= 5;
+			const int64_t nx = int64_t((x1 - x0) * 2) + 11, ny = int64_t((y1 - y0) * 2) + 11;
+			if (nx * ny < 400000000)
+			{
+				for (size_t i = 0; i < N; ++i) if (flat[i] && P[i].h > 2.2f)
+				{
+					const int64_t a = int64_t((P[i].x - x0) * 14), b = int64_t((P[i].y - y0) * 14), c = std::min<int64_t>(255, int64_t(P[i].h / 0.3f));
+					v.push_back((uint64_t((b / 7) * nx + a / 7) << 16) | (uint64_t(c) << 8) | uint64_t((b % 7) * 7 + a % 7));
+				}
+				std::sort(v.begin(), v.end()); v.erase(std::unique(v.begin(), v.end()), v.end());
+				std::vector<uint8_t> any(size_t(nx * ny), 0), roofed(size_t(nx * ny), 0);
+				for (size_t a = 0, b; a < v.size(); a = b)
+				{
+					for (b = a; b < v.size() && v[b] >> 8 == v[a] >> 8; ++b) {}
+					const size_t c = size_t(v[a] >> 16);
+					any[c] = 1; if (b - a >= 20) roofed[c] = 1;
+				}
+				auto morph = [&](std::vector<uint8_t>& m, int r, bool grow) {
+					std::vector<uint8_t> q(m.size());
+					for (int dir = 0; dir < 2; ++dir)
+					{
+						const int64_t st = dir ? nx : 1;
+						for (int64_t y = 0; y < ny; ++y) for (int64_t x = 0; x < nx; ++x)
+						{
+							const int64_t u = dir ? y : x, n1 = dir ? ny : nx; bool hit = false;
+							for (int64_t k2 = std::max<int64_t>(0, u - r); k2 <= std::min(n1 - 1, u + r) && !hit; ++k2) hit = (m[size_t(y * nx + x + (k2 - u) * st)] != 0) == grow;
+							q[size_t(y * nx + x)] = hit == grow;
+						}
+						m.swap(q);
+					}
+				};
+				morph(any, 3, true); morph(any, 3, false);
+				morph(roofed, 3, true); morph(roofed, 3, false); morph(roofed, 1, false); morph(roofed, 1, true);
+				for (size_t i = 0; i < N; ++i) if (lab[i])
+				{
+					const size_t c = size_t(int64_t((P[i].y - y0) * 2) * nx + int64_t((P[i].x - x0) * 2));
+					under[size_t(lab[i])] += roofed[c]; within[size_t(lab[i])] += any[c];
+				}
+				for (int t = 1; t <= next; ++t) if (ob[size_t(t)].m > 0) { under[size_t(t)] /= ob[size_t(t)].m; within[size_t(t)] /= ob[size_t(t)].m; }
+			}
 		}
 		// shape: how much of the footprint is filled down to the ground, how level is the top (hedge: both)
 		std::vector<double> fillLow(size_t(next) + 1, 0), level(size_t(next) + 1, 0);
@@ -624,6 +869,56 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 				level[size_t(t)] = v[v.size() / 2] / std::max(0.1f, v[v.size() * 95 / 100]);
 			}
 		}
+		// conifer without a stem: a cone - round, around the axis under its top, wider and wider downwards
+		std::vector<double> cone(size_t(next) + 1, 0);
+		{
+			const int B = 8;
+			struct Band { std::vector<float> r; double x = 0, y = 0; };
+			std::vector<std::vector<Band>> bd(size_t(next) + 1);
+			for (int t = S + 1; t <= next; ++t) bd[size_t(t)].resize(B);
+			for (size_t i = 0; i < N; ++i) if (lab[i] > S && !noise[i])
+			{
+				const Obj& o = ob[size_t(lab[i])];
+				const int b = int((o.h - P[i].h) / (0.8f * o.h) * B);
+				if (b < 0 || b >= B) continue;
+				Band& q = bd[size_t(lab[i])][size_t(b)];
+				q.r.push_back(std::hypot(P[i].x - o.tx, P[i].y - o.ty)); q.x += P[i].x - o.tx; q.y += P[i].y - o.ty;
+			}
+			for (int t = S + 1; t <= next; ++t)
+			{
+				double sx = 0, sy = 0, sxx = 0, sxy = 0, syy = 0, off = 0, R0 = 0; int m = 0;
+				for (int b = 0; b < B; ++b)
+				{
+					Band& q = bd[size_t(t)][size_t(b)];
+					if (q.r.size() < 4) continue;
+					std::nth_element(q.r.begin(), q.r.begin() + long(q.r.size() * 8 / 10), q.r.end());
+					const double r = q.r[q.r.size() * 8 / 10], x = b + 0.5;
+					sx += x; sy += r; sxx += x * x; sxy += x * r; syy += r * r; ++m;
+					off += std::hypot(q.x, q.y) / double(q.r.size()) / std::max(0.15, r); R0 = std::max(R0, r);
+				}
+				if (m < 6) continue;
+				const double vx = sxx - sx * sx / m, vy = syy - sy * sy / m, c = sxy - sx * sy / m;
+				const double corr = vy > 1e-9 ? c / std::sqrt(vx * vy) : 0;
+				cone[size_t(t)] = std::max(0.0, corr) * std::max(0.0, 1.25 - off / m) * (R0 < 0.45 * ob[size_t(t)].h ? 1.0 : 0.5);
+			}
+		}
+		// how tight the object is 0.4 - 1 m above the ground (80 % of its voxels within this radius); 99 = nothing there
+		std::vector<double> spread(size_t(next) + 1, 99);
+		{
+			std::vector<std::vector<uint32_t>> b(size_t(next) + 1);
+			for (size_t i = 0; i < N; ++i) if (lab[i] && P[i].h > 0.4f && P[i].h < 1.0f) b[size_t(lab[i])].push_back(uint32_t(i));
+			for (int t = 1; t <= next; ++t)
+			{
+				const auto& M = b[size_t(t)];
+				if (M.size() < 5) continue;
+				std::vector<float> x, y, r; for (uint32_t i : M) { x.push_back(P[i].x); y.push_back(P[i].y); }
+				std::nth_element(x.begin(), x.begin() + long(x.size() / 2), x.end()); std::nth_element(y.begin(), y.begin() + long(y.size() / 2), y.end());
+				const float mx = x[x.size() / 2], my = y[y.size() / 2];
+				for (uint32_t i : M) r.push_back(std::hypot(P[i].x - mx, P[i].y - my));
+				std::nth_element(r.begin(), r.begin() + long(r.size() * 8 / 10), r.end());
+				spread[size_t(t)] = r[r.size() * 8 / 10];
+			}
+		}
 		// contacts between objects (strong = short edges)
 		std::map<std::pair<int, int>, int> touch, touchUp; // touchUp[a,b]: nodes of the upper part of a that touch b
 		std::vector<double> upper(size_t(next) + 1, 0);
@@ -638,6 +933,7 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 			int last = 0;
 			for (uint32_t e = g.start[i]; e < g.start[i + 1]; ++e) { const int b = lab[g.to[e]]; if (b && b != lab[i] && b != last && g.w[e] < 0.15 * 0.15) { ++touchUp[{lab[i], b}]; last = b; } }
 		}
+		const double coneMin = 0.6;
 		std::vector<int> join(size_t(next) + 1);
 		std::iota(join.begin(), join.end(), 0);
 		std::vector<uint8_t> drop(size_t(next) + 1, 0), unsure(size_t(next) + 1, 0);
@@ -673,7 +969,27 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 			if (L > 1.2 && W < 0.5 && W < 0.35 * L) { drop[size_t(t)] = 1; ++dStruct; note[size_t(t)] = "plot"; continue; }
 			const bool longish = L > 1.4 && (W < 0.6 * L || (!isStem && o.h < L));
 			if (o.h < 7.0 && ((longish && fillLow[size_t(t)] > 0.55 && level[size_t(t)] > 0.74) || (W < 1.4 && L > 2.0 * W && L > 1.8 && fillLow[size_t(t)] > 0.3 && level[size_t(t)] > 0.74))) { drop[size_t(t)] = 1; ++dShrub; note[size_t(t)] = "živý plot / húština"; continue; }
+			{
+				const double lv = level[size_t(t)], fl2 = fillLow[size_t(t)], tch = double(o.touch) / o.m;
+				const double wall = (double(o.flatNb) + double(o.planar) + double(o.inside)) / o.m;
+				// a piece cut out of a hedge: level top, dense down to the ground and grown into its surroundings
+				if (o.h < 5.0 && tch > 0.24 && lv > 0.82 && fl2 > 0.32) { drop[size_t(t)] = 1; ++dShrub; note[size_t(t)] = "živý plot / húština"; continue; }
+				if (o.h < 7.0 && L > 1.8 && L > 3.0 * W && lv > 0.85) { drop[size_t(t)] = 1; ++dShrub; note[size_t(t)] = "živý plot / húština"; continue; }
+				const double dens = o.m / (std::max(L, 0.3) * std::max(W, 0.3) * o.h), foot = spread[size_t(t)]; // voxels per m3
+				// a loose handful of twigs: neither a stem nor a dense small crown
+				if (o.m < 700 && dens < 190 && foot >= 0.28 && o.h < (isStem ? 4.3 : 3.0)) { drop[size_t(t)] = 1; ++dShrub; note[size_t(t)] = "riedky podrast"; continue; }
+				// a solid block with a level top = cut hedge
+				if (isStem ? dens > 800 && lv > 0.87 && tch > 0.1 && o.h > 3.0 : (o.m > 1500 && fl2 > 0.55 && lv > 0.85 && cone[size_t(t)] < 0.5) || (dens > 800 && L > 2.5 * W && L > 1.8) || (W < 0.35 && L > 2.0 * W))
+				{ drop[size_t(t)] = 1; ++dShrub; note[size_t(t)] = "živý plot / húština"; continue; }
+				// a frame (swing, pergola): level top, legs apart
+				if (isStem && o.h < 3.2 && lv > 0.92 && foot > 0.3) { drop[size_t(t)] = 1; ++dStruct; continue; }
+				// posts, lamps, frames: the top is at one height, nothing tapers
+				if (isStem && W < 1.1 && lv > 0.94) { drop[size_t(t)] = 1; ++dStruct; continue; }
+				// things of a building: partly under a roof and at flat surfaces
+				if (wall > 0.17 && lv > 0.7 && double(o.flatNb) + double(o.planar) > 0.03 * o.m) { drop[size_t(t)] = 1; ++dStruct; continue; }
+			}
 			if (!isStem && fillLow[size_t(t)] > 0.5 && level[size_t(t)] > 0.66) { unsure[size_t(t)] = 1; note[size_t(t)] = "krík?"; }
+			if (under[size_t(t)] > 0.5 || within[size_t(t)] > 0.9) { drop[size_t(t)] = 1; ++dStruct; note[size_t(t)] = "v budove"; continue; }
 			if (double(o.inside) > 0.45 * o.m) { drop[size_t(t)] = 1; ++dStruct; continue; }
 			if (isStem && L > 2.5 * W && W < 4.0 && L > 1.2 * o.h) { drop[size_t(t)] = 1; ++dShrub; note[size_t(t)] = "pás"; continue; }
 			if (L < 0.4 || o.m < (small ? 60 : 200)) { // a post, a lamp, a wire
@@ -694,8 +1010,17 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 				if ((hangs && best && bc > 10) || bc < 0) { join[size_t(t)] = best; ++joined; continue; }
 				if (L > 3.0 * W && W < 2.0) { drop[size_t(t)] = 1; ++dShrub; note[size_t(t)] = "pás"; continue; }
 				if (o.h < 0.8 * L) { drop[size_t(t)] = 1; ++dShrub; continue; } // lower than wide: a shrub
+				if (o.h < 6.0 && !hangs && cone[size_t(t)] < coneMin && double(o.touch) > 0.02 * o.m) { drop[size_t(t)] = 1; ++dShrub; note[size_t(t)] = "krík"; continue; }
 				if (hangs) { unsure[size_t(t)] = 1; note[size_t(t)] = "spodok nenaskenovaný"; }
+				else if (cone[size_t(t)] < 0.7) { unsure[size_t(t)] = 1; note[size_t(t)] = "kmeň nevidno"; }
 			}
+		}
+		// a rejected foot with a real crown above it (a tree in a hedge, at a wall): kept, to be looked at
+		for (int t = 1; t <= next; ++t)
+		{
+			const int b = join[size_t(t)];
+			if (b == t || !drop[size_t(b)] || ob[size_t(t)].m < ob[size_t(b)].m || ob[size_t(t)].h < ob[size_t(b)].h + 1.0f) continue;
+			drop[size_t(b)] = 0; unsure[size_t(b)] = 1; note[size_t(b)] = "spojený s plotom / stenou?";
 		}
 		log << "Zamietnuté: tyče " << dPost << ", stavby " << dStruct << ", kríky " << dShrub << "; pripojené časti korún " << joined << "\n";
 		std::vector<int> fin(size_t(next) + 1, 0);
@@ -709,7 +1034,7 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 			R.trees.push_back(T);
 		}
 		for (int t = 1; t <= next; ++t) if (join[size_t(t)] != t) fin[size_t(t)] = fin[size_t(join[size_t(t)])];
-		if (getenv("TG_DEBUG")) for (int t = 1; t <= next; ++t) { const Obj& O = ob[size_t(t)]; const double A = O.xx / O.m - O.x * O.x, B = O.yy / O.m - O.y * O.y, C = O.xy / O.m - O.x * O.y, D = std::sqrt((A - B) * (A - B) / 4 + C * C); fprintf(stderr, "%d>%d drop %d L %.1f W %.1f fill %.2f lev %.2f in %.2f touch %.2f m %.0f h %.1f flat %.3f planar %.3f at %.1f %.1f\n", t, fin[size_t(t)], int(drop[size_t(t)]), 3.46 * std::sqrt(std::max(0.0, (A + B) / 2 + D)), 3.46 * std::sqrt(std::max(0.0, (A + B) / 2 - D)), fillLow[size_t(t)], level[size_t(t)], double(ob[size_t(t)].inside) / ob[size_t(t)].m, double(ob[size_t(t)].touch) / ob[size_t(t)].m, ob[size_t(t)].m, double(ob[size_t(t)].h), double(ob[size_t(t)].flatNb) / ob[size_t(t)].m, double(ob[size_t(t)].planar) / ob[size_t(t)].m, ob[size_t(t)].x, ob[size_t(t)].y); }
+		if (getenv("TG_DEBUG")) for (int t = 1; t <= next; ++t) { const Obj& O = ob[size_t(t)]; const double A = O.xx / O.m - O.x * O.x, B = O.yy / O.m - O.y * O.y, C = O.xy / O.m - O.x * O.y, D = std::sqrt((A - B) * (A - B) / 4 + C * C); fprintf(stderr, "%d>%d drop %d cone %.2f L %.1f W %.1f fill %.2f lev %.2f in %.2f touch %.2f m %.0f h %.1f flat %.3f planar %.3f at %.1f %.1f\n", t, fin[size_t(t)], int(drop[size_t(t)]), cone[size_t(t)], 3.46 * std::sqrt(std::max(0.0, (A + B) / 2 + D)), 3.46 * std::sqrt(std::max(0.0, (A + B) / 2 - D)), fillLow[size_t(t)], level[size_t(t)], double(ob[size_t(t)].inside) / ob[size_t(t)].m, double(ob[size_t(t)].touch) / ob[size_t(t)].m, ob[size_t(t)].m, double(ob[size_t(t)].h), double(ob[size_t(t)].flatNb) / ob[size_t(t)].m, double(ob[size_t(t)].planar) / ob[size_t(t)].m, ob[size_t(t)].x, ob[size_t(t)].y); }
 		for (size_t i = 0; i < n; ++i) if (nodeOf[i] >= 0) { R.treeId[i] = fin[size_t(lab[size_t(nodeOf[i])])]; R.structure[i] = flat[size_t(nodeOf[i])]; }
 		size_t ns = 0; for (auto& t : R.trees) ns += t.kind == K_STEM;
 		log << "Stromy " << R.trees.size() << " (z kmeňa " << ns << ", podľa vrcholu " << R.trees.size() - ns << ")\n";
