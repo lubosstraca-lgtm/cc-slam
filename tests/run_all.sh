@@ -62,8 +62,8 @@ build ghosts_file -I$H tests/ghosts/run_file.cpp $H/GhostCore.cpp $SK/Trajectory
 # TreeSeg (console app, needs data: built only)
 build treeseg_cli -I$T tests/treeseg/treeseg_cli.cpp $T/TreeSegCore.cpp $T/TreeSegDxf.cpp
 # TreeSeg V2 engine
-run treeseg2_synth -I$T2 -I$G tests/treeseg2/run_synth.cpp $T2/TreeSeg2Core.cpp $G/GroundCore.cpp
-build treeseg2_cli -I$T2 -I$G tests/treeseg2/treeseg2_cli.cpp $T2/TreeSeg2Core.cpp $G/GroundCore.cpp
+run treeseg2_synth -I$T2 -I$G tests/treeseg2/run_synth.cpp $T2/TreeSeg2Core.cpp $T2/TreeGrow.cpp $G/GroundCore.cpp
+build treeseg2_cli -I$T2 -I$G tests/treeseg2/treeseg2_cli.cpp $T2/TreeSeg2Core.cpp $T2/TreeGrow.cpp $G/GroundCore.cpp
 # SLAM panorámy (pano_check potrebuje dáta: len sa zostaví)
 run pano -I$P tests/pano/run_pano.cpp $P/PanoCore.cpp
 build pano_check -I$P tests/pano/pano_check.cpp $P/PanoCore.cpp

@@ -1,6 +1,7 @@
 #include "TreeSeg2Core.h"
 
 #include "GroundCore.h"
+#include "TreeGrow.h"
 #include "SymEigen3.h"
 
 #include <algorithm>
@@ -437,6 +438,7 @@ std::string flagText(uint32_t f)
 	add(F_STRUCTURE_LIKE, "rovné plochy (stavba?)");
 	add(F_HEIGHT_INCOMPLETE, "pri okraji dát");
 	add(F_DBH_IRREGULAR, "nepravidelný prierez");
+	add(F_SMALL, "malý / mladý strom");
 	add(F_STEM_PARTIAL, "kmeň zmeraný len vyššie");
 	add(F_CHECK, "skontrolovať");
 	return t;
@@ -518,6 +520,156 @@ Result detect(const float* xyz, size_t n, const Params& p, const Progress& progr
 		const std::vector<float>& hag = G.hag;
 		auto isGround = [&](size_t i) { return p.ground ? p.ground[i] != 0 : G.ground[i] != 0; };
 		log << "Terén: " << G.groundCount << " bodov\n";
+
+		if (p.grow)
+		{
+			std::vector<uint8_t> gr(n);
+			for (size_t i = 0; i < n; ++i) gr[i] = isGround(i);
+			treegrow::Params tp;
+			tp.minHeight = p.minHeightNoStem;
+			tp.minHeightStem = std::min(p.minHeightStem, p.minHeightNoStem);
+			tp.threads = p.threads;
+			const treegrow::Result T = treegrow::segment(xyz, n, hag.data(), gr.data(), tp, [&](const char* st, double f) { report(st, f); return true; });
+			if (!T.ok) { R.error = T.error; R.cancelled = T.error == "cancelled"; return R; }
+			log << T.log;
+			report("Kmene stromov", 0.9);
+			R.treeId = T.treeId;
+			R.hag = hag;
+			R.cls.assign(n, CLS_UNCLASSIFIED);
+			const size_t K = T.trees.size();
+			// points of the lowest 2.2 m of every tree near its base: DBH and foot
+			std::vector<std::vector<uint32_t>> foot(K);
+			std::vector<float> topH(K, 0.f);
+			std::vector<std::map<std::pair<int, int>, int>> cells(K);
+			R.trees.resize(K);
+			for (size_t i = 0; i < n; ++i)
+			{
+				if (gr[i]) { R.cls[i] = CLS_GROUND; continue; }
+				const int32_t t = T.treeId[i];
+				if (t <= 0) { if (!T.structure[i] && hag[i] > 0.2f && hag[i] < 5.f) R.cls[i] = CLS_UNDERSTORY; continue; }
+				R.cls[i] = CLS_CROWN;
+				const size_t k = size_t(t - 1);
+				++R.trees[k].points;
+				if (hag[i] < 3.0f && T.trees[k].kind == treegrow::K_STEM && std::hypot(xyz[3 * i] - T.trees[k].x, xyz[3 * i + 1] - T.trees[k].y) < 1.0) foot[k].push_back(uint32_t(i));
+			}
+			for (size_t i = 0; i < n; ++i) if (T.treeId[i] > 0) ++cells[size_t(T.treeId[i] - 1)][{int(std::floor(xyz[3 * i] / 0.25)), int(std::floor(xyz[3 * i + 1] / 0.25))}];
+			// slice by slice: the stem is followed from the foot up; every circle must continue the previous one
+			std::vector<std::vector<Arc>> chain(K);
+			std::vector<std::vector<std::vector<Arc>>> more(K); // further stems of a tree that forks below 1.3 m
+			parallelIdx(K, p.threads, [&](size_t k) {
+				if (T.trees[k].kind != treegrow::K_STEM) return;
+				auto circles = [&](double h, double x, double y, double reach, uint32_t seed) {
+					std::vector<Pt2> pts;
+					for (uint32_t i : foot[k]) if (std::fabs(hag[i] - h) < 0.09 && std::hypot(xyz[3 * i] - x, xyz[3 * i + 1] - y) < reach) pts.push_back({double(xyz[3 * i]), double(xyz[3 * i + 1])});
+					if (pts.size() > 1500) { std::vector<Pt2> t2; const size_t st = pts.size() / 1500 + 1; for (size_t q = 0; q < pts.size(); q += st) t2.push_back(pts[q]); pts.swap(t2); }
+					std::vector<CircleFit> f;
+					findCircles(pts, 0.6, uint32_t(k * 131) + seed, 4, f);
+					return f;
+				};
+				auto arcOf = [](const CircleFit& c, int q, double h) { Arc a; a.k = q; a.h = h; a.cx = c.cx; a.cy = c.cy; a.r = c.r; a.cov = c.cov; a.rms = c.rms; a.inl = std::min(1.0, c.cov / 360.0); return a; };
+				auto follow = [&](double px, double py, double pr, int from, int to, double reach, std::vector<Arc>& out) {
+					for (int q = from; q != to; q += to > from ? 1 : -1)
+					{
+						const double h = 0.3 + 0.15 * q;
+						const std::vector<CircleFit> f = circles(h, px, py, reach, uint32_t(q));
+						const CircleFit* best = nullptr; double bd = pr > 0 ? std::min(0.35, 0.10 + pr) : 0.35;
+						for (const CircleFit& c : f)
+						{
+							const double d = std::hypot(c.cx - px, c.cy - py) + (pr > 0 ? 1.5 * std::fabs(c.r - pr) : 0);
+							if (d < bd && (pr <= 0 || c.r < 1.5 * pr + 0.02)) { bd = d; best = &c; }
+						}
+						if (!best) continue;
+						out.push_back(arcOf(*best, q, h));
+						px = best->cx; py = best->cy; pr = best->r;
+					}
+				};
+				follow(T.trees[k].x, T.trees[k].y, 0, 0, 12, 0.75, chain[k]);
+				if (chain[k].size() < 3) return;
+				// other stems at breast height
+				const int qb = 7; const double hb = 0.3 + 0.15 * qb;
+				std::vector<std::vector<Arc>*> known{&chain[k]};
+				auto at = [&](const std::vector<Arc>& c) { const Arc* b2 = &c[0]; for (const Arc& q : c) if (std::fabs(q.h - hb) < std::fabs(b2->h - hb)) b2 = &q; return *b2; };
+				for (const CircleFit& c : circles(hb, T.trees[k].x, T.trees[k].y, 0.9, 77))
+				{
+					bool dup = c.r < 0.3 * at(chain[k]).r || c.r > 1.5 * at(chain[k]).r;
+					auto same = [&](const std::vector<Arc>& q) { const Arc a = at(q); return std::hypot(a.cx - c.cx, a.cy - c.cy) < 0.8 * (a.r + c.r); };
+					dup = dup || same(chain[k]);
+					for (auto& q : more[k]) dup = dup || same(q);
+					if (dup) continue;
+					std::vector<Arc> down, up;
+					follow(c.cx, c.cy, c.r, qb, 12, 0.5, up);
+					follow(c.cx, c.cy, c.r, qb - 1, -1, 0.5, down);
+					std::reverse(down.begin(), down.end());
+					down.insert(down.end(), up.begin(), up.end());
+					if (up.size() >= 3 && down.size() >= 6) more[k].push_back(down);
+				}
+			});
+			R.stems.clear();
+			size_t nd = 0, nc = 0, small = 0;
+			for (size_t k = 0; k < K; ++k)
+			{
+				Tree& t = R.trees[k];
+				const treegrow::Tree& g = T.trees[k];
+				t.id = g.id;
+				t.x = g.x; t.y = g.y; t.height = g.height; t.topX = g.x; t.topY = g.y;
+				t.posSigma = g.kind == treegrow::K_STEM ? 0.10 : 0.5;
+				t.crownArea = double(cells[k].size()) * 0.0625;
+				t.flags = F_OWN_TOP;
+				Stem st;
+				if (g.kind != treegrow::K_STEM) t.flags |= F_HIDDEN_STEM;
+				else if (chain[k].size() >= 3 && stemFromArcs(chain[k], G.dtm, st))
+				{
+					// foot: the lowest circle, not the axis extrapolated from above
+					const Arc& lo = chain[k].front();
+					st.x = lo.cx - st.ax * lo.h; st.y = lo.cy - st.ay * lo.h;
+					if (std::hypot(st.x - lo.cx, st.y - lo.cy) > 0.15) { st.x = lo.cx; st.y = lo.cy; }
+					t.x = st.x; t.y = st.y; t.posSigma = st.posSigma;
+					t.dbh = st.dbh; t.dbhSigma = st.dbhSigma;
+					t.flags |= F_STEM_MEASURED;
+					if (st.irregular) t.flags |= F_DBH_IRREGULAR;
+					st.tree = int(k);
+					t.stems = {int(R.stems.size())};
+					R.stems.push_back(st);
+					++nd;
+					for (auto& c : more[k])
+					{
+						Stem s2;
+						if (!stemFromArcs(c, G.dtm, s2) || s2.tiltDeg > 35) continue;
+						s2.tree = int(k);
+						t.stems.push_back(int(R.stems.size()));
+						R.stems.push_back(s2);
+						// equivalent DBH, position = mean of the bases weighted by the cross-section
+						const double A1 = t.dbh * t.dbh, A2 = s2.dbh * s2.dbh, d = std::sqrt(A1 + A2);
+						t.dbhSigma = std::sqrt(std::pow(t.dbh * t.dbhSigma, 2) + std::pow(s2.dbh * s2.dbhSigma, 2)) / d;
+						t.x = (t.x * A1 + s2.x * A2) / (A1 + A2); t.y = (t.y * A1 + s2.y * A2) / (A1 + A2);
+						t.dbh = d;
+						t.flags |= F_MULTI_STEM;
+					}
+				}
+				else if (!foot[k].empty())
+				{
+					double sx = 0, sy = 0, m = 0;
+					for (uint32_t i : foot[k]) if (hag[i] < 0.7f && std::hypot(xyz[3 * i] - g.x, xyz[3 * i + 1] - g.y) < 0.35) { sx += xyz[3 * i]; sy += xyz[3 * i + 1]; ++m; }
+					if (m > 5) { t.x = sx / m; t.y = sy / m; }
+				}
+				t.z = G.dtm.valid() ? G.dtm.height(t.x, t.y) : 0;
+				if ((t.dbh > 0 && t.dbh < p.minDbh) || (t.dbh <= 0 && t.height < 3.0)) { t.flags |= F_SMALL; ++small; }
+				t.score = g.kind == treegrow::K_STEM ? (t.dbh > 0 ? 0.9 : 0.7) : 0.55;
+				if (g.uncertain) t.score -= 0.25;
+				if (t.flags & F_DBH_IRREGULAR) t.score -= 0.1;
+				if (g.uncertain || t.score < 0.5) { t.flags |= F_CHECK; ++nc; }
+			}
+			for (size_t k = 0; k < K; ++k) if (!R.trees[k].stems.empty())
+			{
+				for (int si : R.trees[k].stems) { const Stem& st = R.stems[size_t(si)];
+				for (uint32_t i : foot[k]) if (std::hypot(xyz[3 * i] - st.xAt(hag[i]), xyz[3 * i + 1] - st.yAt(hag[i])) < 0.5 * st.dbh + 0.05) R.cls[i] = CLS_STEM; }
+			}
+			log << "DBH zmerané pri " << nd << " stromoch, malé / mladé " << small << ", na kontrolu " << nc << "\n";
+			report("Hotovo", 1);
+			R.log = log.str();
+			R.ok = true;
+			return R;
+		}
 
 		// ------------------------------------------------------------------ 2. stems from below
 		report("Kmene", 0);

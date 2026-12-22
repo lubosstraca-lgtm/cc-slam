@@ -13,6 +13,8 @@ if( PLUGIN_STANDARD_QTREESEGV2 )
 			${CMAKE_CURRENT_SOURCE_DIR}/src/qTreeSegV2.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/core/TreeSeg2Core.h
 			${CMAKE_CURRENT_SOURCE_DIR}/core/TreeSeg2Core.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/core/TreeGrow.h
+			${CMAKE_CURRENT_SOURCE_DIR}/core/TreeGrow.cpp
 			# terrain = the SLAM terrain engine (shared source)
 			${CMAKE_CURRENT_SOURCE_DIR}/../qSlamGround/core/GroundCore.h
 			${CMAKE_CURRENT_SOURCE_DIR}/../qSlamGround/core/GroundCore.cpp

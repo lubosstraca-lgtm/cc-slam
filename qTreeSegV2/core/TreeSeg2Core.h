@@ -46,6 +46,7 @@ enum Flag : uint32_t
 	F_HEIGHT_INCOMPLETE = 1u << 7, //!< the crown touches the edge of the data
 	F_DBH_IRREGULAR = 1u << 8,  //!< DBH circles disagree (ivy, buttress, doubled surface)
 	F_STEM_PARTIAL = 1u << 9,   //!< stem measured only higher up (DBH and position extrapolated)
+	F_SMALL = 1u << 10,         //!< DBH below Params::minDbh or lower than 3 m: young / small tree
 	F_CHECK = 1u << 31          //!< should be checked in the editor
 };
 
@@ -60,6 +61,10 @@ struct Params
 	double multiStemBase = 0.35; //!< (m) stems whose bases are closer = one multi-stem tree
 	double crownSaddle = 0.75;   //!< a top without a stem joins the neighbouring crown when the valley between them is above this fraction of the lower top
 	double structureMax = 0.35;  //!< fraction of planar voxels in a crown above which it looks like a structure
+	//! segmentation by growth from the stems (TreeGrow), measured stems only add the DBH
+	bool grow = true;
+	double minHeightStem = 1.4;  //!< (m) lowest tree with a clear stem
+	double minHeightNoStem = 3.0; //!< (m) lowest tree without a scanned stem
 	int threads = 0;
 	//! optional: per point 1 = terrain (e.g. Classification 2 from the SLAM terrain plugin); else computed
 	const uint8_t* ground = nullptr;

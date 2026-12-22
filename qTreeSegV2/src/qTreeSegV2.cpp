@@ -70,13 +70,13 @@ void profileDefaults(int profile, treeseg2::Params& p)
 	switch (profile)
 	{
 	case slamkit::PROFILE_FOREST:
-		p.hiddenMinHeight = 7.0;
+		p.minHeightNoStem = 3.0;
 		break;
 	case slamkit::PROFILE_GARDEN:
-		p.hiddenMinHeight = 6.0;
+		p.minHeightNoStem = 3.0;
 		break;
 	default: // built-up areas: hedges, kiosks and roofs make tops without stems
-		p.hiddenMinHeight = 8.0;
+		p.minHeightNoStem = 3.0;
 		break;
 	}
 }
@@ -94,8 +94,8 @@ bool settingsDialog(QWidget* parent, ccPointCloud* pc, Settings& s)
 	dlg.setWindowTitle("TreeSeg V2 – náhľad");
 	auto* v = new QVBoxLayout(&dlg);
 	auto* info = new QLabel(QString("Mračno: <b>%1</b> (%2 mil. bodov)<br>"
-	                                "<font color='#606060'>Náhľad V2 (krok 2 návrhu): kmene zdola, vrcholy zhora, párovanie, skóre spoľahlivosti. "
-	                                "Koruny susedných stromov sa delia zatiaľ len približne.</font>")
+	                                "<font color='#606060'>Nové jadro: kandidáti → kmeň → rast po konároch → stromy bez kmeňa podľa vrcholu → kontrola každého stromu. "
+	                                "Neisté stromy majú značku skontrolovať.</font>")
 	                            .arg(pc->getName())
 	                            .arg(double(pc->size()) / 1e6, 0, 'f', 1));
 	info->setWordWrap(true);
@@ -117,18 +117,21 @@ bool settingsDialog(QWidget* parent, ccPointCloud* pc, Settings& s)
 	auto* dbh = spin(2, 100, st.value("minDbh", d.minDbh * 100).toDouble(), 0, 1, " cm",
 	                 "Strom od tohto DBH (hrúbka kmeňa v 1,3 m). Viackmeňový strom podľa náhradného DBH √(Σ d²).\n"
 	                 "Tenšie kmene sú kroviny / podrast.");
-	auto* hidden = spin(3, 30, st.value("hiddenMinHeight", d.hiddenMinHeight).toDouble(), 1, 0.5, " m",
-	                    "Vrchol koruny bez nájdeného kmeňa je strom (poloha odhadnutá, na kontrolu) až od tejto výšky.\n"
-	                    "Nižšie vrcholy bez kmeňa sú kroviny, húštiny, živé ploty.");
+	auto* stemH = spin(1, 10, st.value("minHeightStem", d.minHeightStem).toDouble(), 1, 0.1, " m",
+	                   "Najnižší strom s jasne viditeľným kmeňom (mladé ovocné stromy majú 1,5–3 m).");
+	auto* hidden = spin(1, 30, st.value("minHeightNoStem", d.minHeightNoStem).toDouble(), 1, 0.5, " m",
+	                    "Strom, ktorému nevidno kmeň (husté ihličnany), oddelí sa podľa vrcholu.\n"
+	                    "Nižšie objekty bez kmeňa sú kroviny.");
 	auto* cell = spin(0.1, 1.0, st.value("chmCell", d.chmCell).toDouble(), 2, 0.05, " m", "Bunka modelu výšok korún (CHM)");
 	auto* profile = slamkit::profileCombo(pc, [&](int prof) {
 		treeseg2::Params q;
 		profileDefaults(prof, q);
-		hidden->setValue(q.hiddenMinHeight);
+		hidden->setValue(q.minHeightNoStem);
 	});
 	form->addRow("Profil zákazky:", profile);
 	form->addRow("Strom od DBH:", dbh);
-	form->addRow("Vrchol bez kmeňa od:", hidden);
+	form->addRow("Strom s kmeňom od výšky:", stemH);
+	form->addRow("Strom bez naskenovaného kmeňa od:", hidden);
 	form->addRow("Bunka CHM:", cell);
 	v->addLayout(form);
 
@@ -175,14 +178,16 @@ bool settingsDialog(QWidget* parent, ccPointCloud* pc, Settings& s)
 		return false;
 
 	s.p.minDbh = dbh->value() / 100.0;
-	s.p.hiddenMinHeight = hidden->value();
+	s.p.minHeightNoStem = hidden->value();
+	s.p.minHeightStem = stemH->value();
 	s.p.chmCell = cell->value();
 	s.useSlamGround = useGround->isChecked();
 	s.overwrite = overwrite->isChecked();
 	s.circles = circles->isChecked();
 	s.csv = csvEdit->text().trimmed();
 	st.setValue("minDbh", dbh->value());
-	st.setValue("hiddenMinHeight", hidden->value());
+	st.setValue("minHeightNoStem", hidden->value());
+	st.setValue("minHeightStem", stemH->value());
 	st.setValue("chmCell", cell->value());
 	st.setValue("useSlamGround", s.useSlamGround);
 	st.setValue("overwrite", s.overwrite);
@@ -317,7 +322,7 @@ void qTreeSegV2::doDetect()
 	pc->setMetaData("TreeSegV2.Date", QDateTime::currentDateTime().toString(Qt::ISODate));
 	pc->setMetaData("TreeSegV2.Params", QString("DBH %1 cm, top without stem from %2 m, CHM %3 m%4")
 	                                        .arg(s.p.minDbh * 100)
-	                                        .arg(s.p.hiddenMinHeight)
+	                                        .arg(s.p.minHeightNoStem)
 	                                        .arg(s.p.chmCell)
 	                                        .arg(s.p.ground ? ", SLAM terrain" : ""));
 	pc->prepareDisplayForRefresh();

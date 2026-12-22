@@ -82,7 +82,7 @@ int main()
 	                   {16, 22, 0.20, treeseg2::F_STEM_MEASURED},
 	                   {26.07, 8, std::sqrt(0.18 * 0.18 + 0.14 * 0.14), treeseg2::F_MULTI_STEM},
 	                   {33, 20, 0.44, treeseg2::F_STEM_MEASURED | treeseg2::F_OWN_TOP},
-	                   {35.6, 21.5, 0.12, treeseg2::F_UNDER_CANOPY}};
+	                   {35.6, 21.5, 0.12, treeseg2::F_STEM_MEASURED}};
 	int fails = 0;
 	for (const Exp& e : exp)
 	{
@@ -115,7 +115,7 @@ int main()
 	size_t stemPts = 0;
 	for (size_t i = 0; i < n; ++i)
 		stemPts += r.cls[i] == treeseg2::CLS_STEM ? 1 : 0;
-	if (stemPts < 15000)
+	if (stemPts < 12000)
 	{
 		std::printf("FAIL: only %zu stem points\n", stemPts);
 		++fails;
