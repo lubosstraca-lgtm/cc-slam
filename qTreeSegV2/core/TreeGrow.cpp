@@ -355,17 +355,19 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 			for (size_t q = 0; q < stems.size(); ++q) if (std::hypot(stems[q].x - c.x, stems[q].y - c.y) < 0.45) { same = int(q); break; }
 			if (same < 0)
 			{
-				size_t in = 0, ring = 0;
+				size_t in = 0, ring = 0, sec[12] = {};
 				for (int dx = -1; dx <= 1; ++dx) for (int dy = -1; dy <= 1; ++dy)
 				{
 					auto it = low.find(key3(fl(c.x) + dx, fl(c.y) + dy, 0));
-					if (it != low.end()) for (uint32_t i : it->second) { const double d = std::hypot(P[i].x - c.x, P[i].y - c.y); in += d < 0.35; ring += d >= 0.35 && d < 0.9; }
+					if (it != low.end()) for (uint32_t i : it->second) { const double d = std::hypot(P[i].x - c.x, P[i].y - c.y); in += d < 0.35; if (d >= 0.35 && d < 0.9) { ++ring; ++sec[size_t(int((std::atan2(P[i].y - c.y, P[i].x - c.x) + 3.14159265) * 1.90985)) % 12]; } }
 				}
 				double around = 0;
 				for (const auto& q : cand) if (std::hypot(q.x - c.x, q.y - c.y) < 1.2) around += q.m;
 				const bool clear = double(ring) < (c.h < p.minHeight ? 0.7 : 1.0) * double(in);          // a stem you can see
-				const bool dominant = c.m > 0.6 * around && c.h > 4.0;       // or one way that carries (almost) everything here
-				if (!clear && !dominant) { ++weak; continue; }
+				int open = 0; // directions with nothing in them: a neighbour on one side does not hide a stem, a hedge does
+				for (size_t q : sec) open += double(q) <= 0.02 * double(in);
+				const bool dominant = c.m > 0.6 * around && c.h > 3.5;       // or one way that carries (almost) everything here
+				if (!clear && !dominant && !(open >= 8 && c.h >= p.minHeight)) { ++weak; continue; }
 				stems.push_back({c.x, c.y, c.h, c.m});
 				same = int(stems.size()) - 1;
 			}
@@ -919,6 +921,23 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 				spread[size_t(t)] = r[r.size() * 8 / 10];
 			}
 		}
+		std::vector<uint8_t> cut(size_t(next) + 1, 0);
+		{
+			std::unordered_map<uint64_t, uint8_t> any; // 0.25 m cells with any point, ground included
+			for (size_t i = 0; i < n; ++i) any[key3(fl((xyz[3 * i] ) * 4), fl(xyz[3 * i + 1] * 4), 0)] = 1;
+			for (int t = S + 1; t <= next; ++t) if (ob[size_t(t)].m > 0)
+			{
+				bool e[24]; const Obj& o = ob[size_t(t)];
+				for (int k2 = 0; k2 < 24; ++k2)
+				{
+					e[k2] = true;
+					for (double r = 0.75; r <= 2.0 && e[k2]; r += 0.25) e[k2] = !any.count(key3(fl((o.tx + r * std::cos(k2 * 0.2618)) * 4), fl((o.ty + r * std::sin(k2 * 0.2618)) * 4), 0));
+				}
+				int best = 0;
+				for (int a = 0; a < 24; ++a) { int r = 0; while (r < 24 && e[(a + r) % 24]) ++r; best = std::max(best, r); }
+				cut[size_t(t)] = best >= 6 && best < 20 && cone[size_t(t)] < 0.45; // 90 degrees and more
+			}
+		}
 		// contacts between objects (strong = short edges)
 		std::map<std::pair<int, int>, int> touch, touchUp; // touchUp[a,b]: nodes of the upper part of a that touch b
 		std::vector<double> upper(size_t(next) + 1, 0);
@@ -938,6 +957,7 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 		std::iota(join.begin(), join.end(), 0);
 		std::vector<uint8_t> drop(size_t(next) + 1, 0), unsure(size_t(next) + 1, 0);
 		std::vector<std::string> note(size_t(next) + 1);
+		std::vector<uint8_t> strip(size_t(next) + 1, 0);
 		size_t dPost = 0, dStruct = 0, dShrub = 0, joined = 0;
 		for (int t = 1; t <= next; ++t)
 		{
@@ -949,6 +969,8 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 			const double L = 3.46 * std::sqrt(std::max(0.0, tr / 2 + dt)), W = 3.46 * std::sqrt(std::max(0.0, tr / 2 - dt));
 			const bool isStem = t <= S;
 			const bool small = o.h < p.minHeight;
+			// the edge of a roof, a ledge, a bench never belongs to a tree
+			if (!isStem && double(o.flatNb) + double(o.planar) + double(o.inside) > 0.3 * o.m && double(o.flatNb) + double(o.planar) > 0.05 * o.m) { drop[size_t(t)] = 1; ++dStruct; continue; }
 			// a fragment right next to a stem (or to a higher top) is a part of that tree
 			if (!isStem)
 			{
@@ -964,7 +986,9 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 				}
 				if (best) { join[size_t(t)] = best; ++joined; continue; }
 			}
-			if (small && (o.h < p.minHeightStem || (!isStem && (double(o.touch) > 0.02 * o.m || o.h < 0.9 * L)))) { drop[size_t(t)] = 1; ++dShrub; continue; }
+			// a young conifer in a row: it touches its neighbours, the cone tells it from a shrub
+			const bool youngCone = !isStem && cone[size_t(t)] > 0.9 && fillLow[size_t(t)] > 0.6 && o.m > 500 && o.h > 1.6 * L;
+			if (small && (o.h < p.minHeightStem || (!isStem && ((!youngCone && double(o.touch) > 0.02 * o.m) || o.h < 0.9 * L)))) { drop[size_t(t)] = 1; ++dShrub; continue; }
 			if (small && !isStem) { unsure[size_t(t)] = 1; note[size_t(t)] = "nízky, bez kmeňa"; }
 			if (L > 1.2 && W < 0.5 && W < 0.35 * L) { drop[size_t(t)] = 1; ++dStruct; note[size_t(t)] = "plot"; continue; }
 			const bool longish = L > 1.4 && (W < 0.6 * L || (!isStem && o.h < L));
@@ -973,7 +997,8 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 				const double lv = level[size_t(t)], fl2 = fillLow[size_t(t)], tch = double(o.touch) / o.m;
 				const double wall = (double(o.flatNb) + double(o.planar) + double(o.inside)) / o.m;
 				// a piece cut out of a hedge: level top, dense down to the ground and grown into its surroundings
-				if (o.h < 5.0 && tch > 0.24 && lv > 0.82 && fl2 > 0.32) { drop[size_t(t)] = 1; ++dShrub; note[size_t(t)] = "živý plot / húština"; continue; }
+				if (o.h < 5.0 && lv > 0.82 && ((tch > 0.24 && fl2 > 0.32) || (tch > 0.1 && fl2 > 0.5 && W < 0.35))) { drop[size_t(t)] = 1; ++dShrub; note[size_t(t)] = "živý plot / húština"; continue; }
+				if (!isStem && o.h < 4.0 && tch > 0.15 && fl2 > 0.55 && W < 0.58 * L) { drop[size_t(t)] = 1; ++dShrub; note[size_t(t)] = "živý plot / húština"; continue; }
 				if (o.h < 7.0 && L > 1.8 && L > 3.0 * W && lv > 0.85) { drop[size_t(t)] = 1; ++dShrub; note[size_t(t)] = "živý plot / húština"; continue; }
 				const double dens = o.m / (std::max(L, 0.3) * std::max(W, 0.3) * o.h), foot = spread[size_t(t)]; // voxels per m3
 				// a loose handful of twigs: neither a stem nor a dense small crown
@@ -984,7 +1009,12 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 				// a frame (swing, pergola): level top, legs apart
 				if (isStem && o.h < 3.2 && lv > 0.92 && foot > 0.3) { drop[size_t(t)] = 1; ++dStruct; continue; }
 				// posts, lamps, frames: the top is at one height, nothing tapers
-				if (isStem && W < 1.1 && lv > 0.94) { drop[size_t(t)] = 1; ++dStruct; continue; }
+				if (isStem && lv > 0.94 && W < 1.1 && !(tch < 0.01 && foot < 0.2 && W >= 0.35 && o.h < 4.0)) { drop[size_t(t)] = 1; ++dStruct; continue; }
+				if (!isStem && o.h < 3.2 && double(o.planar) > 0.05 * o.m) { drop[size_t(t)] = 1; ++dStruct; continue; }
+				// loose points high in the air
+				if (!isStem && double(o.low) < 0.01 * o.m && o.m < 400 && dens < 60) { drop[size_t(t)] = 1; ++dShrub; continue; }
+				// the rest of a tree cut off by the edge of the cloud: its top has nothing at all on one side
+				if (!isStem && cut[size_t(t)]) { drop[size_t(t)] = 1; ++dShrub; note[size_t(t)] = "odrezaná koruna na okraji mračna"; continue; }
 				// things of a building: partly under a roof and at flat surfaces
 				if (wall > 0.17 && lv > 0.7 && double(o.flatNb) + double(o.planar) > 0.03 * o.m) { drop[size_t(t)] = 1; ++dStruct; continue; }
 			}
@@ -1007,7 +1037,7 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 				}
 				for (auto it = touchUp.lower_bound({t, 0}); it != touchUp.end() && it->first.first == t; ++it)
 					if (it->first.second <= S && it->second > 0.1 * upper[size_t(t)] && ob[size_t(it->first.second)].h > o.h + 0.2) { best = it->first.second; bc = -1; }
-				if ((hangs && best && bc > 10) || bc < 0) { join[size_t(t)] = best; ++joined; continue; }
+				if ((hangs && best && bc > 10) || bc < 0) { join[size_t(t)] = best; if (double(o.low) > 0.1 * o.m && fillLow[size_t(t)] > 0.3) strip[size_t(t)] = 1; ++joined; continue; }
 				if (L > 3.0 * W && W < 2.0) { drop[size_t(t)] = 1; ++dShrub; note[size_t(t)] = "pás"; continue; }
 				if (o.h < 0.8 * L) { drop[size_t(t)] = 1; ++dShrub; continue; } // lower than wide: a shrub
 				if (o.h < 6.0 && !hangs && cone[size_t(t)] < coneMin && double(o.touch) > 0.02 * o.m) { drop[size_t(t)] = 1; ++dShrub; note[size_t(t)] = "krík"; continue; }
@@ -1019,10 +1049,47 @@ Result segment(const float* xyz, size_t n, const float* hag, const uint8_t* grou
 		for (int t = 1; t <= next; ++t)
 		{
 			const int b = join[size_t(t)];
-			if (b == t || !drop[size_t(b)] || ob[size_t(t)].m < ob[size_t(b)].m || ob[size_t(t)].h < ob[size_t(b)].h + 1.0f) continue;
+			if (b == t || !drop[size_t(b)] || ob[size_t(t)].m < ob[size_t(b)].m || ob[size_t(t)].h < ob[size_t(b)].h + 1.0f || level[size_t(t)] > 0.9) continue;
 			drop[size_t(b)] = 0; unsure[size_t(b)] = 1; note[size_t(b)] = "spojený s plotom / stenou?";
 		}
 		log << "Zamietnuté: tyče " << dPost << ", stavby " << dStruct << ", kríky " << dShrub << "; pripojené časti korún " << joined << "\n";
+		// a piece of a crown that came with the hedge under it: columns filled down to the ground stay behind up to the height of the hedge
+		for (int t = S + 1; t <= next; ++t) if (strip[size_t(t)])
+		{
+			struct Col { float top = 0; uint8_t bins = 0; std::vector<uint32_t> v; };
+			std::unordered_map<uint64_t, Col> col;
+			for (size_t i = 0; i < N; ++i) if (lab[i] == t)
+			{
+				Col& c = col[key3(fl(P[i].x * 4), fl(P[i].y * 4), 0)];
+				c.v.push_back(uint32_t(i)); c.top = std::max(c.top, P[i].h);
+				if (P[i].h > 0.3f && P[i].h < 1.5f) c.bins |= uint8_t(1 << int((P[i].h - 0.3f) / 0.4f));
+			}
+			std::vector<float> h;
+			for (auto& kv : col) { const int b = kv.second.bins; if (((b & 1) + ((b >> 1) & 1) + ((b >> 2) & 1)) >= 2) h.push_back(kv.second.top); }
+			if (h.empty()) continue;
+			std::nth_element(h.begin(), h.begin() + long(h.size() / 2), h.end());
+			const float ht = h[h.size() / 2] + 0.1f;
+			for (auto& kv : col) for (uint32_t i : kv.second.v) if (P[i].h < ht) lab[i] = 0;
+		}
+		// a small tree dense down to the ground (young conifer): the low branches that no top claimed
+		{
+			std::vector<uint32_t> st;
+			std::vector<double> R95(size_t(next) + 1, 0);
+			std::vector<std::vector<float>> rr(size_t(next) + 1);
+			for (size_t i = 0; i < N; ++i) { const int t = lab[i]; if (t > 0 && t <= S && !drop[size_t(t)] && ob[size_t(t)].h < 3.5f && fillLow[size_t(t)] > 0.6) { rr[size_t(t)].push_back(float(std::hypot(P[i].x - stems[size_t(t - 1)].x, P[i].y - stems[size_t(t - 1)].y))); st.push_back(uint32_t(i)); } }
+			for (int t = 1; t <= S; ++t) if (!rr[size_t(t)].empty()) { auto& r = rr[size_t(t)]; std::nth_element(r.begin(), r.begin() + long(r.size() * 95 / 100), r.end()); R95[size_t(t)] = r[r.size() * 95 / 100]; }
+			while (!st.empty())
+			{
+				const uint32_t a = st.back(); st.pop_back(); const int t = lab[a];
+				for (uint32_t e = g.start[a]; e < g.start[a + 1]; ++e)
+				{
+					const uint32_t b = g.to[e];
+					if (lab[b] || flat[b] || P[b].h < 0.2f || g.w[e] > 0.15f * 0.15f) continue;
+					if (std::hypot(P[b].x - stems[size_t(t - 1)].x, P[b].y - stems[size_t(t - 1)].y) > std::min(1.0, 1.4 * R95[size_t(t)])) continue;
+					lab[b] = t; st.push_back(b);
+				}
+			}
+		}
 		std::vector<int> fin(size_t(next) + 1, 0);
 		for (int t = 1; t <= next; ++t) if (!drop[size_t(t)] && join[size_t(t)] == t)
 		{

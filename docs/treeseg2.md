@@ -15,8 +15,11 @@ Samostatná DLL (`QTREESEGV2_PLUGIN`) vedľa TreeSeg (V1); V1 ostáva bez zmeny.
 6. **Dotýkajúce sa koruny** – vetvy sa medzi susedmi rozdelia ešte raz podľa cesty po dreve a vzdialenosti od vlastnej osi.
 7. **Druhá kontrola** – zhluk s dvoma vzdialenými vrcholmi alebo korunami stojacimi bokom sa rozdelí na dva stromy;
    pás plota pripojený ku kmeňu sa odreže.
-8. **Kontrola každého objektu** – vyradia sa stĺpy, rámy (hojdačka), veci v budove, kusy živého plota, riedky podrast.
-   Neisté ostanú so značkou *skontrolovať*.
+8. **Kontrola každého objektu** – vyradia sa stĺpy, rámy (hojdačka), veci v budove, kusy živého plota, riedky podrast
+   a zvyšky korún odrezaných okrajom mračna (ak nemajú kmeň). Neisté ostanú so značkou *skontrolovať*.
+
+**Tip:** mračno najprv orež na záujmové územie. Stromy na susedných pozemkoch sú naskenované riedko a z jednej strany,
+práve pri nich vzniká väčšina chýb.
 9. **Kmeň a DBH** – kruhy od päty nahor, **poloha = päta kmeňa**, **DBH v 1,3 m** ± presnosť, viackmeňový strom má
    náhradné DBH = √(Σ dᵢ²). DBH chýba, keď kmeň v mračne nevidno.
 
