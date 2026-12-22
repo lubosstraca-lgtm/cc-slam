@@ -115,6 +115,8 @@ void refineCircle(const std::vector<Pt2>& p, double& cx, double& cy, double& r)
 	}
 }
 
+constexpr int kMinCovered = 8; // 15-degree sectors on the circle: 120 degrees in all
+constexpr int kMinRun = 6;     // ... and 90 degrees in one piece
 double circleTol(double r)
 {
 	return std::min(0.03, std::max(0.012, 0.06 * r));
@@ -162,8 +164,8 @@ CircleFit evalCircle(const std::vector<Pt2>& pts, double cx, double cy, double r
 	f.cov = covered * 15.0;
 	f.inl = double(cnt);
 	// inside: relative to the inliers (a shrub has as many points inside as on the "circle")
-	const int minRun = r > 0.3 ? 8 : 6;
-	f.ok = cnt >= 10 && covered >= 8 && best >= minRun && double(inside) <= 0.15 * double(cnt) + 2;
+	const int minRun = r > 0.3 ? std::max(kMinRun, 8) : kMinRun;
+	f.ok = cnt >= 10 && covered >= kMinCovered && best >= minRun && double(inside) <= 0.15 * double(cnt) + 2;
 	return f;
 }
 
@@ -184,16 +186,18 @@ void findCircles(std::vector<Pt2> pts, double maxR, uint32_t seed, int maxCircle
 		double bestScore = 9;
 		double bx = 0, by = 0, br = 0;
 		std::vector<size_t> nb;
-		for (int it = 0; it < 250; ++it)
+		for (int it = 0; it < 400; ++it)
 		{
 			const Pt2& a = pts[rnd() % m];
-			// two more points within 2 * maxR of the first (tried at random)
+			// two more points near the first (tried at random): mostly within 0.45 m (stems up to ~1 m, a
+			// stem next to a fence or a hedge), sometimes within 2 * maxR (the thickest stems)
+			const double reach = (it % 5 == 4) ? 2 * maxR : std::min(0.45, 2 * maxR);
 			const Pt2* bc[2] = {nullptr, nullptr};
-			for (int t = 0, got = 0; t < 40 && got < 2; ++t)
+			for (int t = 0, got = 0; t < 60 && got < 2; ++t)
 			{
 				const Pt2& q = pts[rnd() % m];
 				const double d = std::hypot(q.x - a.x, q.y - a.y);
-				if (d > 0.02 && d < 2 * maxR && (got == 0 || std::hypot(q.x - bc[0]->x, q.y - bc[0]->y) > 0.02))
+				if (d > 0.02 && d < reach && (got == 0 || std::hypot(q.x - bc[0]->x, q.y - bc[0]->y) > 0.02))
 					bc[got++] = &q;
 			}
 			if (!bc[1])
@@ -757,6 +761,42 @@ Result detect(const float* xyz, size_t n, const Params& p, const Progress& progr
 				if (stemFromArcs(m.second, G.dtm, s))
 					R.stems.push_back(s);
 			}
+		}
+		// the same stem twice (a chain broken at a buttress or a branch, a half circle seen from one
+		// side next to the full one): axes closer than their radii -> keep the better measured one.
+		// A thick "stem" seen only on a small arc is not believed at all.
+		{
+			std::vector<uint8_t> dup(R.stems.size(), 0);
+			auto quality = [](const Stem& s) { return s.slices * s.coverage * (1.0 - std::min(0.9, s.rmsRel)); };
+			for (size_t a = 0; a < R.stems.size(); ++a)
+			{
+				const Stem& s = R.stems[a];
+				if (s.dbh > 0.6 && s.coverage < 180)
+					dup[a] = 1;
+			}
+			for (size_t a = 0; a < R.stems.size(); ++a)
+				for (size_t b = a + 1; b < R.stems.size(); ++b)
+				{
+					if (dup[a] || dup[b])
+						continue;
+					Stem &A_ = R.stems[a], &B_ = R.stems[b];
+					const double h = std::max(1.3, std::max(std::min(A_.hFrom, B_.hFrom), 0.0));
+					if (std::hypot(A_.xAt(h) - B_.xAt(h), A_.yAt(h) - B_.yAt(h)) >= 0.35 * (A_.dbh + B_.dbh))
+						continue;
+					const bool keepA = quality(A_) >= quality(B_);
+					Stem& keep = keepA ? A_ : B_;
+					const Stem& other = keepA ? B_ : A_;
+					keep.hFrom = std::min(keep.hFrom, other.hFrom);
+					keep.hTo = std::max(keep.hTo, other.hTo);
+					dup[keepA ? b : a] = 1;
+				}
+			std::vector<Stem> keep;
+			for (size_t a = 0; a < R.stems.size(); ++a)
+				if (!dup[a])
+					keep.push_back(R.stems[a]);
+			if (keep.size() < R.stems.size())
+				log << "Kmene nájdené dvakrát alebo nepravdepodobne hrubé: " << R.stems.size() - keep.size() << "\n";
+			R.stems.swap(keep);
 		}
 		// a "stem" starting above the lower part of another stem, next to its axis, is a fork / a
 		// leader above it (one stem, DBH below the fork), not a tree of its own
