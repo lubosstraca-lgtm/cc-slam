@@ -6,6 +6,7 @@
 #include "KeyGuard.h"
 #include "ScreenPick.h"
 #include "TraceV2.h"
+#include "WireNet.h"
 
 #include <ccOverlayDialog.h>
 
@@ -93,6 +94,12 @@ private:
 		};
 		std::vector<ForkMark> forks;
 		std::vector<std::vector<v2::Station>> branches;
+		// a wire found with all the others: what it is, its messenger, droppers and masts are known already
+		bool fromNet = false;
+		v2::NetKind kind = v2::NetKind::CONDUCTOR;
+		std::vector<v2::Station> upSt;
+		std::vector<v2::Dropper> drops;
+		std::vector<v2::WireMast> masts;
 	};
 
 	void onClick(int x, int y);
@@ -144,6 +151,25 @@ private:
 	void wireClick(const edgecore::Vertex& P);
 	bool extendWire(const edgecore::Vertex& P); //!< a click ahead of an end of the wire: it goes on from there
 	ccHObject* commitWire(QString& layer, QString& report);
+	void setFollowing(v2::WireTpl& T) const; //!< how a crossing is handled (the choice in the panel)
+	// all the wires at once: found, looked over (some left out, split, joined, their kind changed), saved
+	struct Net
+	{
+		bool active = false;
+		std::vector<v2::NetWire> wires;
+		std::vector<char> on;
+	};
+	void findAllWires();
+	void netClick(const edgecore::Vertex& P);
+	bool netKey(int key);              //!< false: not a key of this mode
+	void netAdd(const edgecore::Vertex& P); //!< a wire that was not found: followed from the click
+	void netSplit();                   //!< S: at the clicked place
+	void netJoin(int other);           //!< J: the selected one with `other`, by their nearest ends
+	void netSave();
+	void netChanged(const QString& msg = QString());
+	int netNearest(const edgecore::Vertex& P, double& dist, size_t* station = nullptr) const;
+	void previewNet();
+	QString netSummary() const;
 	//! supports (from the masts when given, else the kinks) with the ones set by hand
 	v2::WireShape wireShapeCur(const std::vector<v2::Station>& st, const std::vector<v2::WireMast>* masts = nullptr) const;
 	void showFork(bool atFront);   //!< the wire stopped at a fork: its branches offered (1..4)
@@ -196,7 +222,14 @@ private:
 
 	Current m_cur;
 	std::vector<Current> m_undo;          //!< states of the current line before each change
-	std::vector<unsigned> m_done;         //!< committed holders (Backspace removes the last one)
+	//! what was committed at once (Backspace removes the last one), with the counts before it
+	struct Done
+	{
+		std::vector<unsigned> ids;
+		size_t poles = 0;
+		int rows = 0;
+	};
+	std::vector<Done> m_done;
 	int m_stage = 0;                      //!< 0 first click, 1 second click, 2 line active
 	int m_editMode = 0;                   //!< 0 auto, 1 stepping, 2 manual (vertices by hand), 3 editing
 	int m_sel = -1;                       //!< selected vertex (editing)
@@ -207,6 +240,12 @@ private:
 	bool m_forkFront = true;
 	v2::WireFork m_fork;
 	bool m_pickUp = false;                   //!< L: the next click is the messenger
+	Net m_net;                               //!< all the wires, being looked over
+	std::vector<Net> m_netUndo;
+	int m_netSel = -1;                       //!< the clicked wire ...
+	edgecore::Vertex m_netAt{0, 0, 0};       //!< ... and where
+	bool m_netJoin = false;                  //!< J: the next click is the wire to join with
+	bool m_netEsc = false;                   //!< Esc pressed once
 	bool m_activeFront = true;            //!< the end the arrows and manual vertices work at
 	edgecore::Vertex m_first{0, 0, 0};
 	unsigned m_groupID = 0;
@@ -254,7 +293,9 @@ private:
 	QCheckBox* m_wDroppers = nullptr;
 	QCheckBox* m_wPoles = nullptr;
 	QCheckBox* m_wHeight = nullptr;
-	QCheckBox* m_wForks = nullptr;
+	QComboBox* m_wForks = nullptr;       //!< at a crossing: 0 passes by itself, 1 always stops, 2 never stops
+	QDoubleSpinBox* m_netMin = nullptr;    //!< all wires: the shortest one
+	QDoubleSpinBox* m_netHeight = nullptr; //!< all wires: above the ground
 	QComboBox* m_wOut = nullptr;
 	QDoubleSpinBox* m_wSpacing = nullptr;
 	class QTableWidget* m_wTable = nullptr;

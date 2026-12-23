@@ -1,4 +1,5 @@
 #include "TraceV2.h"
+#include "WireNet.h"
 
 #include "SymEigen3.h"
 
@@ -933,13 +934,13 @@ void smoothStations(std::vector<Station>& st)
 	auto sameRun = [&](size_t a, size_t b) {
 		const size_t lo = std::min(a, b), hi = std::max(a, b);
 		for (size_t k = lo + 1; k <= hi; ++k)
-			if (st[k].piece != st[lo].piece || st[k].bridged || st[k].manual)
+			if (st[k].piece != st[lo].piece || st[k].bridged || st[k].manual || (st[k].kink && k < hi))
 				return false;
 		return !st[lo].manual;
 	};
 	for (size_t k = 0; k < n; ++k)
 	{
-		if (st[k].manual)
+		if (st[k].manual || st[k].kink)
 			continue;
 		if (st[k].bridged && k + 1 < n && !sameRun(k, k + 1))
 			continue;
@@ -3417,6 +3418,130 @@ WireTpl learnWire(const PointSource& src, const Vertex& click, const WireParams&
 	return T;
 }
 
+namespace
+{
+// ---- WireTpl::memory: the same editing with followWire (WireNet.h)
+
+double lengthOf(const std::vector<Station>& st)
+{
+	double L = 0;
+	for (size_t k = 1; k < st.size(); ++k)
+		L += norm(sub(st[k].pos, st[k - 1].pos));
+	return L;
+}
+
+Result traceMemory(const PointSource& src, const WireTpl& T, const WireParams& wp)
+{
+	Result R;
+	Station s0;
+	s0.pos = T.at, s0.dir = T.dir;
+	s0.conf = 1;
+	s0.w[0] = 1;
+	R.st = {s0};
+	R.stopFront = followWire(src, T, R.st, T.dir, wp);
+	R.stopBack = "start";
+	if (wp.both)
+	{
+		reverseStations(R.st);
+		R.stopBack = followWire(src, T, R.st, mul(T.dir, -1), wp);
+		reverseStations(R.st);
+	}
+	if (wp.smooth)
+		smoothStations(R.st);
+	R.measured = R.st.size();
+	R.ok = R.st.size() >= 2;
+	if (!R.ok)
+		R.error = "too short";
+	R.length = lengthOf(R.st);
+	return R;
+}
+
+bool advanceMemory(const PointSource& src, const WireTpl& T, std::vector<Station>& st, bool atFront, const WireParams& wp, std::string& why)
+{
+	if (st.empty())
+	{
+		why = "no line";
+		return false;
+	}
+	const size_t before = st.size();
+	if (!atFront)
+		reverseStations(st);
+	why = followWire(src, T, st, st.back().dir, wp);
+	if (!atFront)
+		reverseStations(st);
+	return st.size() > before;
+}
+
+//! the wire goes through the click and is followed again from there; where it comes back to the old
+//! stations, those stay
+bool correctMemory(const PointSource& src, const WireTpl& T, std::vector<Station>& st, const Vertex& click, bool towardFront, const WireParams& wp, std::string& why)
+{
+	if (st.size() < 2)
+	{
+		why = "too short";
+		return false;
+	}
+	const WireTpl C = learnWire(src, click, wp);
+	if (!C.ok)
+	{
+		why = C.error == "not a wire" ? "the click does not match the line" : C.error;
+		return false;
+	}
+	std::vector<Station> work = st;
+	if (!towardFront)
+		reverseStations(work);
+	size_t k = 0;
+	for (size_t j = 1; j < work.size(); ++j)
+		if (sideStep(work[j].pos, click) < sideStep(work[k].pos, click))
+			k = j;
+	const Vertex along = work[k].dir;
+	Station s0 = work[k];
+	s0.pos = C.at;
+	s0.dir = dot(C.dir, along) < 0 ? mul(C.dir, -1) : C.dir;
+	s0.conf = 1;
+	s0.bridged = s0.manual = s0.doubt = false;
+	s0.sharp = 1;
+	// off the old stations: the stretch before the click may be wrong as well, nothing is predicted from it
+	s0.kink = k > 0 && norm(sub(work[k].pos, C.at)) > 0.05;
+	std::vector<Station> neu(work.begin(), work.begin() + std::ptrdiff_t(k));
+	neu.push_back(s0);
+	WireParams q = wp;
+	q.maxStations = -1;
+	why = followWire(src, T, neu, s0.dir, q);
+	auto near = [&](const Vertex& a, size_t& at) {
+		double best = 1e300;
+		for (size_t j = k + 1; j < work.size(); ++j)
+		{
+			const double d = norm(sub(work[j].pos, a));
+			if (d < best)
+				best = d, at = j;
+		}
+		if (best > 1.0 || at + 1 >= work.size())
+			return false;
+		const Vertex u = unit(sub(work[at + 1].pos, work[at].pos)), r = sub(a, work[at].pos);
+		return norm(sub(r, mul(u, dot(r, u)))) < 0.02;
+	};
+	size_t run = 0;
+	for (size_t j = k + 1; j < neu.size(); ++j)
+	{
+		size_t at = 0;
+		run = near(neu[j].pos, at) ? run + 1 : 0;
+		if (run < 3)
+			continue;
+		while (at < work.size() && dot(sub(work[at].pos, neu[j].pos), neu[j].dir) < 0.1)
+			++at;
+		neu.resize(j + 1);
+		neu.insert(neu.end(), work.begin() + std::ptrdiff_t(at), work.end());
+		why = "rejoined";
+		break;
+	}
+	if (!towardFront)
+		reverseStations(neu);
+	st = std::move(neu);
+	return true;
+}
+} // namespace
+
 Result traceWire(const PointSource& src, WireTpl& T, const WireParams& wp)
 {
 	Result R;
@@ -3425,6 +3550,8 @@ Result traceWire(const PointSource& src, WireTpl& T, const WireParams& wp)
 		R.error = T.error.empty() ? "not a wire" : T.error;
 		return R;
 	}
+	if (T.memory)
+		return traceMemory(src, T, wp);
 	const Params p = wireLineParams(wp);
 	Side S;
 	std::string why;
@@ -3505,11 +3632,15 @@ Result traceWire(const PointSource& src, WireTpl& T, const WireParams& wp)
 
 bool advanceWire(const PointSource& src, WireTpl& T, std::vector<Station>& st, bool atFront, const WireParams& wp, std::string& why)
 {
+	if (T.memory)
+		return advanceMemory(src, T, st, atFront, wp, why);
 	return advanceG(wireSides(src, T), st, atFront, wireLineParams(wp), why);
 }
 
 bool correctWireAt(const PointSource& src, WireTpl& T, std::vector<Station>& st, const Vertex& click, bool towardFront, const WireParams& wp, std::string& why)
 {
+	if (T.memory)
+		return correctMemory(src, T, st, click, towardFront, wp, why);
 	return correctAtG(wireSides(src, T), st, click, towardFront, wireLineParams(wp), why);
 }
 
@@ -3521,6 +3652,16 @@ std::vector<CornerOption> wireCornerOptions(const PointSource& src, const WireTp
 
 bool takeWireCorner(const PointSource& src, WireTpl& T, std::vector<Station>& st, bool atFront, const CornerOption& o, const WireParams& wp, std::string& why)
 {
+	if (T.memory)
+	{
+		Params p = wireLineParams(wp);
+		p.maxStations = 0;
+		(atFront ? st.back() : st.front()).kink = true;
+		if (!takeCornerG(wireSides(src, T), st, atFront, o, p, why))
+			return false;
+		advanceMemory(src, T, st, atFront, wp, why);
+		return true;
+	}
 	return takeCornerG(wireSides(src, T), st, atFront, o, wireLineParams(wp), why);
 }
 
@@ -4419,6 +4560,8 @@ bool takeWireBranch(const PointSource& src, WireTpl& T, std::vector<Station>& st
 		why = "no branch";
 		return false;
 	}
+	if (T.memory)
+		(atFront ? st.back() : st.front()).kink = true;
 	const Station E = atFront ? st.back() : st.front();
 	std::vector<Station> add2;
 	Vertex prev = E.pos;

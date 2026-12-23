@@ -7,6 +7,7 @@
 #include "ArcMeta.h"
 #include "ProfileEditor.h"
 #include "ProfileView.h"
+#include "RunProgress.h"
 
 // CloudCompare
 #include <ccGLWindowInterface.h>
@@ -49,8 +50,13 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <stdexcept>
+#include <thread>
 
 using edgecore::Vertex;
 
@@ -159,6 +165,52 @@ std::vector<std::vector<v2::Station>> stationPieces(const std::vector<v2::Statio
 		out.back().push_back(st[k]);
 	}
 	return out;
+}
+} // namespace
+
+namespace
+{
+QString netKindName(v2::NetKind k)
+{
+	switch (k)
+	{
+	case v2::NetKind::CONTACT:
+		return QString::fromUtf8("Trolej");
+	case v2::NetKind::MESSENGER:
+		return QString::fromUtf8("Nosné lano");
+	case v2::NetKind::STITCH:
+		return QString::fromUtf8("Pomocné lano");
+	default:
+		return QString::fromUtf8("Vodič");
+	}
+}
+QString netLayer(v2::NetKind k)
+{
+	switch (k)
+	{
+	case v2::NetKind::CONTACT:
+		return QStringLiteral("TROLEJ");
+	case v2::NetKind::MESSENGER:
+		return QStringLiteral("NOSNE_LANO");
+	case v2::NetKind::STITCH:
+		return QStringLiteral("POMOCNE_LANO");
+	default:
+		return QStringLiteral("VEDENIE");
+	}
+}
+ccColor::Rgba netColor(v2::NetKind k)
+{
+	switch (k)
+	{
+	case v2::NetKind::CONTACT:
+		return ccColor::Rgba(255, 140, 0, 255);
+	case v2::NetKind::MESSENGER:
+		return ccColor::Rgba(60, 170, 255, 255);
+	case v2::NetKind::STITCH:
+		return ccColor::Rgba(210, 90, 230, 255);
+	default:
+		return ccColor::Rgba(250, 220, 40, 255);
+	}
 }
 } // namespace
 
@@ -331,6 +383,22 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 		auto* f = new QFormLayout(m_wireBox);
 		f->setContentsMargins(0, 0, 0, 0);
 		f->setLabelAlignment(Qt::AlignRight);
+		auto* all = new QPushButton(QString::fromUtf8("Nájsť všetky vodiče"));
+		all->setToolTip(QString::fromUtf8("V celom mračne sa nájdu všetky vodiče naraz a rozlíšia sa: trolej, nosné lano, pomocné lano pri podpere, vodič.\n"
+		                                  "Potom ich prezrieš: klik = vyber, X = vynechať / vrátiť, T = iný druh, S = rozdeliť, J = spojiť s ďalším,\n"
+		                                  "klik na nenájdený vodič = pridať. Enter = uložiť všetky."));
+		all->setFocusPolicy(Qt::NoFocus);
+		connect(all, &QPushButton::clicked, this, [this] { findAllWires(); });
+		f->addRow(all);
+		auto* arow = new QHBoxLayout;
+		m_netMin = spin(3.0, 200.0, 10.0, 0, 1.0, " m", QString::fromUtf8("Kratšie kusy sa vynechajú (hrany konštrukcií, brány). Pomocné laná pri podperách stačia o pätinu kratšie."));
+		m_netHeight = spin(1.0, 30.0, 3.5, 1, 0.5, " m", QString::fromUtf8("Hľadá sa len od tejto výšky nad terénom."));
+		arow->addWidget(new QLabel(QString::fromUtf8("od dĺžky")));
+		arow->addWidget(m_netMin);
+		arow->addWidget(new QLabel(QString::fromUtf8("a výšky")));
+		arow->addWidget(m_netHeight);
+		arow->addStretch();
+		f->addRow(arow);
 		m_wAbove = new QCheckBox(QString::fromUtf8("Trolej: aj nosné lano nad ním"));
 		m_wAbove->setToolTip(QString::fromUtf8("Nad kliknutým vodičom (0,3–2,5 m) sa hľadá ďalší vodič – nosné lano reťazovky.\n"
 		                                       "Ak sa nájde, kliknutý vodič sa uloží ako TROLEJ a lano ako NOSNE_LANO."));
@@ -361,11 +429,20 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 		m_wHeight = new QCheckBox(QString::fromUtf8("Výška nad terénom (podpery, najnižšie body polí)"));
 		m_wHeight->setToolTip(QString::fromUtf8("Pod vodičom sa nájde najnižší bod (stĺpec ±25 cm) – výška vodiča nad terénom / koľajou."));
 		f->addRow(m_wHeight);
-		m_wForks = new QCheckBox(QString::fromUtf8("Zastaviť pri krížení / rozdvojení"));
-		m_wForks->setToolTip(QString::fromUtf8("Keď sa k vodiču priblíži iný vodič (do 0,6 m) – kríženie, prekrytie, odbočenie k ukotveniu –\n"
-		                                       "sledovanie zastane a ponúkne: 1 / 2 = ktorou vetvou ďalej, 3 = obe, 4 = stredom (kým idú spolu).\n"
-		                                       "Miesto sa uloží do vrstvy KRIZENIE a do CSV."));
-		f->addRow(m_wForks);
+		m_wForks = new QComboBox;
+		m_wForks->addItem(QString::fromUtf8("Prejsť samo (nové)"));
+		m_wForks->addItem(QString::fromUtf8("Vždy zastaviť (doterajšie)"));
+		m_wForks->addItem(QString::fromUtf8("Nezastavovať (doterajšie)"));
+		m_wForks->setToolTip(QString::fromUtf8("Čo robiť, keď sa k vodiču priblíži iný vodič (do 0,6 m): kríženie, prekrytie, odbočenie k ukotveniu.\n"
+		                                       " • Prejsť samo (nové): smer sa určuje z posledných 8 m vodiča, preto ho iný vodič neodtiahne. Pýta sa len tam,\n"
+		                                       "   kde sa vodič láme a dve pokračovania sú približne rovnako dobré.\n"
+		                                       " • Vždy zastaviť: doterajšie sledovanie krok po kroku, pri každom inom vodiči sa zastaví a ponúkne vetvy.\n"
+		                                       " • Nezastavovať: doterajšie sledovanie bez zastavenia (pri podpere môže prejsť na pomocné lano).\n"
+		                                       "Pri otázke: 1 / 2 / 3 = ktorou vetvou ďalej, 4 = obe, 5 = stredom, kým idú spolu.\n"
+		                                       "Miesto sa uloží do vrstvy KRIZENIE a do CSV. Krok a min. zhoda platia len pre doterajšie sledovanie."));
+		m_wForks->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+		m_wForks->setMinimumContentsLength(28);
+		f->addRow(QString::fromUtf8("Pri krížení:"), m_wForks);
 		m_wOut = new QComboBox;
 		m_wOut->addItem(QString::fromUtf8("Skutočný tvar, tolerancia 1 cm"));
 		m_wOut->addItem(QString::fromUtf8("Skutočný tvar, bod každých …"));
@@ -522,11 +599,20 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	m_info->setWordWrap(true);
 	m_info->setTextFormat(Qt::RichText);
 	m_info->setMinimumWidth(330);
-	v->addWidget(m_info);
 	m_result = new QLabel;
 	m_result->setWordWrap(true);
 	m_result->setTextFormat(Qt::RichText);
-	v->addWidget(m_result);
+	if (wire)
+	{
+		// the wires have a long panel: what to do next must be seen without scrolling
+		v->insertWidget(3, m_info);
+		v->insertWidget(4, m_result);
+	}
+	else
+	{
+		v->addWidget(m_info);
+		v->addWidget(m_result);
+	}
 
 	auto* br = new QHBoxLayout;
 	auto* bOk = new QPushButton(QString::fromUtf8("Uložiť (Enter)"));
@@ -540,7 +626,7 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	                                           "Esc = zahodiť, Backspace = späť, medzerník = pauza (kliky nesledujú).")
 	                       : QString::fromUtf8("2 kliky na líniu (smer = od 1. k 2.) → sleduje sa. Klik za koncom = pokračovať (len ak tam línia sedí). "
 	                                           "Enter = uložiť, Esc = zahodiť, Backspace = späť, medzerník = pauza (kliky nesledujú).")));
-	connect(bOk, &QPushButton::clicked, this, &TraceV2Tool::commit);
+	connect(bOk, &QPushButton::clicked, this, [this]() { onShortcut(Qt::Key_Return); });
 	connect(bNo, &QPushButton::clicked, this, [this]() { onShortcut(Qt::Key_Escape); });
 	connect(bUndo, &QPushButton::clicked, this, [this]() { onShortcut(Qt::Key_Backspace); });
 	connect(bClose, &QPushButton::clicked, this, [this]() { stop(true); });
@@ -564,7 +650,7 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	addOverriddenShortcut(Qt::Key_Backspace);
 	for (int k : {int(Qt::Key_Up), int(Qt::Key_Down), int(Qt::Key_Tab), int(Qt::Key_A), int(Qt::Key_K), int(Qt::Key_M), int(Qt::Key_U), int(Qt::Key_Left),
 	              int(Qt::Key_Right), int(Qt::Key_Delete), int(Qt::Key_S), int(Qt::Key_X), int(Qt::Key_N), int(Qt::Key_V), int(Qt::Key_R), int(Qt::Key_1),
-	              int(Qt::Key_2), int(Qt::Key_3), int(Qt::Key_4), int(Qt::Key_5), int(Qt::Key_L), int(Qt::Key_P)})
+	              int(Qt::Key_2), int(Qt::Key_3), int(Qt::Key_4), int(Qt::Key_5), int(Qt::Key_L), int(Qt::Key_P), int(Qt::Key_T), int(Qt::Key_J)})
 		addOverriddenShortcut(Qt::Key(k));
 	connect(this, &ccOverlayDialog::shortcutTriggered, this, &TraceV2Tool::onShortcut);
 	// CloudCompare passes the overridden keys only when they reach a top-level window: the arrows never do
@@ -635,7 +721,9 @@ void TraceV2Tool::loadSettings()
 	m_wReach->setValue(s.value("wireReach", 12.0).toDouble());
 	m_wHeight->setChecked(s.value("wireHeight", true).toBool());
 	m_wRadius->setValue(s.value("wireRadius", 0.0).toDouble());
-	m_wForks->setChecked(s.value("wireForks", true).toBool());
+	m_wForks->setCurrentIndex(std::clamp(s.value("wireCrossing", 0).toInt(), 0, 2));
+	m_netMin->setValue(s.value("netMinLength", 10.0).toDouble());
+	m_netHeight->setValue(s.value("netMinHeight", 3.5).toDouble());
 	m_wOut->setCurrentIndex(std::clamp(s.value("wireOut", 0).toInt(), 0, 2));
 	m_wSpacing->setValue(s.value("wireSpacing", 5.0).toDouble());
 	m_wSpacing->setEnabled(m_wOut->currentIndex() == 1);
@@ -675,7 +763,9 @@ void TraceV2Tool::saveSettings() const
 	s.setValue("wireReach", m_wReach->value());
 	s.setValue("wireHeight", m_wHeight->isChecked());
 	s.setValue("wireRadius", m_wRadius->value());
-	s.setValue("wireForks", m_wForks->isChecked());
+	s.setValue("wireCrossing", m_wForks->currentIndex());
+	s.setValue("netMinLength", m_netMin->value());
+	s.setValue("netMinHeight", m_netHeight->value());
 	s.setValue("wireOut", m_wOut->currentIndex());
 	s.setValue("wireSpacing", m_wSpacing->value());
 	s.setValue("tol", m_tol->value());
@@ -798,6 +888,9 @@ void TraceV2Tool::setCloud(ccPointCloud* pc)
 {
 	if (pc != m_cloud)
 	{
+		m_net = Net();
+		m_netUndo.clear();
+		m_netSel = -1;
 		discard();
 		m_groupID = 0;
 		m_done.clear();
@@ -848,7 +941,7 @@ bool TraceV2Tool::start()
 		QSet<int> keys{int(Qt::Key_Escape), int(Qt::Key_Return), int(Qt::Key_Enter), int(Qt::Key_Backspace), int(Qt::Key_Space)};
 		for (int k : {int(Qt::Key_Up), int(Qt::Key_Down), int(Qt::Key_Tab), int(Qt::Key_A), int(Qt::Key_K), int(Qt::Key_M), int(Qt::Key_U), int(Qt::Key_Left),
 		              int(Qt::Key_Right), int(Qt::Key_Delete), int(Qt::Key_S), int(Qt::Key_X), int(Qt::Key_N), int(Qt::Key_V), int(Qt::Key_R), int(Qt::Key_1),
-		              int(Qt::Key_2), int(Qt::Key_3), int(Qt::Key_4), int(Qt::Key_5), int(Qt::Key_L), int(Qt::Key_P)})
+		              int(Qt::Key_2), int(Qt::Key_3), int(Qt::Key_4), int(Qt::Key_5), int(Qt::Key_L), int(Qt::Key_P), int(Qt::Key_T), int(Qt::Key_J)})
 			keys.insert(k);
 		m_keyCatch->engage(keys, [this](int k) { onShortcut(k); });
 	}
@@ -863,6 +956,12 @@ void TraceV2Tool::stop(bool accepted)
 		setPaused(false);
 	saveSettings();
 	m_delGuard.release();
+	if (m_net.active)
+	{
+		m_net = Net();
+		m_netUndo.clear();
+		m_netSel = -1;
+	}
 	if (m_cur.active)
 		commit(); // closing keeps the line being traced (as Enter)
 	clearPreview();
@@ -937,6 +1036,11 @@ void TraceV2Tool::onClick(int x, int y)
 
 void TraceV2Tool::handlePoint(const Vertex& P)
 {
+	if (m_net.active)
+	{
+		netClick(P);
+		return;
+	}
 	const bool profile = what() == W_PROFILE;
 	m_corners.clear();
 	m_forkOn = false;
@@ -1018,6 +1122,11 @@ void TraceV2Tool::onShortcut(int key)
 	if (key == Qt::Key_Space)
 	{
 		setPaused(!m_paused);
+		return;
+	}
+	if (m_net.active)
+	{
+		netKey(key);
 		return;
 	}
 	if (m_forkOn && key >= Qt::Key_1 && key <= Qt::Key_5)
@@ -1585,6 +1694,12 @@ v2::WireParams TraceV2Tool::wireParams() const
 	return wp;
 }
 
+void TraceV2Tool::setFollowing(v2::WireTpl& T) const
+{
+	T.memory = m_wForks->currentIndex() == 0;
+	T.forks = m_wForks->currentIndex() == 1;
+}
+
 void TraceV2Tool::startWire(const Vertex& P)
 {
 	edgecore::PointSource* src = source();
@@ -1593,7 +1708,7 @@ void TraceV2Tool::startWire(const Vertex& P)
 	v2::WireParams wp = wireParams();
 	QApplication::setOverrideCursor(Qt::WaitCursor);
 	v2::WireTpl T = v2::learnWire(*src, P, wp);
-	T.forks = m_wForks->isChecked();
+	setFollowing(T);
 	v2::Result R;
 	if (T.ok)
 	{
@@ -1667,7 +1782,7 @@ bool TraceV2Tool::extendWire(const Vertex& P)
 	wp.both = true;
 	QApplication::setOverrideCursor(Qt::WaitCursor);
 	v2::WireTpl T = v2::learnWire(*src, P, wp);
-	T.forks = m_wForks->isChecked();
+	setFollowing(T);
 	v2::Result N;
 	if (T.ok)
 		N = v2::traceWire(*src, T, wp);
@@ -1880,9 +1995,16 @@ void TraceV2Tool::showFork(bool atFront)
 	const QString kind = m_fork.crossing ? QString::fromUtf8("Kríženie") : QString::fromUtf8("Rozdvojenie / pripojenie");
 	if (m_fork.branches.empty())
 	{
+		// nothing goes on from here: not a crossing but the end of the wire (the cloud's edge, an anchor)
 		m_forkOn = false;
+		(atFront ? m_cur.line.stopFront : m_cur.line.stopBack) = "wire end";
+		if ((atFront ? m_cur.line.stopBack : m_cur.line.stopFront) == "fork")
+		{
+			showFork(!atFront);
+			return;
+		}
 		showPreview();
-		setInfo(summary() + QString::fromUtf8("<br><b>Iný vodič sa pripája</b>, ale jeho vetvy sa nenašli. Pokračuj klikom na vodič za tým miestom."));
+		setInfo(summary() + QString::fromUtf8("<br>Vodič tu pravdepodobne končí (okraj mračna alebo ukotvenie). Ak pokračuje, klikni naň ďalej."));
 		return;
 	}
 	m_forkOn = true;
@@ -1958,7 +2080,508 @@ void TraceV2Tool::takeFork(int i)
 		showFork(front);
 		return;
 	}
+	// the other end may be waiting at a crossing as well
+	if ((front ? m_cur.line.stopBack : m_cur.line.stopFront) == "fork")
+	{
+		showFork(!front);
+		return;
+	}
 	setInfo(summary() + "<br>" + modeHint());
+}
+
+// ------------------------------------------------------------------------------------- all the wires at once
+
+void TraceV2Tool::findAllWires()
+{
+	if (!m_cloud || !m_cloud->size())
+		return;
+	if (m_cur.active)
+		commit(); // the wire being followed is kept, as by a click on another one
+	edgecore::PointSource* src = source();
+	if (!src)
+		return;
+	v2::NetParams np;
+	np.minHeight = m_netHeight->value();
+	np.minLength = m_netMin->value();
+	np.maxTurnDeg = m_turn->value();
+	const float* xyz = reinterpret_cast<const float*>(m_cloud->getPoint(0));
+	const size_t n = m_cloud->size();
+	const bool smooth = m_smooth->isChecked();
+	v2::WireNet found;
+	QString error;
+	const bool ok = slamkit::runWithProgress(
+	    m_app ? m_app->getMainWindow() : nullptr, QString::fromUtf8("Hľadanie všetkých vodičov"),
+	    [&](const slamkit::Progress& progress) {
+		    found = v2::findWires(xyz, n, np, [&](const char* s, double f) { return progress(s, 0.5 * f); });
+		    v2::classifyWires(*src, found.wires, [&](const char* s, double f) { return progress(s, 0.5 + 0.5 * f); });
+		    if (smooth)
+			    for (v2::NetWire& w : found.wires)
+				    v2::smoothStations(w.st);
+	    },
+	    error);
+	if (!ok)
+	{
+		setInfo(error.isEmpty() ? QString::fromUtf8("Hľadanie zrušené.") : QString::fromUtf8("<font color='#c03030'>%1</font>").arg(error));
+		return;
+	}
+	if (found.wires.empty())
+	{
+		setInfo(QString::fromUtf8("<b>Nenašiel sa žiadny vodič</b> dlhší ako %1 m vo výške nad %2 m. Skús kratšiu dĺžku alebo klikni na vodič.")
+		            .arg(np.minLength, 0, 'f', 0)
+		            .arg(np.minHeight, 0, 'f', 1));
+		return;
+	}
+	discard();
+	m_net = Net();
+	m_net.active = true;
+	m_net.wires = std::move(found.wires);
+	m_net.on.assign(m_net.wires.size(), 1);
+	m_netUndo.clear();
+	m_netSel = -1;
+	m_netJoin = m_netEsc = false;
+	netChanged();
+}
+
+int TraceV2Tool::netNearest(const Vertex& P, double& dist, size_t* station) const
+{
+	int best = -1;
+	dist = 1e300;
+	for (size_t w = 0; w < m_net.wires.size(); ++w)
+	{
+		const auto& st = m_net.wires[w].st;
+		for (size_t k = 0; k + 1 < st.size(); ++k)
+		{
+			const Vertex a = st[k].pos, u = vsub(st[k + 1].pos, a), r = vsub(P, a);
+			const double L2 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+			const double t = L2 > 1e-12 ? std::clamp((r[0] * u[0] + r[1] * u[1] + r[2] * u[2]) / L2, 0.0, 1.0) : 0.0;
+			const double d = vdist(P, {a[0] + t * u[0], a[1] + t * u[1], a[2] + t * u[2]});
+			if (d >= dist)
+				continue;
+			dist = d, best = int(w);
+			if (station)
+				*station = t < 0.5 ? k : k + 1;
+		}
+	}
+	return best;
+}
+
+void TraceV2Tool::netClick(const Vertex& P)
+{
+	m_netEsc = false;
+	double d = 0;
+	const int w = netNearest(P, d);
+	const bool hit = w >= 0 && d < 0.25;
+	if (m_netJoin)
+	{
+		m_netJoin = false;
+		if (hit && w != m_netSel && m_netSel >= 0)
+			netJoin(w);
+		else
+			netChanged(QString::fromUtf8("Spojenie zrušené: klik nebol na inom vodiči."));
+		return;
+	}
+	if (!hit)
+	{
+		netAdd(P);
+		return;
+	}
+	m_netSel = w;
+	m_netAt = P;
+	netChanged();
+}
+
+void TraceV2Tool::netAdd(const Vertex& P)
+{
+	edgecore::PointSource* src = source();
+	if (!src)
+		return;
+	v2::WireParams wp = wireParams();
+	wp.maxStations = -1;
+	wp.both = true;
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	v2::WireTpl T = v2::learnWire(*src, P, wp);
+	T.memory = true;
+	v2::Result R;
+	if (T.ok)
+		R = v2::traceWire(*src, T, wp);
+	QApplication::restoreOverrideCursor();
+	if (!R.ok)
+	{
+		m_netSel = -1;
+		netChanged(QString::fromUtf8("<font color='#c03030'>Tu nie je vodič</font>, nič sa nepridalo."));
+		return;
+	}
+	m_netUndo.push_back(m_net);
+	v2::NetWire w;
+	w.st = R.st;
+	w.length = R.length;
+	m_net.wires.push_back(std::move(w));
+	m_net.on.push_back(1);
+	m_netSel = int(m_net.wires.size()) - 1;
+	m_netAt = P;
+	netChanged(QString::fromUtf8("Pridaný vodič od kliku."));
+}
+
+void TraceV2Tool::netSplit()
+{
+	double d = 0;
+	size_t k = 0;
+	{
+		// the place clicked on the selected wire
+		const auto& st = m_net.wires[size_t(m_netSel)].st;
+		d = 1e300;
+		for (size_t j = 0; j < st.size(); ++j)
+			if (vdist(st[j].pos, m_netAt) < d)
+				d = vdist(st[j].pos, m_netAt), k = j;
+		if (k == 0 || k + 1 >= st.size())
+		{
+			netChanged(QString::fromUtf8("Rozdeliť sa dá len mimo konca vodiča: klikni naň tam, kde sa má rozdeliť, potom S."));
+			return;
+		}
+	}
+	m_netUndo.push_back(m_net);
+	v2::NetWire& A = m_net.wires[size_t(m_netSel)];
+	v2::NetWire B = A;
+	B.st.erase(B.st.begin(), B.st.begin() + std::ptrdiff_t(k));
+	B.st.front().bridged = false;
+	A.st.resize(k + 1);
+	// the droppers go with their part
+	auto part = [](v2::NetWire& w, const v2::NetWire& other) {
+		auto near = [](const v2::NetWire& q, const Vertex& p) {
+			double b = 1e300;
+			for (const auto& s : q.st)
+				b = std::min(b, vdist(s.pos, p));
+			return b;
+		};
+		const auto all = w.droppers;
+		w.droppers.clear();
+		for (const auto& D : all)
+			if (near(w, D.bottom) <= near(other, D.bottom))
+				w.droppers.push_back(D);
+	};
+	part(A, B);
+	part(B, A);
+	for (v2::NetWire* w : {&A, &B})
+	{
+		std::vector<Vertex> L;
+		for (const auto& s : w->st)
+			L.push_back(s.pos);
+		w->length = polyLength(L);
+	}
+	const char on = m_net.on[size_t(m_netSel)];
+	m_net.wires.push_back(std::move(B)); // A is not valid any more
+	m_net.on.push_back(on);
+	m_netSel = -1;
+	netChanged(QString::fromUtf8("Vodič rozdelený na dva."));
+}
+
+void TraceV2Tool::netJoin(int other)
+{
+	m_netUndo.push_back(m_net);
+	v2::NetWire &A = m_net.wires[size_t(m_netSel)], &B = m_net.wires[size_t(other)];
+	// their nearest ends
+	int best = 0;
+	double bd = 1e300;
+	for (int c = 0; c < 4; ++c)
+	{
+		const double d = vdist((c & 1 ? A.st.back() : A.st.front()).pos, (c & 2 ? B.st.back() : B.st.front()).pos);
+		if (d < bd)
+			bd = d, best = c;
+	}
+	if (!(best & 1))
+		v2::reverseStations(A.st);
+	if (best & 2)
+		v2::reverseStations(B.st);
+	A.st.back().kink = true;
+	B.st.front().bridged = bd > 1.5;
+	A.st.insert(A.st.end(), B.st.begin(), B.st.end());
+	A.droppers.insert(A.droppers.end(), B.droppers.begin(), B.droppers.end());
+	A.length += B.length + bd;
+	if (A.partner < 0)
+		A.partner = B.partner;
+	B.st.clear();
+	B.droppers.clear();
+	m_net.on[size_t(m_netSel)] = 1;
+	m_net.on[size_t(other)] = 0;
+	for (v2::NetWire& w : m_net.wires)
+		if (w.partner == other)
+			w.partner = m_netSel;
+	netChanged(QString::fromUtf8("Vodiče spojené (medzera %1 m).").arg(bd, 0, 'f', 1));
+}
+
+bool TraceV2Tool::netKey(int key)
+{
+	const bool esc = m_netEsc;
+	m_netEsc = false;
+	if (key == Qt::Key_Return || key == Qt::Key_Enter)
+	{
+		netSave();
+		return true;
+	}
+	if (key == Qt::Key_Escape)
+	{
+		if (m_netSel >= 0 || m_netJoin)
+		{
+			m_netSel = -1;
+			m_netJoin = false;
+			netChanged();
+		}
+		else if (!esc)
+		{
+			m_netEsc = true;
+			setInfo(netSummary() + QString::fromUtf8("<br><font color='#c03030'><b>Esc ešte raz</b> = zahodiť všetky nájdené vodiče.</font>"));
+		}
+		else
+		{
+			m_net = Net();
+			m_netUndo.clear();
+			showPreview();
+			setInfo(QString::fromUtf8("Zahodené. Klikni na <b>vodič</b>."));
+		}
+		return true;
+	}
+	if (key == Qt::Key_Backspace)
+	{
+		if (m_netUndo.empty())
+		{
+			netChanged(QString::fromUtf8("Nie je čo vrátiť."));
+			return true;
+		}
+		m_net = m_netUndo.back();
+		m_netUndo.pop_back();
+		m_netSel = -1;
+		netChanged(QString::fromUtf8("Vrátená posledná zmena."));
+		return true;
+	}
+	if (key != Qt::Key_X && key != Qt::Key_Delete && key != Qt::Key_T && key != Qt::Key_S && key != Qt::Key_J)
+		return false;
+	if (m_netSel < 0)
+	{
+		netChanged(QString::fromUtf8("Najprv klikni na vodič."));
+		return true;
+	}
+	const size_t w = size_t(m_netSel);
+	if (key == Qt::Key_X || key == Qt::Key_Delete)
+	{
+		m_netUndo.push_back(m_net);
+		m_net.on[w] = !m_net.on[w];
+		netChanged();
+	}
+	else if (key == Qt::Key_T)
+	{
+		m_netUndo.push_back(m_net);
+		m_net.wires[w].kind = v2::NetKind((int(m_net.wires[w].kind) + 1) % 4);
+		netChanged();
+	}
+	else if (key == Qt::Key_S)
+		netSplit();
+	else
+	{
+		m_netJoin = true;
+		netChanged(QString::fromUtf8("Klikni na vodič, s ktorým sa má <b>spojiť</b> (najbližšie konce, Esc = nie)."));
+	}
+	return true;
+}
+
+QString TraceV2Tool::netSummary() const
+{
+	std::array<int, 4> count{};
+	std::array<double, 4> length{};
+	int off = 0;
+	for (size_t w = 0; w < m_net.wires.size(); ++w)
+	{
+		if (m_net.wires[w].st.empty())
+			continue;
+		if (!m_net.on[w])
+		{
+			++off;
+			continue;
+		}
+		++count[size_t(m_net.wires[w].kind)];
+		length[size_t(m_net.wires[w].kind)] += m_net.wires[w].length;
+	}
+	QString html = QString::fromUtf8("<b>Všetky vodiče</b>");
+	for (int k = 0; k < 4; ++k)
+	{
+		if (!count[size_t(k)])
+			continue;
+		const ccColor::Rgba c = netColor(v2::NetKind(k));
+		html += QString::fromUtf8("<br><span style='background-color: rgb(%1,%2,%3)'>&nbsp;&nbsp;&nbsp;</span> %4: <b>%5</b> (%6 m)")
+		            .arg(int(c.r))
+		            .arg(int(c.g))
+		            .arg(int(c.b))
+		            .arg(netKindName(v2::NetKind(k)))
+		            .arg(count[size_t(k)])
+		            .arg(length[size_t(k)], 0, 'f', 0);
+	}
+	if (off)
+		html += QString::fromUtf8("<br>vynechané (sivé): %1").arg(off);
+	return html;
+}
+
+void TraceV2Tool::netChanged(const QString& msg)
+{
+	showPreview();
+	QString html = netSummary();
+	if (m_netSel >= 0)
+	{
+		const v2::NetWire& w = m_net.wires[size_t(m_netSel)];
+		html += QString::fromUtf8("<br>Vybraný: <b>%1</b>, %2 m%3%4<br><b>X</b> = %5, <b>T</b> = iný druh, <b>S</b> = rozdeliť v mieste kliku, <b>J</b> = spojiť s iným")
+		            .arg(netKindName(w.kind))
+		            .arg(w.length, 0, 'f', 1)
+		            .arg(w.droppers.empty() ? QString() : QString::fromUtf8(", vešiakov %1").arg(w.droppers.size()))
+		            .arg(m_net.on[size_t(m_netSel)] ? QString() : QString::fromUtf8(" (vynechaný)"))
+		            .arg(m_net.on[size_t(m_netSel)] ? QString::fromUtf8("vynechať") : QString::fromUtf8("vrátiť"));
+	}
+	else
+		html += QString::fromUtf8("<br>Klik na vodič = vybrať (vynechať, zmeniť druh, rozdeliť, spojiť), klik na nenájdený vodič = pridať.");
+	if (!msg.isEmpty())
+		html += "<br>" + msg;
+	html += QString::fromUtf8("<br><b>Enter</b> = uložiť všetky, <b>Esc</b> = zahodiť, <b>Backspace</b> = späť.");
+	setInfo(html);
+}
+
+void TraceV2Tool::previewNet()
+{
+	for (size_t w = 0; w < m_net.wires.size(); ++w)
+	{
+		std::vector<Vertex> L;
+		for (const auto& s : m_net.wires[w].st)
+			L.push_back(s.pos);
+		const bool sel = int(w) == m_netSel;
+		const ccColor::Rgba col = sel ? ccColor::Rgba(255, 255, 255, 255) : m_net.on[w] ? netColor(m_net.wires[w].kind) : ccColor::Rgba(120, 120, 120, 255);
+		if (ccPolyline* pl = makePolyline(L, false, "V2 net", col, QString(), *m_cloud))
+		{
+			pl->setWidth(sel ? 6 : m_net.on[w] ? 3 : 1);
+			m_prevLines.push_back(pl);
+		}
+		if (m_net.on[w])
+			for (const v2::Dropper& D : m_net.wires[w].droppers)
+				if (ccPolyline* pl = makePolyline({D.bottom, D.top}, false, "V2 net", ccColor::Rgba(160, 160, 160, 255), QString(), *m_cloud))
+				{
+					pl->setWidth(1);
+					m_prevLines.push_back(pl);
+				}
+	}
+	if (!m_associatedWin)
+		return;
+	for (ccPolyline* pl : m_prevLines)
+		m_associatedWin->addToOwnDB(pl);
+	m_associatedWin->redraw(false, false);
+}
+
+void TraceV2Tool::netSave()
+{
+	std::vector<size_t> todo;
+	for (size_t w = 0; w < m_net.wires.size(); ++w)
+		if (m_net.on[w] && m_net.wires[w].st.size() >= 2)
+			todo.push_back(w);
+	if (todo.empty())
+	{
+		netChanged(QString::fromUtf8("Všetky vodiče sú vynechané, nie je čo uložiť."));
+		return;
+	}
+	// contact wires first: the masts are named by them
+	std::stable_sort(todo.begin(), todo.end(), [this](size_t a, size_t b) { return int(m_net.wires[a].kind) < int(m_net.wires[b].kind); });
+	if (!source())
+		return;
+	std::vector<std::vector<v2::WireMast>> masts(m_net.wires.size());
+	if (m_wPoles->isChecked())
+	{
+		// the slow part: the masts of every wire, in parallel (each thread reads the cloud by its own tiles)
+		std::vector<size_t> want;
+		for (size_t w : todo)
+			if (m_net.wires[w].kind == v2::NetKind::CONTACT || m_net.wires[w].kind == v2::NetKind::CONDUCTOR)
+				want.push_back(w);
+		edgecore::TileSource::Access access;
+		access.xyz = reinterpret_cast<const float*>(m_cloud->getPoint(0));
+		access.n = m_cloud->size();
+		const double reach = m_wReach->value();
+		QString error;
+		const bool ok = slamkit::runWithProgress(
+		    m_app ? m_app->getMainWindow() : nullptr, QString::fromUtf8("Stĺpy a brány vodičov"),
+		    [&](const slamkit::Progress& progress) {
+			    std::atomic<size_t> next{0}, done{0};
+			    std::atomic<bool> stop{false}, failed{false};
+			    auto work = [&] {
+				    try
+				    {
+					    const edgecore::TileSource src(access, 0.01, 6.0, 40);
+					    for (size_t i = next++; i < want.size() && !stop; i = next++)
+					    {
+						    masts[want[i]] = v2::mastsAlong(src, m_net.wires[want[i]].st, reach);
+						    ++done;
+					    }
+				    }
+				    catch (...)
+				    {
+					    failed = stop = true;
+				    }
+			    };
+			    std::vector<std::thread> pool;
+			    const size_t threads = std::min<size_t>({want.size(), 4, std::max(1u, std::thread::hardware_concurrency())});
+			    for (size_t t = 0; t < threads; ++t)
+				    pool.emplace_back(work);
+			    // this one only reports, so that a cancel is seen while the others work
+			    while (done < want.size() && !stop)
+			    {
+				    if (!progress("Stĺpy a brány", double(done) / double(std::max<size_t>(1, want.size()))))
+					    stop = true;
+				    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			    }
+			    for (auto& t : pool)
+				    t.join();
+			    if (failed)
+				    throw std::runtime_error("hľadanie stĺpov zlyhalo (málo pamäte?)");
+			    if (stop)
+				    throw slamkit::Cancelled{};
+		    },
+		    error);
+		if (!ok)
+		{
+			netChanged(error.isEmpty() ? QString::fromUtf8("Ukladanie zrušené, nič sa neuložilo.")
+			                           : QString::fromUtf8("<font color='#c03030'>%1</font> Skús ukladať bez stĺpov.").arg(error));
+			return;
+		}
+	}
+	const QString report = netSummary();
+	const Net net = std::move(m_net);
+	m_net = Net();
+	m_netUndo.clear();
+	m_netSel = -1;
+	Done all;
+	all.poles = m_polesDone.size();
+	all.rows = int(m_wireRows.size());
+	const size_t before = m_done.size();
+	setInfo(report + QString::fromUtf8("<br>Ukladám…"));
+	m_info->repaint();
+	for (size_t w : todo)
+	{
+		const v2::NetWire& N = net.wires[w];
+		Current C;
+		C.active = C.wire = C.fromNet = true;
+		C.mode = v2::MODE_EDGE;
+		C.kind = N.kind;
+		C.line.ok = true;
+		C.line.st = N.st;
+		C.line.length = N.length;
+		C.line.measured = N.st.size();
+		if (N.kind == v2::NetKind::CONTACT && N.partner >= 0 && net.on[size_t(N.partner)])
+		{
+			C.upSt = v2::clipAlong(net.wires[size_t(N.partner)].st, N.st, 1.0, 2.0);
+			C.drops = N.droppers;
+		}
+		C.masts = masts[w];
+		m_cur = C;
+		m_stage = 2;
+		commit();
+	}
+	for (size_t i = before; i < m_done.size(); ++i)
+		all.ids.insert(all.ids.end(), m_done[i].ids.begin(), m_done[i].ids.end());
+	m_done.resize(before);
+	if (!all.ids.empty())
+		m_done.push_back(all);
+	setInfo(report + QString::fromUtf8("<br><b>Uložené.</b> Backspace = odstrániť všetky naraz. Merania: „Merania do CSV…“."));
 }
 
 ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
@@ -1975,7 +2598,13 @@ ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
 	v2::Result up;
 	bool hasUp = false;
 	std::vector<v2::Dropper> drops;
-	if (src && (m_wAbove->isChecked() || m_cur.upManual))
+	if (m_cur.fromNet)
+	{
+		hasUp = m_cur.kind == v2::NetKind::CONTACT && m_cur.upSt.size() >= 2;
+		up.st = m_cur.upSt;
+		drops = m_cur.drops;
+	}
+	else if (src && (m_wAbove->isChecked() || m_cur.upManual))
 	{
 		std::vector<Vertex> seeds;
 		if (m_cur.upManual)
@@ -1988,6 +2617,7 @@ ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
 			v2::WireTpl T2 = v2::learnWire(*src, seeds[c], wp);
 			if (!T2.ok)
 				continue;
+			setFollowing(T2);
 			T2.forks = false;
 			v2::Result U = v2::traceWire(*src, T2, wp);
 			// only along the contact wire: the messenger is followed on its own, often far beyond it
@@ -2004,9 +2634,22 @@ ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
 		}
 	}
 	layer = hasUp ? "TROLEJ" : "VEDENIE";
+	QString what = hasUp ? QString::fromUtf8("Trolej") : QString::fromUtf8("Vodič");
+	// a messenger or a stitch wire: only drawn (the measurements belong to the contact wire)
+	bool measured = true;
+	ccColor::Rgba color(255, 140, 0, 255);
+	if (m_cur.fromNet)
+	{
+		layer = netLayer(m_cur.kind);
+		what = netKindName(m_cur.kind);
+		color = netColor(m_cur.kind);
+		measured = m_cur.kind == v2::NetKind::CONTACT || m_cur.kind == v2::NetKind::CONDUCTOR;
+	}
 	// the masts holding it (a cantilever to it, a portal over it): supports where they stand, their kinds
 	std::vector<v2::WireMast> masts;
-	if (src && m_wPoles->isChecked())
+	if (m_cur.fromNet)
+		masts = m_cur.masts;
+	else if (src && m_wPoles->isChecked())
 		masts = v2::mastsAlong(*src, R.st, m_wReach->value());
 	const v2::WireShape W = wireShapeCur(R.st, &masts);
 	std::vector<double> cum(R.st.size(), 0);
@@ -2023,7 +2666,6 @@ ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
 		}
 		return cum.empty() ? 0.0 : cum[b];
 	};
-	const QString what = hasUp ? QString::fromUtf8("Trolej") : QString::fromUtf8("Vodič");
 	auto* holder = new ccHObject(QString::fromUtf8("%1 V2 %2  (%3 m, %4 polí)").arg(what).arg(m_counter).arg(R.length, 0, 'f', 1).arg(W.spans.size()));
 	holder->setMetaData("SN_layer", layer);
 	holder->setMetaData("SN_traceV2", true);
@@ -2061,7 +2703,7 @@ ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
 				}
 		}
 	};
-	addWire(R.st, what, ccColor::Rgba(255, 140, 0, 255), layer, holder);
+	addWire(R.st, what, color, layer, holder);
 	for (size_t b = 0; b < m_cur.branches.size(); ++b)
 		addWire(m_cur.branches[b], QString::fromUtf8("Odbočka %1").arg(b + 1), ccColor::Rgba(255, 190, 60, 255), layer, holder);
 	QStringList txt;
@@ -2100,7 +2742,8 @@ ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
 	};
 	if (hasUp)
 	{
-		addWire(up.st, QString::fromUtf8("Nosné lano"), ccColor::Rgba(60, 170, 255, 255), "NOSNE_LANO", holder);
+		if (!m_cur.fromNet) // else saved as a wire of its own, whole
+			addWire(up.st, QString::fromUtf8("Nosné lano"), ccColor::Rgba(60, 170, 255, 255), "NOSNE_LANO", holder);
 		double dz = 0, dx = 0;
 		int nd = 0;
 		for (const auto& s : R.st)
@@ -2188,7 +2831,7 @@ ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
 			poleGroupGet()->addChild(pl);
 		}
 	};
-	for (size_t i = 0; i < W.supports.size(); ++i)
+	for (size_t i = 0; measured && i < W.supports.size(); ++i)
 	{
 		const size_t k = W.supports[i];
 		const Vertex at = R.st[k].pos;
@@ -2274,7 +2917,7 @@ ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
 	}
 	if (poleGroup)
 		holder->addChild(poleGroup);
-	for (size_t i = 0; i < W.spans.size(); ++i)
+	for (size_t i = 0; measured && i < W.spans.size(); ++i)
 	{
 		const v2::WireSpan& S = W.spans[i];
 		double h = 0;
@@ -2334,12 +2977,15 @@ ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
 			sum += QString::fromUtf8(", najnižšie <b>%1 m</b> nad terénom").arg(minH, 0, 'f', 2);
 		if (!masts.empty())
 			sum += QString::fromUtf8(", %1 stĺpov / brán").arg(masts.size());
-		if (m_wSummary)
+		if (m_wSummary && measured)
 			m_wSummary->setText(sum);
 	}
-	m_wTableSpan = tableSpan;
-	fillWireTable(table, tableAt);
-	m_wTableSpan.clear();
+	if (measured)
+	{
+		m_wTableSpan = tableSpan;
+		fillWireTable(table, tableAt);
+		m_wTableSpan.clear();
+	}
 	if (minH < 1e299)
 	{
 		txt << QString::fromUtf8("najnižšie %1 m nad terénom").arg(minH, 0, 'f', 2);
@@ -3100,15 +3746,23 @@ bool TraceV2Tool::undo()
 	ccHObject* root = m_app ? m_app->dbRootObject() : nullptr;
 	while (root && !m_done.empty())
 	{
-		const unsigned id = m_done.back();
+		const Done D = m_done.back();
 		m_done.pop_back();
-		if (ccHObject* o = root->find(id))
-		{
-			const QString name = o->getName();
-			m_app->removeFromDB(o);
-			setInfo(QString::fromUtf8("Odstránené: %1").arg(name));
-			return true;
-		}
+		QStringList names;
+		for (unsigned id : D.ids)
+			if (ccHObject* o = root->find(id))
+			{
+				names << o->getName();
+				m_app->removeFromDB(o);
+			}
+		// its masts and measurements go with it (the same wire saved again finds them again)
+		m_polesDone.resize(std::min(m_polesDone.size(), D.poles));
+		while (m_wireRows.size() > D.rows)
+			m_wireRows.removeLast();
+		if (names.isEmpty())
+			continue;
+		setInfo(names.size() == 1 ? QString::fromUtf8("Odstránené: %1").arg(names.front()) : QString::fromUtf8("Odstránené: %1 vodičov uložených naraz").arg(names.size()));
+		return true;
 	}
 	return false;
 }
@@ -3141,6 +3795,8 @@ void TraceV2Tool::commit()
 		m_groupID = group->getUniqueID();
 	}
 	++m_counter;
+	const size_t polesBefore = m_polesDone.size();
+	const int rowsBefore = int(m_wireRows.size());
 	const double tol = m_simplify->value();
 	auto simplify = [this, tol](const std::vector<Vertex>& L) { return m_align->currentIndex() > 0 ? edgecore::simplifyPolyline(L, tol) : L; };
 	m_outVerts = 0;
@@ -3339,7 +3995,7 @@ void TraceV2Tool::commit()
 		slamkit::addToDBShown(m_app, sub, m_cloud, m_associatedWin, false, true, false, true);
 	else
 		slamkit::addToDBShown(m_app, holder, m_cloud, m_associatedWin, false, true, false, true);
-	m_done.push_back(holder->getUniqueID());
+	m_done.push_back({{holder->getUniqueID()}, polesBefore, rowsBefore});
 	QString msg = QString::fromUtf8("Uložené: %1").arg(holder->getName());
 	if (nStations && m_outVerts)
 		msg += QString::fromUtf8(" – stanice %1 → vrcholov %2").arg(nStations).arg(m_outVerts);
@@ -3549,6 +4205,11 @@ void TraceV2Tool::showPreview()
 		return;
 	if (m_prevMarks)
 		m_prevMarks->clear();
+	if (m_net.active)
+	{
+		previewNet();
+		return;
+	}
 	const auto& st = stations();
 	if (m_cur.active)
 	{
@@ -3699,6 +4360,10 @@ QString TraceV2Tool::stopText(const std::string& s)
 {
 	if (s == "end")
 		return QString::fromUtf8("koniec línie");
+	if (s == "wire end")
+		return QString::fromUtf8("koniec vodiča");
+	if (s == "fork")
+		return QString::fromUtf8("iný vodič (kríženie / rozdvojenie)");
 	if (s == "no points")
 		return QString::fromUtf8("koniec mračna");
 	if (s == "max length")
@@ -3848,7 +4513,8 @@ void TraceV2Tool::runTestScript()
 	if (const char* po = std::getenv("SLAMKIT_TRACEV2_TEST_PROFILE_OUT"))
 		m_profileOut->setCurrentIndex(atoi(po));
 	// steps: "x,y,z" = a click, "key:Up|Down|Tab|Enter|Esc|Backspace|Left|Right|Delete|S|X|N|V|R|1|2|3" = a key,
-	// "mode:0|1|2|3" = auto / stepping / manual / editing, "save:NAME" = the profile into the library
+	// "mode:0|1|2|3" = auto / stepping / manual / editing, "net" = all the wires, "cross:0|1|2" = at a
+	// crossing, "wait:MS" = a pause, "save:NAME" = the profile into the library
 	int delay = 800;
 	if (const char* c = std::getenv("SLAMKIT_TRACEV2_TEST_CLICKS"))
 		for (const QString& part : QString(c).split(';', Qt::SkipEmptyParts))
@@ -3861,6 +4527,7 @@ void TraceV2Tool::runTestScript()
 				                                        {"S", Qt::Key_S},         {"X", Qt::Key_X},         {"N", Qt::Key_N},         {"V", Qt::Key_V},
 				                                        {"R", Qt::Key_R},         {"1", Qt::Key_1},         {"2", Qt::Key_2},         {"3", Qt::Key_3},
 				                                        {"4", Qt::Key_4},         {"5", Qt::Key_5},         {"L", Qt::Key_L},         {"P", Qt::Key_P},
+				                                        {"T", Qt::Key_T},         {"J", Qt::Key_J},
 				                                        {"Backspace", Qt::Key_Backspace}};
 				const int key = keys.value(k, Qt::Key_Backspace);
 				QTimer::singleShot(delay, this, [this, key]() { onShortcut(key); });
@@ -3869,6 +4536,13 @@ void TraceV2Tool::runTestScript()
 			{
 				const int m = part.mid(5).toInt();
 				QTimer::singleShot(delay, this, [this, m]() { setEditMode(m); });
+			}
+			else if (part == "net")
+				QTimer::singleShot(delay, this, [this]() { findAllWires(); });
+			else if (part.startsWith("cross:"))
+			{
+				const int m = part.mid(6).toInt();
+				QTimer::singleShot(delay, this, [this, m]() { m_wForks->setCurrentIndex(m); });
 			}
 			else if (part.startsWith("wait:"))
 			{
@@ -3925,7 +4599,10 @@ void TraceV2Tool::runTestScript()
 				ts << text << "\n---\n" << lines << "---\n" << QString(m_info->text()).remove(QRegularExpression("<[^>]*>")) << "\n";
 				// the saved results: shown in a 3D view?
 				ccHObject* root = m_app->dbRootObject();
-				for (unsigned id : m_done)
+				std::vector<unsigned> saved;
+				for (const Done& d : m_done)
+					saved.insert(saved.end(), d.ids.begin(), d.ids.end());
+				for (unsigned id : saved)
 					if (ccHObject* o = root ? root->find(id) : nullptr)
 					{
 						ccHObject::Container all;

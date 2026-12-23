@@ -31,6 +31,65 @@ druhý medzerník pokračuje tam, kde si skončil. V textovom poli (napr. čísl
 konci posunie bod len čiastočne. Pri profile sa porovnáva napasovaný profil s tým istým profilom posunutým do
 strany, takže znížený obrubník pri vjazde sa sleduje ďalej, ale rovina za koncom obrubníka už nie.
 
+## Vedenie V2 – všetky vodiče naraz a sledovanie s dlhšou pamäťou (23. 12.)
+
+**Nájsť všetky vodiče** (tlačidlo v paneli): v celom mračne sa nájdu všetky vodiče a rozlíšia sa farbou: trolej
+(oranžová), nosné lano (modrá), pomocné lano pri podpere (fialová), ostatné vodiče (žltá). Potom sa prezrú:
+
+| Ovládanie | Čo urobí |
+|---|---|
+| klik na vodič | vyberie ho (biely) |
+| **X** / Delete | vynechá ho (sivý), ešte raz = vráti |
+| **T** | iný druh (trolej – nosné lano – pomocné lano – vodič) |
+| **S** | rozdelí ho v mieste kliku |
+| **J** a klik na iný vodič | spojí ich najbližšie konce |
+| klik na nenájdený vodič | pridá ho (sleduje sa od kliku) |
+| **Backspace** | vráti poslednú zmenu; po uložení odstráni všetky naraz uložené |
+| **Enter** | uloží všetky (TROLEJ, NOSNE_LANO, POMOCNE_LANO, VEDENIE + vešiaky, stĺpy, merania troleja a vodičov) |
+| **Esc** | zruší výber, potom dvakrát = zahodí všetky |
+
+*Od dĺžky* (10 m) vynechá krátke kusy, *a výšky* (3,5 m) je výška nad terénom, od ktorej sa hľadá.
+
+**Pri krížení** (výber v paneli):
+- **Prejsť samo (nové)** – smer sa určuje z posledných 8 m vodiča (priamka v pôdoryse, parabola vo výške), preto ho
+  vodič, ktorý ho križuje alebo ide vedľa, neodtiahne. V zlome pri podpere sa pamäť začne odznova. Opýta sa len tam, kde
+  sú dve pokračovania zlomu približne rovnako dobré.
+- **Vždy zastaviť (doterajšie)**, **Nezastavovať (doterajšie)** – sledovanie z 8. 12. bez zmeny. *Krok (max)* a
+  *Min. zhoda* platia len preň.
+
+Keď sa doterajšie sledovanie zastaví „pri inom vodiči“, ale žiadna vetva odtiaľ nepokračuje, je to koniec vodiča (okraj
+mračna, ukotvenie) a panel to tak aj napíše. Ak sa zastavili oba konce, ponúknu sa postupne oba. Text s pokynmi je pri
+vodičoch hneď pod režimom. Backspace po uložení vráti aj merania a stĺpy uloženého vodiča.
+
+Jadro `core/WireNet`:
+- `findWires`: terén po 2 m (najnižšia výška s aspoň 0,5 % bodov bunky, nad neskenovaným terénom z najbližšieho okolia),
+  body nad ním zriedené na 2 cm, krátke rovné kúsky každých 15 cm (PCA, okolo nich prázdno), sledovanie od
+  najzreteľnejšieho; body patria vodiču, ktorý ich prvý prešiel. Koniec, ktorý príde na iný vodič, tam skončí (pomocné
+  lano), alebo sa kusy toho istého vodiča spoja. Hrany nosníkov a plechov vypadnú podľa bodov vedľa čiary (6–34 cm).
+- `classifyWires`: nosné lano je 0,3–2,5 m nad trolejom a spájajú ich aspoň 2 vešiaky; kus do 25 m visiaci oboma koncami
+  na iných vodičoch je pomocné lano.
+- `followWire` (klik, krokovanie, oprava, za rohom, pokračovanie vetvou): to isté sledovanie nad bodmi čítanými podľa
+  potreby; `WireTpl::memory` ho zapína v `traceWire` / `advanceWire` / `correctWireAt`.
+
+Namerané (D1d4, 330 m trakcie, 94 M bodov, 4 jadrá):
+
+| | doterajšie so zastavením | doterajšie bez zastavenia | nové |
+|---|---|---|---|
+| konce, kde sa pýta alebo zastaví pri inom vodiči | 122 zo 160 | 0 | 4 zo 160 |
+| stredná časť vodiča na 1 klik | 26 % | 98 % | 99 % |
+| odchýlka bodov od línie (medián) | 10,6 mm | 10,6 mm | 10,6 mm |
+
+Všetky vodiče naraz: 24 vodičov (trolej, nosné aj pomocné laná) za ~12 s + ~22 s vešiaky, žiadny falošný; 95 % z 240
+náhodne vybraných miest vodičov leží na nájdenom, chýbajú len priečne laná brán. Elektrické vedenie nad diaľnicou (LMRK):
+30 vodičov, 99 % zo 150 miest, stredná dĺžka rovnaká ako pri kliku doterajším sledovaním.
+
+Známe slabiny: v mieste, kde je pomocné lano priviazané, môže stanica či dve ležať na ňom (do 7 cm); priečne laná brán sa
+nehľadajú; dve laná toho istého poľa, ktoré sa na stožiari zbiehajú, môžu ostať ako vodič a jeho pokračovanie (**J**).
+Hľadanie stĺpov pri ukladaní je najpomalšia časť (~12 s na 325 m vodiča a jadro).
+
+Testy: `tests/v2/run_wirenet.cpp` (2 koľaje s reťazovkou, pomocné lano, kríženie 4 cm nad trolejom, nosník brány, strom,
+elektrické vedenie za okraj terénu; klik cez kríženie, krokovanie, oprava). GUI na Linuxe: kroky `net`, `cross:0|1|2`.
+
 ## Vedenie V2 – stožiare, tabuľka, menej vrcholov (9. 12.)
 
 - **Stožiare** (`polesNear` / `mastsAlong`): rez 1,5–3,5 m pod vodičom, skupiny bodov a ich prierez (`classifySection`):

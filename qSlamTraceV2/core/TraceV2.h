@@ -134,6 +134,7 @@ struct Station
 	float sharp = 1;                  //!< how clearly the match stood out against other shifts (0..1)
 	bool doubt = false;               //!< weak / ambiguous / clipped match or a jump the smoothing could not follow
 	bool reviewed = false;            //!< an uncertain stretch the user has looked at and kept
+	bool kink = false;                //!< a wire: its direction breaks here (a support), nothing is smoothed over it
 };
 
 struct Result
@@ -304,6 +305,9 @@ struct WireTpl
 	int otherRun = 0, aloneRun = 0;
 	bool mid = false;     //!< "through the middle": the station between the two conductors while both are there
 	bool forks = true;    //!< stop at forks at all
+	//! followed with a longer memory (WireNet.h, followWire): passes crossings by itself, stops only where two
+	//! ways on are about as good. The three fields above are then not used
+	bool memory = false;
 };
 
 //! the conductor at a click: its centre and direction (error "not a wire" for a pole, an arm, a tree)

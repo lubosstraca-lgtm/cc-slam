@@ -18,6 +18,8 @@ if( PLUGIN_STANDARD_QSLAMTRACEV2 )
 			${CMAKE_CURRENT_SOURCE_DIR}/src/TraceV2Tool.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/core/TraceV2.h
 			${CMAKE_CURRENT_SOURCE_DIR}/core/TraceV2.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/core/WireNet.h
+			${CMAKE_CURRENT_SOURCE_DIR}/core/WireNet.cpp
 			# shared with the vector tool (compiled in again: each DLL stands alone)
 			${VEC}/core/EdgeCore.h
 			${VEC}/core/EdgeCore.cpp

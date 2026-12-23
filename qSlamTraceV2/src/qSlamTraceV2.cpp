@@ -69,7 +69,7 @@ QList<QAction*> qSlamTraceV2::getActions()
 		m_markAction->setIcon(QIcon(QStringLiteral(":/CC/plugin/qSlamTraceV2/images/marking.png")));
 		connect(m_markAction, &QAction::triggered, this, [this]() { startTool(1); });
 		m_wireAction = new QAction(QString::fromUtf8("Vedenie V2"), this);
-		m_wireAction->setToolTip(QString::fromUtf8("Vzdušné a trakčné vedenie – klik na vodič:\n"
+		m_wireAction->setToolTip(QString::fromUtf8("Vzdušné a trakčné vedenie – klik na vodič, alebo všetky vodiče mračna naraz:\n"
 		                                           " • vodič sa sleduje cez podpery (cik-cak troleja, zlomy, stromy, portály)\n"
 		                                           " • trolej: aj nosné lano nad ním a vešiaky\n"
 		                                           " • podpery: stĺpy / portály pri vodiči (päta, výška)\n"
