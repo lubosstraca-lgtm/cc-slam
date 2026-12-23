@@ -45,8 +45,10 @@ struct LayerDef
 	const char* name;
 	const char* label;
 	int color;
+	bool dashed = false;
 };
 const LayerDef kLayers[] = {{"HRANY", "Hrany (priesečníky rovín)", 1},
+                            {"HRANY_ODHAD", "Odhadnuté časti hrán (bez bodov v mračne)", 8, true},
                             {"OBRYS_DOLE", "Obrysy útvarov dole", 6},
                             {"OBRYS_HORE", "Obrysy útvarov hore", 5},
                             {"ZVISLE_HRANY", "Zvislé hrany útvarov", 3},
@@ -407,7 +409,7 @@ bool exportDxfDialog(QWidget* parent, ccMainAppInterface* app, const std::vector
 	std::vector<edgedxf::Layer> layers;
 	for (const auto& L : kLayers)
 		if (chosen.count(L.name))
-			layers.push_back({L.name, L.color});
+			layers.push_back({L.name, L.color, L.dashed});
 	for (const QString& l : extraLayers)
 		if (chosen.count(l))
 			layers.push_back({l.toStdString(), 7});

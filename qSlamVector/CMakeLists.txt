@@ -22,6 +22,8 @@ if( PLUGIN_STANDARD_QSLAMVECTOR )
 			${CMAKE_CURRENT_SOURCE_DIR}/include/ArcMeta.h
 			${CMAKE_CURRENT_SOURCE_DIR}/core/EdgeCore.h
 			${CMAKE_CURRENT_SOURCE_DIR}/core/EdgeCore.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/core/WallFrame.h
+			${CMAKE_CURRENT_SOURCE_DIR}/core/WallFrame.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/core/EdgeDxf.h
 			${CMAKE_CURRENT_SOURCE_DIR}/core/EdgeDxf.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/core/LineCore.h

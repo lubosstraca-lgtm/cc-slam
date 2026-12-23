@@ -42,6 +42,7 @@ run vector_arms -I$V tests/vector/run_arms.cpp $V/TraceCore.cpp $V/WireCore.cpp 
 run vector_profile -I$V tests/vector/run_profile.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run vector_wire -I$V tests/vector/run_wire.cpp $V/WireCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run vector_shape2 -I$V tests/vector/run_shape2.cpp $V/EdgeCore.cpp
+run vector_frame -I$V tests/vector/run_frame.cpp $V/WallFrame.cpp $V/EdgeCore.cpp $V/EdgeDxf.cpp
 # Line tracing V2 (lines and drawn profiles; V1 numbers printed for comparison)
 run tracev2_lines -I$V -I$W tests/v2/run_v2.cpp $W/TraceV2.cpp $W/WireNet.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run tracev2_seed -I$V -I$W tests/v2/run_seed_v2.cpp $W/TraceV2.cpp $W/WireNet.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp

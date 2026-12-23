@@ -9,7 +9,7 @@ zdieľajú kód (knižnica `slamkit`) a jeden spôsob zápisu výsledkov do mra�
 | **SLAM normály** (`QSLAMNORMALS_PLUGIN`) | Plugins → SLAM normály | normály ostré na hranách, orientované k skeneru | [docs/normals.md](docs/normals.md) |
 | **SLAM intenzita** (`QSLAMINTENSITY_PLUGIN`) | SLAM → Intenzita | vyrovnanie intenzity medzi prechodmi (vzdialenosť, uhol dopadu, zo surových dát OmniSLAM aj zatienenie krytom), nové pole `Intensity_norm` | [docs/intensity.md](docs/intensity.md) |
 | **SLAM terén** (`QSLAMGROUND_PLUGIN`) | Plugins → SLAM terén | klasifikácia terénu (trieda 2, výška nad terénom), model terénu (mesh, DXF vrstevnice, LandXML) | [docs/ground.md](docs/ground.md) |
-| **SLAM vektorizácia** (`QSLAMVECTOR_PLUGIN`) | Plugins → SLAM vektorizácia | hrany, útvary, miestnosti, otvory, pôdorys, línie, rezy, kóty, potrubia, odchýlky, orez výšky, DXF | [docs/vector.md](docs/vector.md) |
+| **SLAM vektorizácia** (`QSLAMVECTOR_PLUGIN`) | Plugins → SLAM vektorizácia | hrany, kostra budovy, útvary, miestnosti, otvory, pôdorys, línie, rezy, kóty, potrubia, odchýlky, orez výšky, DXF | [docs/vector.md](docs/vector.md) |
 | **Sledovanie línií V2** (`QSLAMTRACEV2_PLUGIN`) | SLAM → Vektorizácia | prerobené sledovanie línií a celých profilov: adaptívny krok, presné konce, všetky vlastnosti mračna v každom bode (pôvodné sledovanie ostáva) | [docs/tracev2.md](docs/tracev2.md) |
 | **Ghosty** (`QGHOSTFILTER_PLUGIN`) | Plugins → Ghosty | odrazy zo zrkadiel, vody a skla | [docs/ghosts.md](docs/ghosts.md) |
 | **X-ray** (`QXRAY_PLUGIN`) | Display → Shaders → X-ray | röntgenový pohľad, export obrazu s world súborom | [docs/xray.md](docs/xray.md) |

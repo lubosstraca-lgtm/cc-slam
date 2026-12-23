@@ -52,6 +52,7 @@ struct Known
 // from the exported files and are remembered)
 const Known kKnown[] = {
     {"HRANY", "Vektorizácia – hrany (priesečníky rovín)"},
+    {"HRANY_ODHAD", "Vektorizácia – odhadnuté časti hrán"},
     {"OBRYS_DOLE", "Vektorizácia – obrysy útvarov dole"},
     {"OBRYS_HORE", "Vektorizácia – obrysy útvarov hore"},
     {"ZVISLE_HRANY", "Vektorizácia – zvislé hrany útvarov"},

@@ -39,6 +39,8 @@ struct Layer
 {
 	std::string name;
 	int color = 7; //!< AutoCAD colour index
+	//! dashed line type; its polylines are written as LINE entities (a 3D polyline is always drawn solid)
+	bool dashed = false;
 };
 
 struct Options

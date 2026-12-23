@@ -3,6 +3,7 @@
 #include "EdgeCore.h"
 #include "LineCore.h"
 #include "TraceCore.h"
+#include "WallFrame.h"
 #include "WireCore.h"
 #include "KeyGuard.h"
 
@@ -91,7 +92,8 @@ private:
 		T_WIRE,    //!< overhead wire: click -> conductor (catenary), clearance
 		T_SIGN,    //!< sign boards: click -> plate outline, or all in the cloud
 		T_POLE,    //!< standing pole: round (steps, tapers) / lattice / square -> 3D solids
-		T_BEAM     //!< beam in any direction (timber, steel profile, truss girder) -> 3D box
+		T_BEAM,    //!< beam in any direction (timber, steel profile, truss girder) -> 3D box
+		T_FRAME    //!< wireframe of a building from marked walls (or proposed from one click)
 	};
 	struct TraceState
 	{
@@ -229,6 +231,26 @@ private:
 	void roomRecompute();
 	void roomEmit(const edgecore::Room& R);
 	void makeOpenings(const edgecore::Plane& wall);
+	// wireframe of a building (core/WallFrame)
+	struct FrameWall
+	{
+		std::vector<int32_t> marked; //!< surfaces clicked by the user (Shift + click adds one)
+		wallframe::Wall wall;
+	};
+	bool ensureWallScene();
+	void frameClick(const float click[3]);
+	//! adds the walls found around the building from the wall `from`; false = none
+	bool frameAddNeighbours(size_t from, QString& note);
+	int frameFind(int32_t region) const; //!< the wall that has the surface, -1 = none
+	void frameChanged(const QString& note = QString());
+	QString frameHint() const;
+	void frameRemoveWall(int index);
+	void frameFinish();
+	void frameReset();
+	//! measured parts into their layers, estimated ones dashed into HRANY_ODHAD; ids of the new objects
+	std::vector<unsigned> addPieces(const std::vector<wallframe::Piece>& pieces, const QString& number, bool edgeLayer);
+	//! "Hrana z 2 rovín" with the corner of the wireframe; false = not two walls (the usual edge is used)
+	bool addWallCorner(const float click[3]);
 	void updateShapeInfo(const QString& extra = QString());
 	void refreshPlaneList();
 	void rebuildShapePreviews();
@@ -306,9 +328,17 @@ private:
 	edgecore::Segmentation m_seg[2];
 	std::vector<std::array<float, 3>> m_regionNormal[2]; //!< mean normal of every region
 
+	// wireframe
+	wallframe::Scene m_wallScene;         //!< of m_seg[0]
+	bool m_wallSceneValid = false;
+	std::vector<FrameWall> m_frameWalls;
+	std::vector<FrameWall> m_frameLast;   //!< walls of the last wireframe (given back by Backspace)
+	int m_frameCounter = 0;
+
 	// edge state
 	int m_step = 0; //!< 0 = waiting for plane A, 1 = waiting for plane B
 	edgecore::Plane m_A;
+	std::vector<int32_t> m_regionsA; //!< its surfaces (rigid segmentation)
 
 	// shape state
 	std::vector<ShapePlane> m_planes;
@@ -436,7 +466,7 @@ private:
 	QWidget* m_content = nullptr;
 	class QScrollArea* m_scroll = nullptr;
 	slamkit::DeleteGuard m_delGuard; //!< CloudCompare's Delete shortcut is off while the panel is open
-	slamkit::KeyCatcher* m_spaceCatch = nullptr; //!< Space wherever the focus is (not in a text field)
+	slamkit::KeyCatcher* m_keyCatch = nullptr; //!< keys of the tool wherever the focus is (not in a text field)
 	bool m_paused = false;                       //!< Space: clicks in the view trace nothing, no cursor / hover
 	void setPaused(bool paused);
 	QString m_infoBeforePause; //!< the hint shown again after the pause
@@ -466,6 +496,12 @@ private:
 	int m_devCounter = 0;
 	QWidget* m_edgePanel = nullptr;
 	QWidget* m_shapePanel = nullptr;
+	QWidget* m_framePanel = nullptr;
+	QRadioButton* m_frameManual = nullptr;
+	QRadioButton* m_frameAuto = nullptr;
+	QComboBox* m_frameBottom = nullptr;
+	QCheckBox* m_frameEstimated = nullptr;
+	QCheckBox* m_cornerNew = nullptr; //!< edge of 2 walls: also past a drain pipe / shrub
 	QCheckBox* m_clickOrder = nullptr;
 	QRadioButton* m_objAuto = nullptr;
 	QRadioButton* m_objManual = nullptr;

@@ -46,6 +46,8 @@ public:
 	~KeyCatcher() override { release(); }
 	void engage(const QSet<int>& keys, std::function<void(int)> onKey);
 	void release();
+	//! the keys are taken only while this returns true (e.g. not in another window of the same tool)
+	void setCondition(std::function<bool()> when) { m_when = std::move(when); }
 
 protected:
 	bool eventFilter(QObject* obj, QEvent* e) override;
@@ -53,6 +55,7 @@ protected:
 private:
 	QSet<int> m_keys;
 	std::function<void(int)> m_onKey;
+	std::function<bool()> m_when;
 	bool m_on = false;
 };
 } // namespace slamkit

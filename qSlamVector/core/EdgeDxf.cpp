@@ -203,7 +203,7 @@ std::string build(const std::vector<Polyline>& linesIn, const std::vector<Layer>
 	G(2, "TABLES");
 	G(0, "TABLE");
 	G(2, "LTYPE");
-	GI(70, 1);
+	GI(70, 2);
 	G(0, "LTYPE");
 	G(2, "CONTINUOUS");
 	GI(70, 64);
@@ -211,6 +211,14 @@ std::string build(const std::vector<Polyline>& linesIn, const std::vector<Layer>
 	GI(72, 65);
 	GI(73, 0);
 	GD(40, 0);
+	G(0, "LTYPE");
+	G(2, "DASHED");
+	GI(70, 64);
+	G(3, "Dashed __ __ __");
+	GI(72, 65);
+	GI(73, 2);
+	GD(40, 0.3); // (m) 20 cm dash, 10 cm gap
+	GD(49, 0.2), GD(49, -0.1);
 	G(0, "ENDTAB");
 	G(0, "TABLE");
 	G(2, "LAYER");
@@ -221,7 +229,7 @@ std::string build(const std::vector<Polyline>& linesIn, const std::vector<Layer>
 		G(2, L.name);
 		GI(70, 0);
 		GI(62, L.color);
-		G(6, "CONTINUOUS");
+		G(6, L.dashed ? "DASHED" : "CONTINUOUS");
 	}
 	G(0, "ENDTAB");
 	G(0, "ENDSEC");
@@ -230,6 +238,18 @@ std::string build(const std::vector<Polyline>& linesIn, const std::vector<Layer>
 	G(2, "ENTITIES");
 	for (const Polyline& L : lines)
 	{
+		if (std::any_of(layers.begin(), layers.end(), [&](const Layer& l) { return l.dashed && l.name == L.layer; }))
+		{
+			for (size_t k = 0; k + (L.closed ? 0 : 1) < L.pts.size(); ++k)
+			{
+				const auto &a = L.pts[k], &b = L.pts[(k + 1) % L.pts.size()];
+				G(0, "LINE");
+				G(8, L.layer);
+				GD(10, a[0]), GD(20, a[1]), GD(30, a[2]);
+				GD(11, b[0]), GD(21, b[1]), GD(31, b[2]);
+			}
+			continue;
+		}
 		G(0, "POLYLINE");
 		G(8, L.layer);
 		GI(66, 1);

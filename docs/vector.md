@@ -19,7 +19,7 @@ V menu *Plugins → SLAM vektorizácia* sú:
 
 | Položka | Čo robí |
 |---|---|
-| **Roviny a útvary** | hrana z 2 rovín, útvar, miestnosť jedným klikom, otvory, pôdorys podlažia |
+| **Roviny a útvary** | hrana z 2 rovín, kostra budovy, útvar, miestnosť jedným klikom, otvory, pôdorys podlažia |
 | **Sledovanie línie, rezy, kóty** | automatické / ručné línie, rez s profilom, výškové kóty |
 | **Potrubia a valce** | os valca s priemerom |
 | **Odchýlky od roviny** | farebná mapa odchýlok + protokol |
@@ -37,6 +37,8 @@ zvýraznenie plochy). Nastavenia nástroja sú priamo v paneli v rozbaľovacích
 
 Kým je panel otvorený, kláves **Delete** maže len označenú položku v paneli (rovinu, stenu) – skratka
 CloudCompare *Delete* (zmazanie vybraného mračna v DB) je dovtedy vypnutá a po zatvorení panela sa vráti.
+Klávesy **Enter, Esc, Backspace, Delete a medzerník** fungujú aj po kliknutí do panela alebo do DB stromu. V textovom
+poli a v inom okne (nastavenia, rez) si ich nechá to pole alebo okno.
 Vysoký panel sa neskracuje, ale dá sa posúvať.
 
 *3D kurzor* sa prichytáva na mračno: šípka ukazuje normálu (zelená = k tebe, červená = od teba, ⊙ / ⊗ pri
@@ -70,8 +72,8 @@ a vyklikať vnútorné hrany miestností. Orez platí aj pre X-ray a pre okno re
 
 ## Roviny a útvary
 
-Režim **Interiér / Exteriér** v hlavičke vyberá nástroje: v interiéri hrana, útvar, miestnosť, otvory,
-pôdorys; v exteriéri hrana a útvar s terénom.
+Režim **Interiér / Exteriér** v hlavičke vyberá nástroje: v interiéri hrana, kostra budovy, útvar, miestnosť,
+otvory, pôdorys; v exteriéri hrana, kostra budovy a útvar s terénom.
 
 ### Hrana z 2 rovín
 
@@ -84,6 +86,36 @@ Typ hrany:
 - **Priamka** – každá plocha = jedna rovina, hrana = ich priesečník (úsečky).
 - **Lomená** – plochy sa rozrastú aj po prehnutej časti, hrana sa zmeria v krokoch (*Krok merania*, 25 cm)
   a zjednoduší sa: vrchol pribudne tam, kde sa skutočná hrana odchýli viac ako o *Toleranciu zlomu* (2 cm).
+
+**Roh stien aj cez zvod alebo krík** (len pri *Priamke*, predvolene vypnuté): zvislý roh dvoch stien sa vypočíta
+rovnako ako v Kostre budovy. Doterajší výpočet kreslí roh len tam, kde sú do 10 cm od neho body oboch stien, takže
+za odkvapovou rúrou chýba alebo je krátky. S voľbou stačí jedna stena, ktorá pri rohu naozaj končí. Časti bez bodov
+sú prerušované vo vrstve HRANY_ODHAD. Pri iných hranách (podlaha a stena, strecha) sa nič nemení.
+
+### Kostra budovy
+
+Zvislé rohy, horné hrany a päta celej budovy z označených stien, naraz.
+
+1. **Označím steny sám**: klikni na steny. Kusy tej istej steny (medzi oknami, za balkónom) sa pridajú samy, zvyšok
+   pridá Shift + klik. Alebo **Navrhnúť celý dom z jedného kliknutia**: klikni na jednu stenu a ostatné sa okolo
+   domu nájdu samy.
+2. Steny v zozname **Vybrané** sú vo farbách aj v 3D okne. Skontroluj ich, chýbajúcu doklikni, zlú odober (Delete).
+   *Nájsť susedné steny* skúsi pokračovať od označenej steny.
+3. **Enter** nakreslí kostru. **Backspace** ju zmaže a steny vráti do zoznamu, takže sa dajú upraviť.
+
+Čo sa kreslí:
+
+- **Rohy** (ZVISLE_HRANY): aj tam, kde vidno len jednu stenu, ak pri rohu naozaj končí (zvod, krík, výklenok).
+- **Horné hrany** (OBRYS_HORE): z jednej steny, strecha netreba. Šikmá hrana štítu je tiež horná hrana.
+- **Spodok stien** (OBRYS_DOLE): *Automaticky* kreslí v exteriéri pätu steny na teréne (treba klasifikovaný terén),
+  inak hranu, kde body steny končia. Dá sa vybrať aj len koniec bodov alebo nič.
+- **Odhadnuté časti** (HRANY_ODHAD): prerušovane to, čo nie je podložené bodmi, napríklad roh za živým plotom až
+  po terén. Dajú sa vypnúť. V paneli je vždy dĺžka podložená bodmi a dĺžka odhadu.
+
+Na čo si dať pozor: v zariadených miestnostiach vie vzniknúť falošný roh na skrini, na stavenisku s lešením sa
+okolo domu nájde len časť stien a v päte ostane medzera tam,
+kde ju zakrýva súvislý krík. Presnosť polohy je rovnaká ako pri
+Hrane z 2 rovín (asi 3 mm na skúšobných mračnách), rozdiel je v tom, koľko rohov sa nájde a aké sú úplné.
 
 ### Útvar z viacerých rovín
 
@@ -279,15 +311,15 @@ Shift + klik pridá ďalší kus tej istej plochy a mapa sa prepočíta.
 ## Vrstvy výsledkov
 
 Výsledky sú v DB strome v skupine **SLAM – <mračno>**, rozdelené do podvrstiev podľa vrstiev DXF
-(HRANY, LINIE, ZNACENIE, PROFILY, POTRUBIA, STLPY, KOTY…). V paneli **SLAM** je sekcia **Vrstvy výsledkov** –
+(HRANY, HRANY_ODHAD, LINIE, ZNACENIE, PROFILY, POTRUBIA, STLPY, KOTY…). V paneli **SLAM** je sekcia **Vrstvy výsledkov** –
 počet objektov a vypínač každej vrstvy naraz vo všetkých skupinách. Vypnutá vrstva sa neexportuje do DXF.
 
 ## Spojenie rohov a export DXF
 
 - **Spojiť rohy**: konce susedných hrán sa predĺžia / skrátia do spoločného rohu (do 0,5 m) a spoja sa do
   súvislých polylínií. Pôvodné hrany sa skryjú (odstránenie výsledku ich vráti).
-- **Export DXF…**: DXF R12 v globálnych súradniciach, vrstvy HRANY, OBRYS_DOLE, OBRYS_HORE, ZVISLE_HRANY,
-  OTVORY, LINIE, POTRUBIA, PODORYS, REZY, KOTY; 3D alebo 2D pôdorys. **Čistá topológia**: konce čiar bližšie
+- **Export DXF…**: DXF R12 v globálnych súradniciach, vrstvy HRANY, HRANY_ODHAD (prerušovaná čiara),
+  OBRYS_DOLE, OBRYS_HORE, ZVISLE_HRANY, OTVORY, LINIE, POTRUBIA, PODORYS, REZY, KOTY; 3D alebo 2D pôdorys. **Čistá topológia**: konce čiar bližšie
   ako tolerancia (3 cm) sa zlúčia do jedného bodu a konce pri inej čiare sa na ňu presunú (T-spoj) – výkres
   bez medzier a presahov. Skryté objekty sa neexportujú.
 

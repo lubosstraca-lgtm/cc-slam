@@ -67,6 +67,8 @@ bool KeyCatcher::eventFilter(QObject* obj, QEvent* e)
 		return QObject::eventFilter(obj, e);
 	if (QApplication::activeModalWidget() || QApplication::activePopupWidget())
 		return QObject::eventFilter(obj, e);
+	if (m_when && !m_when())
+		return QObject::eventFilter(obj, e);
 	QWidget* f = QApplication::focusWidget();
 	if (f && (qobject_cast<QLineEdit*>(f) || qobject_cast<QTextEdit*>(f) || qobject_cast<QPlainTextEdit*>(f)))
 		return QObject::eventFilter(obj, e);
