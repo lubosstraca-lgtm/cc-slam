@@ -84,7 +84,7 @@ QList<QAction*> qSlamNormals::getActions()
 		connect(m_action, &QAction::triggered, this, &qSlamNormals::doCompute);
 	}
 	// all SLAM plugins together: menu "SLAM", toolbar "SLAM", panel "SLAM" (slamkit/cc/SlamUi.h)
-	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Normály"), 10, {m_action});
+	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_PREPARE, 10, {m_action});
 	return {m_action};
 }
 

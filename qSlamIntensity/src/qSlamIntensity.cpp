@@ -347,7 +347,7 @@ QList<QAction*> qSlamIntensity::getActions()
 		connect(m_action, &QAction::triggered, this, &qSlamIntensity::doNormalize);
 	}
 	// all SLAM plugins together: menu "SLAM", toolbar "SLAM", panel "SLAM" (slamkit/cc/SlamUi.h)
-	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Intenzita"), 15, {m_action});
+	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_PREPARE, 11, {m_action});
 	return {m_action};
 }
 

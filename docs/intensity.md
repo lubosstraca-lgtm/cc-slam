@@ -12,7 +12,7 @@ Plugin je súčasťou balíka SLAM pluginov – návod na inštaláciu je v [REA
 
 1. Načítaj mračno (alebo všetky diely jedného projektu, napr. `Cechy2_points_1..3.laz`) a trajektóriu
    (`process/output/trajectory.las` – mračno s GPS časom).
-2. Vyber mračná a spusti *SLAM → Intenzita → Normalizácia intenzity*.
+2. Vyber mračná a spusti *SLAM → Príprava → Normalizácia intenzity*.
 3. V dialógu:
    - **Pole intenzity** (predvolene `Intensity`), **Trajektória**;
    - **Surové dáta OmniSLAM** – priečinok projektu (s podpriečinkom `data`, v ňom `lidar1.ls` alebo

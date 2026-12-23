@@ -5,6 +5,7 @@
 #include "SlamClip.h"
 #include "JobProfile.h"
 #include "CrossMapDialog.h"
+#include "ToolWindow.h"
 #include "GhostUtil.h"
 
 // CloudCompare
@@ -21,6 +22,7 @@
 // Qt
 #include <QAbstractSpinBox>
 #include <QApplication>
+#include <QButtonGroup>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <limits>
@@ -29,7 +31,6 @@
 #include <QDoubleSpinBox>
 #include <QEventLoop>
 #include <QFormLayout>
-#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -43,6 +44,8 @@
 #include <QSettings>
 #include <QSpinBox>
 #include <QTextEdit>
+#include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 // std
@@ -80,113 +83,154 @@ QString tag()
 }
 } // namespace
 
+namespace win = slamkit::win;
+
 GhostTool::GhostTool(ccMainAppInterface* app, QWidget* parent)
     : ccOverlayDialog(parent)
     , m_app(app)
 {
 	setWindowTitle("Ghosty");
-	auto* main = new QVBoxLayout(this);
+	m_content = new QWidget;
+	auto* main = new QVBoxLayout(m_content);
 	main->setContentsMargins(8, 8, 8, 8);
+	main->setSpacing(6);
+	auto quiet = [](QPushButton* b) {
+		b->setFocusPolicy(Qt::NoFocus); // the keys belong to the tool
+		return b;
+	};
 
-	// job profile shared by the SLAM plugins: Interior -> mirrors on walls (vertical, 2 points),
-	// the others -> water surfaces (horizontal)
-	m_profile = new QComboBox;
-	m_profile->addItems(slamkit::profileNames());
-	m_profile->setToolTip(QString::fromUtf8("Profil zákazky – spoločný pre všetky SLAM pluginy, uloží sa do mračna.\n"
-	                                        "Interiér: zrkadlá na stenách (zvislá rovina), ostatné: vodná hladina (vodorovná)."));
-	connect(m_profile, QOverload<int>::of(&QComboBox::activated), this, [this](int k) {
-		slamkit::setJobProfile(m_cloud, k);
-		applyProfile(k);
+	// ---- the settings: everything that is set once
+	m_settings = new win::SettingsDialog(QString::fromUtf8("Ghosty"), this, [this]() {
+		m_window->setValue(1.0);
+		m_snap->setChecked(true);
+		m_classify->setChecked(false);
+		m_class->setValue(7);
 	});
 	{
+		auto* f = m_settings->page(QString::fromUtf8("Rez a zápis"));
+		// job profile shared by the SLAM plugins: Interior -> mirrors on walls (vertical, 2 points),
+		// the others -> water surfaces (horizontal)
+		m_profile = new QComboBox;
+		m_profile->addItems(slamkit::profileNames());
+		m_profile->setToolTip(QString::fromUtf8("Profil zákazky – spoločný pre všetky SLAM pluginy, uloží sa do mračna.\n"
+		                                        "Interiér: zrkadlá na stenách (zvislá rovina), ostatné: vodná hladina (vodorovná)."));
+		f->addRow(QString::fromUtf8("Profil zákazky:"), m_profile);
+		m_window = new QDoubleSpinBox;
+		m_window->setRange(0.2, 50);
+		m_window->setDecimals(1);
+		m_window->setValue(1.0);
+		m_window->setSuffix(" m");
+		m_window->setToolTip("Mapa siaha takto ďaleko za koncové body rezu (pri vodorovnej a všeobecnej rovine: polomer okolo bodov)");
+		f->addRow("Okraj mapy:", m_window);
+		m_snap = new QCheckBox("Prichytiť na stenu");
+		m_snap->setChecked(true);
+		m_snap->setToolTip("Rovina sa z bodov v páse ±30 cm okolo čiary natočí (±8°) a posunie na líce steny najbližšie k čiare");
+		f->addRow(m_snap);
+		auto* rowCls = new QHBoxLayout;
+		m_classify = new QCheckBox("Zapísať do klasifikácie, trieda:");
+		m_classify->setToolTip("Ghosty dostanú v poli Classification túto triedu (7 = low noise, 18 = high noise).\n"
+		                       "Ak pole neexistuje, vytvorí sa (ostatné body = 1, unclassified). Späť vráti pôvodnú triedu.");
+		m_class = new QSpinBox;
+		m_class->setRange(0, 255);
+		m_class->setValue(7);
+		rowCls->addWidget(m_classify);
+		rowCls->addWidget(m_class);
+		rowCls->addStretch(1);
+		f->addRow(rowCls);
+	}
+
+	// ---- head
+	main->addWidget(win::head(QString::fromUtf8("Ghosty"), [this]() { openSettings(); },
+	                          QString::fromUtf8("Profil zákazky, okraj mapy, prichytenie na stenu, zápis do klasifikácie. Bežne ich netreba meniť.")));
+	m_title = new win::Hint(QString());
+	main->addWidget(m_title);
+
+	// ---- what the reflection comes from
+	m_modes = new QButtonGroup(this);
+	{
 		auto* row = new QHBoxLayout;
-		row->addWidget(new QLabel(QString::fromUtf8("Profil zákazky:")));
-		row->addWidget(m_profile, 1);
+		row->setSpacing(4);
+		const char* names[] = {"Zrkadlo", "Voda, podlaha", "Pod terénom"};
+		const char* tips[] = {"Zrkadlo, sklo alebo lesklá stena: označ jeho rovinu, v mape prechodov lúčov potom obrys.",
+		                      "Vodná hladina alebo lesklá podlaha: stačí klik na jej úroveň.",
+		                      "Odrazy v mokrej vozovke, v kaluži alebo v skle pri zemi: body hlbšie pod terénom, bez klikania."};
+		for (int k = 0; k < 3; ++k)
+		{
+			auto* b = win::toggle(QString::fromUtf8(names[k]), QString::fromUtf8(tips[k]));
+			m_modes->addButton(b, k);
+			row->addWidget(b, 1);
+		}
 		main->addLayout(row);
 	}
 
-	m_title = new QLabel;
-	m_title->setWordWrap(true);
-	main->addWidget(m_title);
-
 	auto* form = new QFormLayout;
-	m_trajCombo = new QComboBox;
-	m_trajCombo->setToolTip("Trajektória z toho istého spracovania ako mračno (bod = poloha skenera, pole GPS času)");
-	form->addRow("Trajektória:", m_trajCombo);
+	form->setContentsMargins(0, 0, 0, 0);
 	m_planeType = new QComboBox;
-	m_planeType->addItem("Čiara v pôdoryse (bez pickovania)");
-	m_planeType->addItem("Zvislá – 2 body (pick)");
-	m_planeType->addItem("Vodorovná – 1 bod (pick)");
-	m_planeType->addItem("Všeobecná – 3 body (pick)");
-	m_planeType->addItem("Z ghost bodov (pick) – nájsť rovinu");
-	m_planeType->setToolTip("Čiara v pôdoryse: v pohľade zhora 2 kliky pozdĺž steny – okamžité aj pri veľkom mračne\n"
-	                        "Zvislá – 2 body: pick bodov na stene (pomalšie pri veľkom mračne)\n"
-	                        "Vodorovná – 1 bod: vodná hladina, lesklá podlaha\n"
-	                        "Všeobecná – 3 body: šikmé sklo, strešné okno\n"
-	                        "Z ghost bodov: klikni 1–5 bodov, o ktorých vieš, že sú odraz – ukáže sa lúč od skenera\n"
-	                        "a „Nájsť rovinu“ odhadne rovinu zrkadla / skla");
-	form->addRow("Rez:", m_planeType);
-	auto* rowLine = new QHBoxLayout;
-	m_btnTop = new QPushButton("Pohľad zhora");
-	m_btnTop->setToolTip("Ortografický pohľad zhora (na kreslenie čiary v pôdoryse)");
-	m_snap = new QCheckBox("Prichytiť na stenu");
-	m_snap->setChecked(true);
-	m_snap->setToolTip("Rovina sa z bodov v páse ±30 cm okolo čiary natočí (±8°) a posunie na líce steny najbližšie k čiare");
-	rowLine->addWidget(m_btnTop);
-	rowLine->addWidget(m_snap);
-	form->addRow(rowLine);
-	m_window = new QDoubleSpinBox;
-	m_window->setRange(0.2, 50);
-	m_window->setDecimals(1);
-	m_window->setValue(1.0);
-	m_window->setSuffix(" m");
-	m_window->setToolTip("Mapa siaha takto ďaleko za koncové body rezu (pri vodorovnej a všeobecnej rovine: polomer okolo bodov)");
-	form->addRow("Okraj mapy:", m_window);
-	auto* rowGh = new QHBoxLayout;
-	m_btnEstimate = new QPushButton("Nájsť rovinu zrkadla");
-	m_btnEstimate->setToolTip("Z kliknutých ghost bodov odhadne rovinu zrkadla (prvý povrch, ktorým ich lúče prechádzajú)\n"
-	                          "a otvorí jej mapu prechodov. Najlepšie 2–3 zjavné ghosty (napr. za stenou).");
-	m_btnClearRays = new QPushButton("Vymazať lúče");
-	rowGh->addWidget(m_btnEstimate);
-	rowGh->addWidget(m_btnClearRays);
-	form->addRow(rowGh);
+	m_planeType->addItem(QString::fromUtf8("Čiarou v pôdoryse"), P_LINE);
+	m_planeType->addItem(QString::fromUtf8("2 body na stene (zvislá)"), P_VERTICAL);
+	m_planeType->addItem(QString::fromUtf8("3 body (šikmá)"), P_GENERAL);
+	m_planeType->addItem(QString::fromUtf8("Neviem kde je, kliknem ghosty"), P_GHOSTS);
+	m_planeType->setToolTip("Čiarou v pôdoryse: v pohľade zhora 2 kliky pozdĺž steny – okamžité aj pri veľkom mračne\n"
+	                        "2 body na stene: zvislá rovina cez 2 body mračna\n"
+	                        "3 body: šikmé sklo, strešné okno\n"
+	                        "Kliknem ghosty: klikni 1–5 bodov, o ktorých vieš, že sú odraz – ukáže sa lúč od skenera\n"
+	                        "a „Nájsť rovinu zrkadla“ odhadne rovinu zrkadla / skla");
+	m_planeLabel = new QLabel(QString::fromUtf8("Rovinu označím:"));
+	form->addRow(m_planeLabel, m_planeType);
+	m_trajCombo = new QComboBox;
+	m_trajCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+	m_trajCombo->setMinimumContentsLength(14);
+	m_trajCombo->setToolTip("Trajektória z toho istého spracovania ako mračno (bod = poloha skenera, pole GPS času)");
+	m_trajLabel = new QLabel(QString::fromUtf8("Trajektória:"));
+	form->addRow(m_trajLabel, m_trajCombo);
 	main->addLayout(form);
 
-	m_info = new QLabel;
-	m_info->setWordWrap(true);
-	m_info->setMinimumWidth(320);
+	// ---- what to do now, and the buttons for it
+	m_info = new win::InfoBox;
 	main->addWidget(m_info);
-
-	auto* gRes = new QGroupBox("Ghosty");
-	auto* lRes = new QVBoxLayout(gRes);
-	m_hide = new QCheckBox("Skryť ghosty (H)");
-	m_hide->setToolTip("Ghosty sa v 3D okne skryjú (ako pri nástroji Segment). Mračno sa tým nemení –\n"
-	                   "pri uložení obsahuje všetky body; na export použi Rozdeliť alebo klasifikáciu.");
-	lRes->addWidget(m_hide);
-	auto* rowCls = new QHBoxLayout;
-	m_classify = new QCheckBox("Zapísať do klasifikácie, trieda:");
-	m_classify->setToolTip("Ghosty dostanú v poli Classification túto triedu (7 = low noise, 18 = high noise).\n"
-	                       "Ak pole neexistuje, vytvorí sa (ostatné body = 1, unclassified). Späť vráti pôvodnú triedu.");
-	m_class = new QSpinBox;
-	m_class->setRange(0, 255);
-	m_class->setValue(7);
-	rowCls->addWidget(m_classify);
-	rowCls->addWidget(m_class);
-	rowCls->addStretch(1);
-	lRes->addLayout(rowCls);
-	m_btnBelow = new QPushButton(QString::fromUtf8("Odrazy pod terénom…"));
+	m_btnTop = quiet(new QPushButton("Pohľad zhora"));
+	m_btnTop->setToolTip("Ortografický pohľad zhora (na kreslenie čiary v pôdoryse)");
+	main->addWidget(m_btnTop);
+	m_btnEstimate = quiet(win::primary("Nájsť rovinu zrkadla"));
+	m_btnEstimate->setToolTip("Z kliknutých ghost bodov odhadne rovinu zrkadla (prvý povrch, ktorým ich lúče prechádzajú)\n"
+	                          "a otvorí jej mapu prechodov. Najlepšie 2–3 zjavné ghosty (napr. za stenou).");
+	main->addWidget(m_btnEstimate);
+	m_btnClearRays = quiet(new QPushButton("Vymazať lúče"));
+	main->addWidget(m_btnClearRays);
+	m_btnBelow = quiet(win::primary(QString::fromUtf8("Nájsť odrazy pod terénom…")));
 	m_btnBelow->setToolTip(QString::fromUtf8("Body hlbšie pod terénom (odraz v mokrej vozovke, v kaluži, v skle pri zemi) – bez trajektórie.\n"
 	                                         "Treba pole HeightAboveGround z Klasifikácie terénu. Voliteľne len tmavé body\n"
 	                                         "(odrazy majú nižšiu intenzitu). Výsledok je ako jedno „zrkadlo“ v zozname (dá sa vrátiť)."));
-	lRes->addWidget(m_btnBelow);
 	connect(m_btnBelow, &QPushButton::clicked, this, &GhostTool::belowGround);
-	main->addWidget(gRes);
+	main->addWidget(m_btnBelow);
+	m_hide = new QCheckBox("Skryť ghosty (H)");
+	m_hide->setFocusPolicy(Qt::NoFocus);
+	m_hide->setToolTip("Ghosty sa v 3D okne skryjú (ako pri nástroji Segment). Mračno sa tým nemení –\n"
+	                   "pri uložení obsahuje všetky body; na export použi Rozdeliť alebo klasifikáciu.");
+	main->addWidget(m_hide);
 
-	auto* gList = new QGroupBox("Zrkadlá tohto mračna");
+	// ---- back, discard, close (a mirror is saved in the map window: „Odfiltrovať“)
+	main->addWidget(win::line());
+	auto* row = new QHBoxLayout;
+	m_btnUndo = quiet(new QPushButton("Vrátiť zrkadlo (Ctrl+Z)"));
+	m_btnUndo->setToolTip("Zruší posledné zrkadlo (body sa vrátia, obrys sa zmaže)");
+	m_btnDrop = quiet(new QPushButton(QString::fromUtf8("Zahodiť kliky (Esc)")));
+	m_btnDrop->setToolTip(QString::fromUtf8("Začne označovať rovinu odznova. Backspace vráti len posledný klik."));
+	connect(m_btnDrop, &QPushButton::clicked, this, [this]() { resetClicks(); });
+	auto* btnClose = quiet(new QPushButton("Zavrieť"));
+	row->addWidget(m_btnUndo);
+	row->addWidget(m_btnDrop);
+	row->addStretch(1);
+	row->addWidget(btnClose);
+	main->addLayout(row);
+
+	// ---- mirrors of this cloud
+	auto* gList = new QWidget;
 	auto* lList = new QVBoxLayout(gList);
+	lList->setContentsMargins(0, 0, 0, 0);
 	m_mirrorList = new QListWidget;
 	m_mirrorList->setSelectionMode(QAbstractItemView::ExtendedSelection);
-	m_mirrorList->setMinimumHeight(90);
+	m_mirrorList->setFixedHeight(110);
 	m_mirrorList->setToolTip("Dvojklik = priblížiť. Výber viacerých: Ctrl / Shift.");
 	lList->addWidget(m_mirrorList);
 	auto* rowList = new QHBoxLayout;
@@ -196,44 +240,33 @@ GhostTool::GhostTool(ccMainAppInterface* app, QWidget* parent)
 	rowList->addWidget(m_btnDelete);
 	rowList->addWidget(m_btnZoom);
 	lList->addLayout(rowList);
-	main->addWidget(gList);
+	auto* rowOut = new QHBoxLayout;
+	m_btnSplit = new QPushButton("Rozdeliť");
+	m_btnSplit->setToolTip("Vytvorí dve mračná: čisté (Ghost = 0) a ghosty (Ghost > 0); pôvodné skryje");
+	m_btnApplySaved = new QPushButton("Použiť uložené obrysy…");
+	m_btnApplySaved->setToolTip("Obrysy zrkadiel z iného mračna (napr. zriedeného) aplikuje na toto mračno.\n"
+	                            "Použijú sa obrysy vybrané v strome, inak všetky obrysy iných mračien.");
+	rowOut->addWidget(m_btnSplit);
+	rowOut->addWidget(m_btnApplySaved);
+	lList->addLayout(rowOut);
+	m_listSec = new win::Section(QString::fromUtf8("Zrkadlá tohto mračna"), gList, "qGhostFilter/open_list", false, [this]() { fitPanel(); });
+	main->addWidget(m_listSec);
 
 	// permanent height clip shared with SLAM vectorization (e.g. hide the ceiling above a mirror)
-	auto* gClip = new QGroupBox(QString::fromUtf8("Orez výšky (spoločný so SLAM vektorizáciou)"));
-	gClip->setCheckable(true);
-	gClip->setChecked(slamclip::active());
-	auto* lClip = new QVBoxLayout(gClip);
 	m_clipPanel = new slamclip::Panel(m_app, [this](int mode) {
 		m_clipPick = mode;
 		m_app->dispToConsole(tag() + (mode == 3 ? QString::fromUtf8("Klikni na podlahu podlažia – orez sa nastaví okolo nej.")
 		                                        : QString::fromUtf8("Klikni bod, ktorého výška bude %1 orezu.").arg(mode == 1 ? "vrch" : "spodok")));
 	});
-	lClip->addWidget(m_clipPanel);
-	m_clipPanel->setVisible(gClip->isChecked());
-	connect(gClip, &QGroupBox::toggled, m_clipPanel, &QWidget::setVisible);
-	main->addWidget(gClip);
+	main->addWidget(new win::Section(QString::fromUtf8("Orez výšky (napr. skryť strop)"), m_clipPanel, "qGhostFilter/open_clip", false, [this]() { fitPanel(); }));
 
-	m_status = new QLabel;
-	m_status->setWordWrap(true);
-	main->addWidget(m_status);
+	m_content->setMinimumWidth(win::kWidth);
+	m_scroll = win::wrap(this, m_content);
 
-	auto* row = new QHBoxLayout;
-	m_btnUndo = new QPushButton("Späť (Ctrl+Z)");
-	m_btnUndo->setToolTip("Zruší posledné zrkadlo (body sa vrátia, obrys sa zmaže)");
-	m_btnSplit = new QPushButton("Rozdeliť");
-	m_btnSplit->setToolTip("Vytvorí dve mračná: čisté (Ghost = 0) a ghosty (Ghost > 0); pôvodné skryje");
-	row->addWidget(m_btnUndo);
-	row->addWidget(m_btnSplit);
-	main->addLayout(row);
-	auto* row2 = new QHBoxLayout;
-	m_btnApplySaved = new QPushButton("Použiť uložené obrysy…");
-	m_btnApplySaved->setToolTip("Obrysy zrkadiel z iného mračna (napr. zriedeného) aplikuje na toto mračno.\n"
-	                            "Použijú sa obrysy vybrané v strome, inak všetky obrysy iných mračien.");
-	auto* btnClose = new QPushButton("Zavrieť");
-	row2->addWidget(m_btnApplySaved);
-	row2->addWidget(btnClose);
-	main->addLayout(row2);
-
+	connect(m_modes, &QButtonGroup::idClicked, this, [this](int) {
+		resetClicks();
+		applyInteraction();
+	});
 	connect(m_planeType, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
 		resetClicks();
 		applyInteraction();
@@ -297,9 +330,55 @@ GhostTool::~GhostTool()
 	delete m_rayScanners;
 }
 
+int GhostTool::planeType() const
+{
+	if (m_modes->checkedId() == M_BELOW)
+		return P_NONE;
+	return m_modes->checkedId() == M_WATER ? int(P_HORIZONTAL) : m_planeType->currentData().toInt();
+}
+
+void GhostTool::setPlaneType(int type)
+{
+	if (type == P_HORIZONTAL)
+	{
+		m_modes->button(M_WATER)->setChecked(true);
+		return;
+	}
+	m_modes->button(M_MIRROR)->setChecked(true);
+	m_planeType->setCurrentIndex(std::max(0, m_planeType->findData(type)));
+}
+
+void GhostTool::openSettings()
+{
+	// modal: the keys of the tool do not take the digits typed here
+	saveSettings();
+	const int profile = m_profile->currentIndex();
+	if (m_settings->run())
+	{
+		saveSettings();
+		if (m_profile->currentIndex() != profile)
+		{
+			slamkit::setJobProfile(m_cloud, m_profile->currentIndex());
+			applyProfile(m_profile->currentIndex());
+			resetClicks();
+		}
+	}
+	else
+	{
+		loadSettings();
+		m_profile->setCurrentIndex(profile);
+	}
+	updateInfo();
+}
+
+void GhostTool::fitPanel()
+{
+	win::fit(this, m_scroll, m_content, m_associatedWin ? m_associatedWin->qtHeight() : 0);
+}
+
 void GhostTool::applyProfile(int profile)
 {
-	m_planeType->setCurrentIndex(profile == slamkit::PROFILE_INTERIOR ? P_VERTICAL : P_HORIZONTAL);
+	setPlaneType(profile == slamkit::PROFILE_INTERIOR ? P_VERTICAL : P_HORIZONTAL);
 }
 
 void GhostTool::setCloud(ccPointCloud* pc)
@@ -344,7 +423,7 @@ bool GhostTool::start()
 		                     "Nie je otvorená trajektória (mračno s poľom GPS času).\nOtvor trajektóriu z toho istého spracovania a spusti nástroj znova.");
 		return false;
 	}
-	m_title->setText(QString("<b>Ghosty – zrkadlá a odrazy</b><br>Mračno: %1 (%2 bodov)").arg(m_cloud->getName(), fmtCount(m_cloud->size())));
+	m_title->setText(QString("Mračno: %1 (%2 bodov)").arg(m_cloud->getName(), fmtCount(m_cloud->size())));
 	CCVector3 bbMin, bbMax;
 	m_cloud->getBoundingBox(bbMin, bbMax);
 	m_zRef = 0.5 * (double(bbMin.z) + double(bbMax.z));
@@ -475,8 +554,10 @@ bool GhostTool::eventFilter(QObject* obj, QEvent* e)
 
 int GhostTool::clicksNeeded() const
 {
-	switch (m_planeType->currentIndex())
+	switch (planeType())
 	{
+	case P_NONE:
+		return INT_MAX; // nothing to click
 	case P_HORIZONTAL:
 		return 1;
 	case P_GENERAL:
@@ -512,7 +593,7 @@ void GhostTool::removeLastClick()
 		m_clicks.pop_back();
 		if (!m_clickIdx.empty())
 			m_clickIdx.pop_back();
-		if (m_planeType->currentIndex() == P_GHOSTS && !m_rays.empty())
+		if (planeType() == P_GHOSTS && !m_rays.empty())
 		{
 			if (m_associatedWin)
 				m_associatedWin->removeFromOwnDB(m_rays.back());
@@ -545,7 +626,7 @@ void GhostTool::updateInfo()
 {
 	const int need = clicksNeeded(), have = int(m_clicks.size());
 	QString what;
-	switch (m_planeType->currentIndex())
+	switch (planeType())
 	{
 	case P_LINE:
 		what = have == 0 ? QString("V pohľade zhora klikni <b>začiatok čiary</b> pozdĺž steny (stačí približne).")
@@ -555,8 +636,12 @@ void GhostTool::updateInfo()
 			CCVector3d P;
 			bool above = true;
 			if (screenToGround(m_associatedWin->qtWidth() / 2, m_associatedWin->qtHeight() / 2, P, above) && !above)
-				what += "<br><span style='color:#d80'>Nie si v pohľade zhora – klikni „Pohľad zhora“.</span>";
+				what += "<br><span style='color:#c03030'>Nie si v pohľade zhora – klikni „Pohľad zhora“.</span>";
 		}
+		break;
+	case P_NONE:
+		what = QString::fromUtf8("Nájde body hlboko pod terénom (mokrá vozovka, kaluž, sklo pri zemi). Netreba klikať do mračna, "
+		                         "treba len výšku nad terénom z nástroja <b>Klasifikácia terénu</b>.");
 		break;
 	case P_HORIZONTAL:
 		what = "Klikni na bod <b>na úrovni hladiny</b> (breh, okraj vody).";
@@ -572,24 +657,32 @@ void GhostTool::updateInfo()
 		what = have == 0 ? QString("Klikni <b>1. bod</b> na stenu so zrkadlom.") : QString("Klikni <b>2. bod</b> na tú istú stenu.");
 		break;
 	}
-	m_info->setText(QString("%1<br><small>Klik %2%3 · Esc = znova · Backspace = späť o klik · H = skryť ghosty · Ctrl+Z = späť</small>")
-	                    .arg(what)
-	                    .arg(have)
-	                    .arg(need == INT_MAX ? QString() : QString(" / %1").arg(need)));
-
+	const int type = planeType();
+	if (type != P_NONE)
+		what += need == INT_MAX ? QString::fromUtf8("<br><span style='color:#606060'>Kliknuté: %1</span>").arg(have)
+		                        : QString::fromUtf8("<br><span style='color:#606060'>Kliknuté: %1 z %2</span>").arg(have).arg(need);
 	size_t total = 0;
 	for (const Mirror& m : m_mirrors)
 		total += m.count;
-	m_status->setText(m_mirrors.empty() ? QString()
-	                                    : QString("Zrkadlá v tejto relácii: %1, ghostov: %2").arg(m_mirrors.size()).arg(fmtCount(total)));
+	if (!m_mirrors.empty())
+		what += QString::fromUtf8("<br>Teraz odfiltrované: <b>%1</b>, ghostov: %2").arg(m_mirrors.size()).arg(fmtCount(total));
+	m_info->setHtml(what);
+	m_planeType->setVisible(m_modes->checkedId() == M_MIRROR);
+	m_planeLabel->setVisible(m_modes->checkedId() == M_MIRROR);
+	m_trajCombo->setVisible(type != P_NONE);
+	m_trajLabel->setVisible(type != P_NONE);
+	m_btnBelow->setVisible(type == P_NONE);
+	m_btnDrop->setEnabled(have > 0);
 	m_btnUndo->setEnabled(!m_mirrors.empty());
 	m_btnSplit->setEnabled(m_cloud && m_cloud->getScalarFieldIndexByName(kGhostField) >= 0);
-	m_btnTop->setEnabled(m_planeType->currentIndex() == P_LINE);
-	m_btnEstimate->setVisible(m_planeType->currentIndex() == P_GHOSTS);
-	m_btnEstimate->setEnabled(m_planeType->currentIndex() == P_GHOSTS && !m_clicks.empty());
-	m_btnClearRays->setVisible(m_planeType->currentIndex() == P_GHOSTS || !m_rays.empty());
+	m_btnTop->setVisible(type == P_LINE);
+	m_btnEstimate->setVisible(planeType() == P_GHOSTS);
+	m_btnEstimate->setEnabled(planeType() == P_GHOSTS && !m_clicks.empty());
+	m_btnClearRays->setVisible(planeType() == P_GHOSTS || !m_rays.empty());
 	m_btnClearRays->setEnabled(!m_rays.empty() || m_planeShape != nullptr);
-	m_snap->setEnabled(m_planeType->currentIndex() == P_LINE || m_planeType->currentIndex() == P_VERTICAL);
+	fitPanel();
+	// widgets shown for the first time get their final size only once they are on the screen
+	QTimer::singleShot(0, this, [this]() { fitPanel(); });
 }
 
 bool GhostTool::screenToGround(int x, int y, CCVector3d& P, bool& fromAbove) const
@@ -631,7 +724,9 @@ void GhostTool::onClick(int x, int y)
 		}
 		return;
 	}
-	if (m_planeType->currentIndex() == P_LINE)
+	if (planeType() == P_NONE)
+		return;
+	if (planeType() == P_LINE)
 	{
 		CCVector3d P;
 		bool above = true;
@@ -650,7 +745,7 @@ void GhostTool::onClick(int x, int y)
 		m_app->dispToConsole(tag() + "Pod kliknutím nie je žiadny bod – klikni priamo na mračno", ccMainAppInterface::WRN_CONSOLE_MESSAGE);
 		return;
 	}
-	if (m_planeType->currentIndex() == P_GHOSTS)
+	if (planeType() == P_GHOSTS)
 	{
 		// the ghost point itself (its GPS time gives the scanner position): nearest cloud point
 		if (!m_runIdx)
@@ -772,7 +867,7 @@ bool GhostTool::makeInput(ghost::Input& in, QString& error)
 
 void GhostTool::runPlane()
 {
-	const int type = m_planeType->currentIndex();
+	const int type = planeType();
 	const std::vector<CCVector3d> clicks = m_clicks;
 	resetClicks(); // the next clicks start a new section
 
@@ -1191,7 +1286,7 @@ void GhostTool::belowGround()
 	if (!hag)
 	{
 		QMessageBox::information(m_app->getMainWindow(), "Ghosty",
-		                         QString::fromUtf8("Mračno nemá pole HeightAboveGround – najprv spusti SLAM → Klasifikácia terénu."));
+		                         QString::fromUtf8("Mračno nemá pole HeightAboveGround – najprv spusti SLAM → Terén a stromy → Klasifikácia terénu."));
 		return;
 	}
 	CCCoreLib::ScalarField* inten = cccompat::sfByName(m_cloud, "Intensity");
@@ -1218,6 +1313,7 @@ void GhostTool::belowGround()
 	rd->addWidget(dark), rd->addWidget(factor);
 	f->addRow(rd);
 	auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+	win::slovakButtons(bb, QString::fromUtf8("Spustiť"));
 	connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
 	connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
 	f->addRow(bb);
@@ -1310,6 +1406,7 @@ void GhostTool::belowGround()
 	m_mirrors.push_back(m);
 	updateVisibility();
 	refreshMirrorList();
+	updateInfo(); // the buttons Vrátiť / Rozdeliť
 	m_app->redrawAll();
 }
 
@@ -1833,6 +1930,7 @@ void GhostTool::refreshMirrorList()
 	}
 	m_btnDelete->setEnabled(false);
 	m_btnZoom->setEnabled(false);
+	m_listSec->setTitle(QString::fromUtf8("Zrkadlá tohto mračna (%1)").arg(m_mirrorList->count()));
 }
 
 void GhostTool::deleteMirrors(const std::set<int>& ids)
@@ -1911,7 +2009,7 @@ void GhostTool::loadSettings()
 {
 	QSettings s;
 	s.beginGroup("qGhostFilter");
-	m_planeType->setCurrentIndex(std::max(0, std::min(4, s.value("sectionType", 0).toInt())));
+	setPlaneType(std::max(0, std::min(4, s.value("sectionType", 0).toInt())));
 	m_window->setValue(s.value("mapMargin", 1.0).toDouble());
 	m_snap->setChecked(s.value("snap", true).toBool());
 	m_hide->setChecked(s.value("hide", false).toBool());
@@ -1925,7 +2023,7 @@ void GhostTool::saveSettings() const
 {
 	QSettings s;
 	s.beginGroup("qGhostFilter");
-	s.setValue("sectionType", m_planeType->currentIndex());
+	s.setValue("sectionType", planeType() == P_NONE ? m_planeType->currentData().toInt() : planeType());
 	s.setValue("mapMargin", m_window->value());
 	s.setValue("snap", m_snap->isChecked());
 	s.setValue("hide", m_hide->isChecked());

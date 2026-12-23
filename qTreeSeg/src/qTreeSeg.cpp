@@ -95,7 +95,8 @@ QList<QAction*> qTreeSeg::getActions()
 		connect(m_actBatch, &QAction::triggered, this, &qTreeSeg::doBatch);
 	}
 	// all SLAM plugins together: menu "SLAM", toolbar "SLAM", panel "SLAM" (slamkit/cc/SlamUi.h)
-	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Stromy (TreeSeg)"), 50, {m_actSegment, m_actExport, m_actEdit, m_actBatch});
+	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_TERRAIN, 20, {m_actSegment, m_actEdit, m_actBatch});
+	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_EXPORT, 11, {m_actExport});
 	slamclip::installToolBar(m_app, QIcon(QStringLiteral(":/CC/plugin/qSlamVector/images/clip.png")));
 	return {m_actSegment, m_actExport, m_actEdit, m_actBatch};
 }

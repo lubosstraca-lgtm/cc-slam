@@ -94,7 +94,7 @@ QList<QAction*> qSlamTraceV2::getActions()
 					t->runTestScript();
 			});
 	}
-	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Vektorizácia"), 40, {m_action, m_markAction, m_wireAction});
+	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_DRAW, 20, {m_action, m_markAction, m_wireAction});
 	return {m_action, m_markAction, m_wireAction};
 }
 

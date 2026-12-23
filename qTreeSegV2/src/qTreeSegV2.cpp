@@ -261,7 +261,7 @@ QList<QAction*> qTreeSegV2::getActions()
 		m_action->setIcon(getIcon());
 		connect(m_action, &QAction::triggered, this, &qTreeSegV2::doDetect);
 	}
-	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Stromy V2 (náhľad)"), 51, {m_action});
+	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_TERRAIN, 21, {m_action});
 	return {m_action};
 }
 

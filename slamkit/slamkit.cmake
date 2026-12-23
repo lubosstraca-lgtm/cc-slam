@@ -6,7 +6,7 @@
 #   slamkit_setup( ${PROJECT_NAME} [CC] [CORE <names>] )
 #
 # CORE: sources of slamkit/core to compile in (Voxel, RunIndex, Trajectory; the headers are always
-# available). CC: the CloudCompare / Qt helpers (ScreenPick, KeyGuard, SlamClip, SlamUi, DGN V8 export).
+# available). CC: the CloudCompare / Qt helpers (ScreenPick, KeyGuard, SlamClip, SlamUi, ToolWindow, DGN V8 export).
 
 set( SLAMKIT_DIR "${CMAKE_CURRENT_LIST_DIR}" )
 
@@ -31,6 +31,8 @@ function( slamkit_setup target )
 			${SLAMKIT_DIR}/cc/SlamClip.cpp
 			${SLAMKIT_DIR}/cc/SlamUi.h
 			${SLAMKIT_DIR}/cc/SlamUi.cpp
+			${SLAMKIT_DIR}/cc/ToolWindow.h
+			${SLAMKIT_DIR}/cc/ToolWindow.cpp
 			${SLAMKIT_DIR}/cc/DgnExport.h
 			${SLAMKIT_DIR}/cc/DgnExport.cpp
 			${SLAMKIT_DIR}/core/DgnV8.h

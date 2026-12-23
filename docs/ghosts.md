@@ -13,20 +13,21 @@ Plugin je súčasťou balíka SLAM pluginov – návod na inštaláciu je v [REA
 
 1. Otvor mračno (LAS/LAZ s poľom GPS času, v CC `Gps Time`) a trajektóriu z toho istého spracovania
    (napr. `*_traj.las`).
-2. Vyber mračno a spusti nástroj. V paneli vpravo hore skontroluj trajektóriu a typ rezu:
-   - **Čiara v pôdoryse** (predvolené): klikni *Pohľad zhora* a dvoma klikmi nakresli čiaru pozdĺž steny
+2. Vyber mračno a spusti nástroj. V okne vpravo hore vyber, od čoho odraz je (**Zrkadlo**, **Voda, podlaha**,
+   **Pod terénom**), skontroluj trajektóriu a pri zrkadle spôsob, ako označíš jeho rovinu:
+   - **Čiarou v pôdoryse** (predvolené): klikni *Pohľad zhora* a dvoma klikmi nakresli čiaru pozdĺž steny
      so zrkadlom (stačí približne, aj cez celú stenu). Body sa nepickujú, takže je to okamžité aj pri
-     mračne s 10 GB. S voľbou **Prichytiť na stenu** sa rovina z bodov v páse ±30 cm okolo čiary
+     mračne s 10 GB. S voľbou **Prichytiť na stenu** (*Nastavenia…*, predvolene zapnutá) sa rovina z bodov v páse ±30 cm okolo čiary
      natočí (±8°) a posunie na líce steny najbližšie k čiare.
-   - **Zvislá – 2 body (pick)**: klasický pick dvoch bodov na stene (prichytenie funguje tiež).
-   - **Vodorovná – 1 bod (pick)**: vodná plocha, lesklá podlaha – klikni bod na úrovni hladiny.
-   - **Všeobecná – 3 body (pick)**: šikmé sklo, strešné okno.
-   - **Z ghost bodov (pick)** – keď nevieš, kde zrkadlo je: klikni 1–5 bodov, o ktorých vieš, že sú odraz
+   - **2 body na stene**: zvislá rovina cez dva kliknuté body (prichytenie funguje tiež).
+   - **3 body**: šikmé sklo, strešné okno.
+   - **Neviem kde je, kliknem ghosty** – keď nevieš, kde zrkadlo je: klikni 1–5 bodov, o ktorých vieš, že sú odraz
      (najlepšie zjavné, napr. za stenou). Pri každom sa ukáže **lúč** od polohy skenera k bodu (žltý,
      skener tyrkysovo). **Nájsť rovinu zrkadla** odhadne rovinu (vyznačí ju tyrkysovým obdĺžnikom) a otvorí
      jej mapu prechodov; v mape krížiky ukazujú, kde lúče kliknutých bodov rovinu pretínajú.
      Odhad hľadá prvý reálny povrch, ktorým lúče k ghostom prechádzajú (stenu, čelo skrine, hladinu),
      zvislý alebo vodorovný. Pri neistom odhade sa plugin opýta, či pokračovať – vtedy pridaj ďalšie ghosty.
+   Pri **Voda, podlaha** stačí jeden klik na bod na úrovni hladiny.
 3. Otvorí sa **mapa prechodov lúčov** – pohľad na rovinu, v ktorom svieti každé miesto, kadiaľ lúče
    skenera prešli rovinou k bodom za ňou:
    - oranžová = lúče z jednej strany, modrá = z druhej, sivá = body v rovine (stena, rám),
@@ -50,18 +51,18 @@ Plugin je súčasťou balíka SLAM pluginov – návod na inštaláciu je v [REA
    - **Skryť ghosty (H)** – ghosty sa v 3D okne skryjú, nielen zafarbia (ako pri nástroji Segment).
      Mračno sa tým nemení: pri uložení obsahuje všetky body – na export použi *Rozdeliť* alebo klasifikáciu.
      Pri veľmi veľkom mračne môže byť zobrazenie so skrytými bodmi pomalšie.
-   - **Zapísať do klasifikácie** – ghosty dostanú triedu (predvolene 7 = low noise, prípadne 18 = high noise)
+   - **Zapísať do klasifikácie** (*Nastavenia…*) – ghosty dostanú triedu (predvolene 7 = low noise, prípadne 18 = high noise)
      v poli `Classification`, ktoré CloudCompare zapíše do LAS. Ak pole neexistuje, vytvorí sa
      (ostatné body = 1, unclassified). Pôvodná trieda sa uloží do poľa `Ghost prev class`, takže sa dá
      vrátiť aj po uložení a znovuotvorení mračna (formát .bin).
    - **Zrkadlá tohto mračna** – zoznam všetkých zrkadiel (aj z predchádzajúcich relácií) s počtom bodov
      a rozmerom. **Zmazať vybrané** (viac naraz cez Ctrl / Shift): body prestanú byť ghostami, vráti sa
      im pôvodná trieda a obrysy sa zmažú. **Ukázať** / dvojklik priblíži zrkadlo v 3D okne.
-   - **Odrazy pod terénom…** – body hlbšie pod terénom (predvolene 0,15 m) sú odrazy v mokrej vozovke,
+   - **Pod terénom** (tlačidlo hore v okne) – body hlbšie pod terénom (predvolene 0,15 m) sú odrazy v mokrej vozovke,
      kaluži alebo skle pri zemi; voliteľne len tmavé (intenzita pod 60 % mediánu terénu). Nepotrebuje
      trajektóriu, ale potrebuje pole *HeightAboveGround* z Klasifikácie terénu. V zozname je to jedna
      položka „Odrazy pod terénom“ – dá sa zmazať ako zrkadlo (nápad: Patchwork++, reflected noise removal).
-   - **Späť (Ctrl+Z)** zmaže posledné zrkadlo z tejto relácie.
+   - **Vrátiť zrkadlo (Ctrl+Z)** zmaže posledné zrkadlo z tejto relácie.
    - **Rozdeliť** vytvorí mračná *čisté* a *ghosty* a pôvodné skryje.
    - **Použiť uložené obrysy…** – obrysy zrkadiel z iného mračna (napr. zriedeného, na ktorom sa pracuje
      rýchlejšie) aplikuje na toto mračno. Použijú sa obrysy vybrané v strome, inak všetky obrysy iných mračien.
@@ -89,14 +90,14 @@ Plugin je súčasťou balíka SLAM pluginov – návod na inštaláciu je v [REA
 - **Dočistiť okraje** (5 cm) – pridá ghosty, ktorých lúč prešiel tesne mimo obrysu (do 10 cm) a ležia
   do 5 cm od už nájdených ghostov; pri riedkom mračne polomer zväčši.
 - **Lúče vybraného** – z ktorej strany roviny sa filtrujú; automaticky = strana, z ktorej skener videl do zrkadla.
-- **Okraj mapy** (1 m) – ako ďaleko za koncové body rezu mapa siaha.
+- **Okraj mapy** (1 m, *Nastavenia…*) – ako ďaleko za koncové body rezu mapa siaha.
 
 Body, ktorých čas leží mimo trajektórie (napr. mračno spojené z dvoch skenov), sa nefiltrujú.
 
 ## Klikanie
 
 Všetky režimy berú bod z hĺbky práve zobrazeného obrazu (spoločná knižnica `slamkit`, rovnako ako SLAM
-vektorizácia) – klik je okamžitý aj pri 10 GB mračne a platí aj cez *orez výšky*. Pri režime *Z ghost bodov*
+vektorizácia) – klik je okamžitý aj pri 10 GB mračne a platí aj cez *orez výšky*. Keď klikáš ghosty,
 sa ku kliknutiu nájde najbližší bod mračna cez index úsekov (pri prvom kliku jeden paralelný prechod
 mračnom, potom milisekundy) – potrebuje jeho GPS čas na lúč ku skeneru. Dvojklik ostáva CloudCompare
 (presun stredu otáčania).

@@ -17,6 +17,14 @@
 #include <string>
 #include <vector>
 
+namespace slamkit
+{
+namespace win
+{
+class InfoBox;
+class SettingsDialog;
+} // namespace win
+} // namespace slamkit
 class ccMainAppInterface;
 class ccPointCloud;
 class ccPolyline;
@@ -321,8 +329,8 @@ private:
 	class QButtonGroup* m_modeGroup = nullptr;
 	QCheckBox* m_cue[v2::CUE_COUNT] = {nullptr, nullptr, nullptr, nullptr};
 	QComboBox* m_intField = nullptr;
-	QLabel* m_info = nullptr;
-	QDialog* m_settings = nullptr;  //!< what is set once
+	slamkit::win::InfoBox* m_info = nullptr;
+	slamkit::win::SettingsDialog* m_settings = nullptr;  //!< what is set once
 	QWidget* m_traceBox = nullptr;  //!< what to trace and how
 	QWidget* m_stepRow = nullptr;   //!< stepping: how much one arrow adds
 	QWidget* m_measBox = nullptr;   //!< wires: the table and the CSV

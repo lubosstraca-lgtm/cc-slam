@@ -15,7 +15,18 @@
 #include <utility>
 #include <vector>
 
+namespace slamkit
+{
+namespace win
+{
+class InfoBox;
+class Section;
+class SettingsDialog;
+} // namespace win
+} // namespace slamkit
 class ccMainAppInterface;
+class QButtonGroup;
+class QScrollArea;
 class ccPointCloud;
 class ccPolyline;
 class ccHObject;
@@ -58,8 +69,20 @@ private:
 		P_VERTICAL,   //!< vertical plane through 2 picked points
 		P_HORIZONTAL, //!< horizontal plane through 1 picked point
 		P_GENERAL,    //!< plane through 3 picked points
-		P_GHOSTS      //!< picked ghost points: rays shown, the mirror plane estimated
+		P_GHOSTS,     //!< picked ghost points: rays shown, the mirror plane estimated
+		P_NONE        //!< no plane (reflections under the terrain)
 	};
+	//! the buttons at the top of the window
+	enum Mode
+	{
+		M_MIRROR = 0,
+		M_WATER,
+		M_BELOW
+	};
+	int planeType() const;
+	void setPlaneType(int type);
+	void openSettings();
+	void fitPanel();
 	struct Mirror
 	{
 		int id = 0;
@@ -141,17 +164,24 @@ private:
 	bool m_keyFilter = false;
 
 	// UI
+	QWidget* m_content = nullptr;
+	QScrollArea* m_scroll = nullptr;
+	slamkit::win::SettingsDialog* m_settings = nullptr;
+	slamkit::win::Section* m_listSec = nullptr;
+	QButtonGroup* m_modes = nullptr;
+	QLabel* m_planeLabel = nullptr;
+	QLabel* m_trajLabel = nullptr;
+	QPushButton* m_btnDrop = nullptr;
 	QLabel* m_title = nullptr;
 	QComboBox* m_trajCombo = nullptr;
 	QComboBox* m_planeType = nullptr;
 	QCheckBox* m_snap = nullptr;
 	QDoubleSpinBox* m_window = nullptr;
 	QPushButton* m_btnTop = nullptr;
-	QLabel* m_info = nullptr;
+	slamkit::win::InfoBox* m_info = nullptr;
 	QCheckBox* m_hide = nullptr;
 	QCheckBox* m_classify = nullptr;
 	QSpinBox* m_class = nullptr;
-	QLabel* m_status = nullptr;
 	QPushButton* m_btnUndo = nullptr;
 	QPushButton* m_btnSplit = nullptr;
 	QPushButton* m_btnBelow = nullptr;

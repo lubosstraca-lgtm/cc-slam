@@ -4,6 +4,7 @@
 #include "CloudUtil.h"
 #include "DgnExport.h"
 #include "JobProfile.h"
+#include "ToolWindow.h"
 
 #include <ccHObject.h>
 #include <ccMainAppInterface.h>
@@ -44,13 +45,29 @@ const char* kRegistry = "slamkit_registry";
 const char* kApp = "slamkit_app";
 const char* kPending = "slamkit_pending";
 const char* kKeepSetting = "slamkit/ui/keepPluginToolbars";
+const char* kAllIcons = "slamkit/ui/toolbarAllIcons";
+const char* kLastTool = "slamkit/ui/lastTool/";
 
 struct Entry
 {
 	QString group;
-	int order = 0;
+	int order = 0; //!< of the group
+	int sub = 0;   //!< in the group
 	QAction* action = nullptr;
 };
+
+QString groupName(int g)
+{
+	switch (g)
+	{
+	case G_PREPARE: return QString::fromUtf8("Príprava");
+	case G_TERRAIN: return QString::fromUtf8("Terén a stromy");
+	case G_DRAW: return QString::fromUtf8("Kreslenie");
+	case G_CHECK: return QString::fromUtf8("Kontrola");
+	case G_EXPORT: return QString::fromUtf8("Export");
+	default: return QString();
+	}
+}
 
 std::vector<Entry> registry(QMainWindow* mw)
 {
@@ -60,9 +77,9 @@ std::vector<Entry> registry(QMainWindow* mw)
 		const QVariantMap m = v.toMap();
 		auto* a = qobject_cast<QAction*>(m.value("action").value<QObject*>());
 		if (a)
-			out.push_back({m.value("group").toString(), m.value("order").toInt(), a});
+			out.push_back({m.value("group").toString(), m.value("order").toInt(), m.value("sub").toInt(), a});
 	}
-	std::stable_sort(out.begin(), out.end(), [](const Entry& a, const Entry& b) { return a.order < b.order; });
+	std::stable_sort(out.begin(), out.end(), [](const Entry& a, const Entry& b) { return a.order != b.order ? a.order < b.order : a.sub < b.sub; });
 	return out;
 }
 
@@ -78,6 +95,44 @@ QAction* ccAction(QMainWindow* mw, const QString& text)
 		if (a->text().compare(text, Qt::CaseInsensitive) == 0 && !a->menu())
 			return a;
 	return nullptr;
+}
+
+struct ToolGroup
+{
+	int id = 0;
+	QString name;
+	std::vector<std::vector<QAction*>> parts; //!< separated by a line
+};
+
+//! the tools by group, with CloudCompare's own X-ray actions among the checks
+std::vector<ToolGroup> grouped(QMainWindow* mw)
+{
+	std::vector<ToolGroup> out;
+	int part = -1;
+	for (const Entry& e : registry(mw))
+	{
+		if (out.empty() || out.back().id != e.order)
+		{
+			out.push_back({e.order, e.group, {}});
+			part = -1;
+		}
+		if (out.back().parts.empty() || e.sub / 10 != part)
+			out.back().parts.push_back({});
+		part = e.sub / 10;
+		out.back().parts.back().push_back(e.action);
+	}
+	std::vector<QAction*> xray;
+	for (const char* t : {"X-ray", "Remove Filter"})
+		if (QAction* a = ccAction(mw, t))
+			xray.push_back(a);
+	if (xray.size() == 2) // the X-ray plugin is there
+	{
+		auto it = std::find_if(out.begin(), out.end(), [](const ToolGroup& g) { return g.id >= G_CHECK; });
+		if (it == out.end() || it->id != G_CHECK)
+			it = out.insert(it, {G_CHECK, groupName(G_CHECK), {}});
+		it->parts.push_back(xray);
+	}
+	return out;
 }
 
 void refreshState(QMainWindow* mw)
@@ -114,7 +169,7 @@ void refreshState(QMainWindow* mw)
 	label->setText(t);
 }
 
-QWidget* buildPanel(QMainWindow* mw, const std::vector<Entry>& reg)
+QWidget* buildPanel(QMainWindow* mw)
 {
 	auto* w = new QWidget;
 	auto* v = new QVBoxLayout(w);
@@ -126,6 +181,8 @@ QWidget* buildPanel(QMainWindow* mw, const std::vector<Entry>& reg)
 	auto* combo = new QComboBox;
 	combo->setObjectName("slamkit_profile");
 	combo->addItems(profileNames());
+	combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); // the panel may be narrow
+	combo->setMinimumContentsLength(8);
 	combo->setToolTip(QString::fromUtf8("Profil vybraného mračna (uloží sa do mračna) – predvoľby všetkých SLAM pluginov"));
 	QObject::connect(combo, QOverload<int>::of(&QComboBox::activated), combo, [mw](int k) {
 		ccMainAppInterface* app = appOf(mw);
@@ -146,14 +203,7 @@ QWidget* buildPanel(QMainWindow* mw, const std::vector<Entry>& reg)
 	state->setMargin(4);
 	v->addWidget(state);
 
-	// the tools, one box per plugin
-	std::map<int, std::pair<QString, std::vector<QAction*>>> groups;
-	for (const Entry& e : reg)
-	{
-		auto& g = groups[e.order];
-		g.first = e.group;
-		g.second.push_back(e.action);
-	}
+	// the tools by group; a group opens / closes by its title
 	auto button = [](QAction* a) {
 		auto* b = new QToolButton;
 		b->setDefaultAction(a);
@@ -163,18 +213,22 @@ QWidget* buildPanel(QMainWindow* mw, const std::vector<Entry>& reg)
 		b->setIconSize(QSize(20, 20));
 		return b;
 	};
-	for (auto& kv : groups)
+	for (const ToolGroup& g : grouped(mw))
 	{
-		auto* box = new QGroupBox(kv.second.first);
+		auto* box = new QWidget;
 		auto* bl = new QVBoxLayout(box);
+		bl->setContentsMargins(8, 0, 0, 4);
 		bl->setSpacing(1);
-		for (QAction* a : kv.second.second)
-			bl->addWidget(button(a));
-		if (kv.first == 70) // display: CloudCompare's own shader actions
-			for (const char* t : {"X-ray", "Remove Filter"})
-				if (QAction* a = ccAction(mw, t))
-					bl->addWidget(button(a));
-		v->addWidget(box);
+		bool first = true;
+		for (const auto& part : g.parts)
+		{
+			if (!first)
+				bl->addWidget(win::line());
+			first = false;
+			for (QAction* a : part)
+				bl->addWidget(button(a));
+		}
+		v->addWidget(new win::Section(g.name, box, QString("slamkit/ui/open_%1").arg(g.id), g.id == G_DRAW));
 	}
 	// layers of the results (sublayers "SLAM – cloud / LINIE – …" tagged SN_sublayer by the tools)
 	auto* layBox = new QGroupBox(QString::fromUtf8("Vrstvy výsledkov"));
@@ -269,11 +323,7 @@ QWidget* buildPanel(QMainWindow* mw, const std::vector<Entry>& reg)
 	QObject::connect(keep, &QCheckBox::toggled, keep, [](bool on) { QSettings().setValue(kKeepSetting, on); });
 	v->addWidget(keep);
 	v->addStretch();
-	auto* scroll = new QScrollArea;
-	scroll->setWidget(w);
-	scroll->setWidgetResizable(true);
-	scroll->setFrameShape(QFrame::NoFrame);
-	return scroll;
+	return win::plainScroll(w);
 }
 
 //! the toolbar and the dock exist from the first plugin on (before CloudCompare restores the
@@ -301,6 +351,17 @@ void ensureContainers(QMainWindow* mw, QToolBar*& tb, QDockWidget*& dock)
 	}
 }
 
+void fillMenu(QMenu* m, const ToolGroup& g)
+{
+	for (const auto& part : g.parts)
+	{
+		if (!m->isEmpty())
+			m->addSeparator();
+		for (QAction* a : part)
+			m->addAction(a);
+	}
+}
+
 void rebuild(QMainWindow* mw)
 {
 	mw->setProperty(kPending, false);
@@ -313,19 +374,66 @@ void rebuild(QMainWindow* mw)
 	QDockWidget* dock = nullptr;
 	ensureContainers(mw, tb, dock);
 	tb->clear();
-	int last = -1;
-	for (const Entry& e : reg)
+	for (QToolButton* b : tb->findChildren<QToolButton*>("slamkit_group"))
+		b->deleteLater();
+	const std::vector<ToolGroup> groups = grouped(mw);
+	const bool allIcons = QSettings().value(kAllIcons, false).toBool();
+	for (const ToolGroup& g : groups)
 	{
-		if (last >= 0 && e.order != last)
-			tb->addSeparator();
-		tb->addAction(e.action);
-		last = e.order;
+		if (allIcons)
+		{
+			if (&g != &groups.front())
+				tb->addSeparator();
+			for (const auto& part : g.parts)
+				for (QAction* a : part)
+					tb->addAction(a);
+			continue;
+		}
+		auto* b = new QToolButton;
+		b->setObjectName("slamkit_group");
+		b->setText(g.id == G_TERRAIN ? QString::fromUtf8("Terén") : g.name); // short: the row of toolbars is full
+		b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+		b->setFocusPolicy(Qt::NoFocus);
+		auto* m = new QMenu(b);
+		fillMenu(m, g);
+		b->setMenu(m);
+		// a click = the tool used last; until there is one, the list
+		const QString key = kLastTool + QString::number(g.id);
+		auto use = [b, name = g.name](QAction* a) {
+			b->setProperty("slamkit_last", QVariant::fromValue<QObject*>(a));
+			b->setIcon(a->icon());
+			b->setPopupMode(QToolButton::MenuButtonPopup);
+			b->setToolTip(QString::fromUtf8("%1: klik spustí „%2“, šípka ukáže všetky nástroje skupiny").arg(name, a->text()));
+		};
+		b->setPopupMode(QToolButton::InstantPopup);
+		b->setToolTip(QString::fromUtf8("Nástroje skupiny %1").arg(g.name));
+		const QString last = QSettings().value(key).toString();
+		for (const auto& part : g.parts)
+			for (QAction* a : part)
+			{
+				if (!last.isEmpty() && a->text() == last)
+					use(a);
+				QObject::connect(a, &QAction::triggered, b, [a, key, use]() {
+					QSettings().setValue(key, a->text());
+					use(a);
+				});
+			}
+		QObject::connect(b, &QToolButton::clicked, b, [b]() {
+			if (auto* a = qobject_cast<QAction*>(b->property("slamkit_last").value<QObject*>()))
+			{
+				if (a->isEnabled())
+					a->trigger();
+				else
+					b->showMenu();
+			}
+		});
+		tb->addWidget(b);
 	}
 
 	// ---- dock panel, tabbed next to the DB tree
 	if (QWidget* old = dock->widget())
 		old->deleteLater();
-	dock->setWidget(buildPanel(mw, reg));
+	dock->setWidget(buildPanel(mw));
 	refreshState(mw);
 
 	// ---- menu "SLAM" before Help
@@ -341,28 +449,26 @@ void rebuild(QMainWindow* mw)
 		mw->menuBar()->insertMenu(before, menu);
 	}
 	menu->clear();
-	std::map<int, QMenu*> subs;
-	for (const Entry& e : reg)
+	QMenu* exportMenu = nullptr;
+	for (const ToolGroup& g : groups)
 	{
-		QMenu*& sub = subs[e.order];
-		if (!sub)
-			sub = menu->addMenu(e.group);
-		sub->addAction(e.action);
-		if (e.order == 70 && sub->actions().size() == 1)
-			for (const char* t : {"X-ray", "Remove Filter"})
-				if (QAction* a = ccAction(mw, t))
-					sub->addAction(a);
+		QMenu* sub = menu->addMenu(g.name);
+		fillMenu(sub, g);
+		if (g.id == G_EXPORT)
+			exportMenu = sub;
 	}
-	menu->addSeparator();
 	// DGN V8 export (shared by all plugins: settings in QSettings)
-	QMenu* dgnMenu = menu->addMenu(QString::fromUtf8("Export DGN V8"));
-	QAction* dgnSet = dgnMenu->addAction(QString::fromUtf8("Seed a priradenie hladín…"));
+	if (exportMenu)
+		exportMenu->addSeparator();
+	else
+		exportMenu = menu->addMenu(groupName(G_EXPORT));
+	QAction* dgnSet = exportMenu->addAction(QString::fromUtf8("DGN V8: seed a priradenie hladín…"));
 	QObject::connect(dgnSet, &QAction::triggered, mw, [mw]() { dgnui::settingsDialog(mw); });
-	QAction* dgnConv = dgnMenu->addAction(QString::fromUtf8("Previesť DXF → DGN V8…"));
+	QAction* dgnConv = exportMenu->addAction(QString::fromUtf8("DGN V8: previesť z DXF…"));
 	QObject::connect(dgnConv, &QAction::triggered, mw, [mw]() { dgnui::convertCommand(mw, appOf(mw)); });
-	QAction* dgnAlso = dgnMenu->addAction(QString::fromUtf8("Pri exporte DXF uložiť aj DGN V8"));
+	QAction* dgnAlso = exportMenu->addAction(QString::fromUtf8("Pri exporte DXF uložiť aj DGN V8"));
 	dgnAlso->setCheckable(true);
-	QObject::connect(dgnMenu, &QMenu::aboutToShow, dgnAlso, [dgnAlso]() { dgnAlso->setChecked(dgnui::alsoDgn()); });
+	QObject::connect(exportMenu, &QMenu::aboutToShow, dgnAlso, [dgnAlso]() { dgnAlso->setChecked(dgnui::alsoDgn()); });
 	QObject::connect(dgnAlso, &QAction::toggled, dgnAlso, [](bool on) { dgnui::setAlsoDgn(on); });
 	menu->addSeparator();
 	QAction* dockAct = dock->toggleViewAction();
@@ -371,6 +477,13 @@ void rebuild(QMainWindow* mw)
 	QAction* tbAct = tb->toggleViewAction();
 	tbAct->setText(QString::fromUtf8("Lišta SLAM"));
 	menu->addAction(tbAct);
+	QAction* iconsAct = menu->addAction(QString::fromUtf8("Lišta SLAM: všetky ikony v rade"));
+	iconsAct->setCheckable(true);
+	iconsAct->setChecked(allIcons);
+	QObject::connect(iconsAct, &QAction::toggled, mw, [mw](bool on) {
+		QSettings().setValue(kAllIcons, on);
+		QTimer::singleShot(0, mw, [mw]() { rebuild(mw); }); // not while the menu is still open
+	});
 
 	// ---- the separate toolbars of the plugins: our icons only in the SLAM toolbar
 	if (!QSettings().value(kKeepSetting, false).toBool())
@@ -403,7 +516,7 @@ QMainWindow* mainWindow()
 	return nullptr;
 }
 
-void addActions(ccMainAppInterface* app, QMainWindow* mw, const QString& group, int order, const QList<QAction*>& actions)
+void addActions(ccMainAppInterface* app, QMainWindow* mw, Group group, int order, const QList<QAction*>& actions)
 {
 	if (!mw && app)
 		mw = app->getMainWindow();
@@ -424,8 +537,9 @@ void addActions(ccMainAppInterface* app, QMainWindow* mw, const QString& group, 
 		if (known)
 			continue;
 		QVariantMap m;
-		m["group"] = group;
-		m["order"] = order;
+		m["group"] = groupName(group);
+		m["order"] = int(group);
+		m["sub"] = order;
 		m["action"] = QVariant::fromValue<QObject*>(a);
 		reg.push_back(m);
 	}

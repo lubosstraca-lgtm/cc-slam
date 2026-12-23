@@ -52,7 +52,7 @@ QList<QAction*> qGhostFilter::getActions()
 		connect(m_action, &QAction::triggered, this, &qGhostFilter::doStart);
 	}
 	// all SLAM plugins together: menu "SLAM", toolbar "SLAM", panel "SLAM" (slamkit/cc/SlamUi.h)
-	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Ghosty (odrazy)"), 30, {m_action});
+	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_PREPARE, 12, {m_action});
 	slamclip::installToolBar(m_app, QIcon(QStringLiteral(":/CC/plugin/qSlamVector/images/clip.png")));
 	return {m_action};
 }

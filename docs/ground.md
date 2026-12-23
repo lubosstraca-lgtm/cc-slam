@@ -8,7 +8,7 @@ Plugin je súčasťou balíka SLAM pluginov – návod na inštaláciu je v [REA
 
 ## Klasifikácia terénu
 
-Menu *SLAM → Terén → Klasifikácia terénu*. Dá sa vybrať aj viac mračien naraz, spracujú sa po jednom.
+Menu *SLAM → Terén a stromy → Klasifikácia terénu*. Dá sa vybrať aj viac mračien naraz, spracujú sa po jednom.
 
 ### Metóda
 

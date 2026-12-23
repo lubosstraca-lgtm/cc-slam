@@ -121,8 +121,11 @@ QList<QAction*> qSlamVector::getActions()
 		connect(tb, &QToolBar::visibilityChanged, m_clipAction, &QAction::setChecked);
 	}
 	// all SLAM plugins together: menu "SLAM", toolbar "SLAM", panel "SLAM" (slamkit/cc/SlamUi.h)
-	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Vektorizácia"), 40, {m_edgeAction, m_lineAction, m_pipeAction, m_devAction, m_dxfAction});
-	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Zobrazenie"), 70, {m_clipAction});
+	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_DRAW, 10, {m_edgeAction});
+	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_DRAW, 30, {m_pipeAction});
+	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_DRAW, 40, {m_lineAction, m_devAction});
+	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_EXPORT, 10, {m_dxfAction});
+	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_CHECK, 30, {m_clipAction});
 	return {m_edgeAction, m_lineAction, m_pipeAction, m_devAction, m_clipAction, m_dxfAction};
 }
 

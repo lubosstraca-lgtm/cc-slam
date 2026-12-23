@@ -37,7 +37,7 @@ QList<QAction*> qSlamCheck::getActions()
 		connect(m_gcpAction, &QAction::triggered, this, &qSlamCheck::doGcp);
 	}
 	// all SLAM plugins together: menu "SLAM", toolbar "SLAM", panel "SLAM" (slamkit/cc/SlamUi.h)
-	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Kontrola"), 60, {m_gcpAction});
+	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_CHECK, 10, {m_gcpAction});
 	return {m_gcpAction};
 }
 

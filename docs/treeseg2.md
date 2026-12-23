@@ -3,7 +3,7 @@
 Samostatná DLL (`QTREESEGV2_PLUGIN`) vedľa TreeSeg (V1); V1 ostáva bez zmeny. Návrh V2 je v projekte
 (*treeseg-v2-navrh.md*). Jadro je od decembra 2026 nové (**TreeGrow**): strom rastie od kmeňa po konároch.
 
-**SLAM → Stromy V2 (náhľad) → Stromy V2 – náhľad** (vybrané jedno mračno).
+**SLAM → Terén a stromy → Stromy V2 – náhľad** (vybrané jedno mračno).
 
 ## Postup
 1. **Terén** – výpočet, na ktorom sú stromy odladené (pôvodný motor pluginu SLAM terén); ak mračno má terén z neho (`Classification` = 2), použije sa priamo.

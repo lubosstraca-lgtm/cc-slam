@@ -27,7 +27,7 @@ qXRay::qXRay(QObject* parent)
 		auto* exportAct = new QAction(QIcon(QStringLiteral(":/CC/plugin/qXRay/images/export.png")), QString::fromUtf8("Export obrazu X-ray…"), this);
 		exportAct->setToolTip(QString::fromUtf8("Pohľad zhora do GeoTIFF / PNG / JPEG s world súborom (ľubovoľná veľkosť, po blokoch)"));
 		connect(exportAct, &QAction::triggered, this, []() { xrayExportGeoImage(slamkit::ui::mainWindow()); });
-		slamkit::ui::addActions(nullptr, mw, QString::fromUtf8("Zobrazenie"), 70, {exportAct});
+		slamkit::ui::addActions(nullptr, mw, slamkit::ui::G_EXPORT, 12, {exportAct});
 		// automated test (Linux CI / developer): SLAMKIT_XRAY_TEST_RUN=1 + SLAMKIT_XRAY_TEST="area;res;format;path"
 		// -> top orthographic view of everything, X-ray filter on (unless =nofilter), export, quit
 		const QByteArray run = qgetenv("SLAMKIT_XRAY_TEST_RUN");

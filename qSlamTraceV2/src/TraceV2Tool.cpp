@@ -1,4 +1,5 @@
 #include "ShowInView.h"
+#include "ToolWindow.h"
 #include "TraceV2Tool.h"
 
 #include "CCCompat.h"
@@ -238,40 +239,11 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 		s->setToolTip(tip);
 		return s;
 	};
-	auto hint = [](const QString& text) {
-		auto* l = new QLabel(text);
-		l->setWordWrap(true);
-		QFont f = l->font();
-		f.setPointSizeF(f.pointSizeF() * 0.92);
-		l->setFont(f);
-		l->setStyleSheet("color: #606060;");
-		return l;
-	};
+	auto hint = [](const QString& text) { return new slamkit::win::Hint(text); };
 
 	// a section that opens / closes by its title (the state is remembered)
 	auto section = [this](const QString& title, QWidget* body, const QString& key, bool openDefault) {
-		auto* box = new QWidget;
-		auto* l = new QVBoxLayout(box);
-		l->setContentsMargins(0, 0, 0, 0);
-		l->setSpacing(2);
-		auto* head = new QToolButton;
-		head->setText(title);
-		head->setCheckable(true);
-		head->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-		head->setStyleSheet("QToolButton { border: none; font-weight: bold; }");
-		const bool open = QSettings().value("qSlamTraceV2/open_" + key, openDefault).toBool();
-		head->setChecked(open);
-		head->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
-		body->setVisible(open);
-		l->addWidget(head);
-		l->addWidget(body);
-		connect(head, &QToolButton::toggled, this, [this, head, body, key](bool on) {
-			head->setArrowType(on ? Qt::DownArrow : Qt::RightArrow);
-			body->setVisible(on);
-			QSettings().setValue("qSlamTraceV2/open_" + key, on);
-			fitPanel();
-		});
-		return box;
+		return new slamkit::win::Section(title, body, "qSlamTraceV2/open_" + key, openDefault, [this] { fitPanel(); });
 	};
 
 	m_content = new QWidget;
@@ -280,18 +252,8 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	v->setSpacing(6);
 
 	// ---- the settings: everything that is set once, in a dialog of its own
-	m_settings = new QDialog(this);
-	m_settings->setWindowTitle(QString::fromUtf8("Nastavenia – ") + windowTitle());
-	auto* sv = new QVBoxLayout(m_settings);
-	auto* tabs = new QTabWidget;
-	sv->addWidget(tabs);
-	auto page = [tabs](const QString& name) {
-		auto* w = new QWidget;
-		auto* f = new QFormLayout(w);
-		f->setLabelAlignment(Qt::AlignRight);
-		tabs->addTab(w, name);
-		return f;
-	};
+	m_settings = new slamkit::win::SettingsDialog(windowTitle(), this, [this] { loadSettings(true); });
+	auto page = [this](const QString& name) { return m_settings->page(name); };
 	// a row of the settings; one this tool has no use for only keeps its value
 	auto row = [this](QFormLayout* f, const QString& label, QWidget* w, bool used) {
 		if (!used || !f)
@@ -309,17 +271,8 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	QFormLayout* fSave = page(QString::fromUtf8("Čo sa uloží"));
 
 	// ---- head: the name, the settings
-	{
-		auto* h = new QHBoxLayout;
-		h->addWidget(new QLabel(QString::fromUtf8("<b>%1</b>").arg(windowTitle())));
-		h->addStretch();
-		auto* b = new QPushButton(QString::fromUtf8("Nastavenia…"));
-		b->setFocusPolicy(Qt::NoFocus);
-		b->setToolTip(QString::fromUtf8("Parametre sledovania, čo sa uloží a ako. Bežne ich netreba meniť."));
-		connect(b, &QPushButton::clicked, this, [this] { openSettings(); });
-		h->addWidget(b);
-		v->addLayout(h);
-	}
+	v->addWidget(slamkit::win::head(windowTitle(), [this] { openSettings(); },
+	                                QString::fromUtf8("Parametre sledovania, čo sa uloží a ako. Bežne ich netreba meniť.")));
 
 	// ---- what to trace and how (hidden while all the found wires are being looked over)
 	m_traceBox = new QWidget;
@@ -423,15 +376,7 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 		                      "N = ďalší neistý úsek, V = úsek je v poriadku, Esc = zruš výber."};
 		for (int k = 0; k < 4; ++k)
 		{
-			auto* b = new QToolButton;
-			b->setText(QString::fromUtf8(names[k]));
-			b->setToolTip(QString::fromUtf8(tips[k]));
-			b->setCheckable(true);
-			b->setToolButtonStyle(Qt::ToolButtonTextOnly);
-			b->setFocusPolicy(Qt::NoFocus);
-			b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-			b->setMinimumHeight(28);
-			b->setStyleSheet("QToolButton:checked { background-color: #2f7fd0; color: white; font-weight: bold; border: 1px solid #1f5f9f; border-radius: 3px; }");
+			auto* b = slamkit::win::toggle(QString::fromUtf8(names[k]), QString::fromUtf8(tips[k]));
 			m_modeGroup->addButton(b, k);
 			mrow->addWidget(b, 1);
 		}
@@ -479,11 +424,7 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 		row(nullptr, QString(), m_wForks, false);
 
 	// ---- what is going on, and the buttons for what can be done now
-	m_info = new QLabel;
-	m_info->setWordWrap(true);
-	m_info->setTextFormat(Qt::RichText);
-	m_info->setMinimumWidth(360);
-	m_info->setStyleSheet("QLabel { background-color: #ffffff; color: #202020; border: 1px solid #c4c4c4; border-radius: 4px; padding: 6px; }");
+	m_info = new slamkit::win::InfoBox;
 	v->addWidget(m_info);
 	m_actBox = new QWidget;
 	m_actGrid = new QGridLayout(m_actBox);
@@ -506,13 +447,9 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 
 	// ---- save, back, discard
 	{
-		auto* line = new QFrame;
-		line->setFrameShape(QFrame::HLine);
-		line->setFrameShadow(QFrame::Sunken);
-		v->addWidget(line);
+		v->addWidget(slamkit::win::line());
 		auto* br = new QHBoxLayout;
-		m_bSave = new QPushButton(QString::fromUtf8("Uložiť (Enter)"));
-		m_bSave->setStyleSheet("QPushButton:enabled { background-color: #2e8b57; color: white; font-weight: bold; border: 1px solid #1f6a40; border-radius: 3px; padding: 5px 10px; }");
+		m_bSave = slamkit::win::primary(QString::fromUtf8("Uložiť (Enter)"));
 		m_bUndo = new QPushButton(QString::fromUtf8("Späť (⌫)"));
 		m_bUndo->setToolTip(QString::fromUtf8("Vráti poslednú zmenu; keď nie je nič rozpracované, odstráni naposledy uložené."));
 		m_bDrop = new QPushButton(QString::fromUtf8("Zahodiť (Esc)"));
@@ -718,25 +655,10 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 		gc->hide();
 	}
 	else
-		tabs->addTab(gc, QString::fromUtf8("Vlastnosti mračna"));
-	{
-		auto* box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-		box->button(QDialogButtonBox::Ok)->setText(QString::fromUtf8("Použiť"));
-		box->button(QDialogButtonBox::Cancel)->setText(QString::fromUtf8("Zrušiť"));
-		auto* def = box->addButton(QString::fromUtf8("Predvolené hodnoty"), QDialogButtonBox::ResetRole);
-		connect(box, &QDialogButtonBox::accepted, m_settings, &QDialog::accept);
-		connect(box, &QDialogButtonBox::rejected, m_settings, &QDialog::reject);
-		connect(def, &QPushButton::clicked, this, [this] { loadSettings(true); });
-		sv->addWidget(box);
-	}
+		m_settings->addPage(gc, QString::fromUtf8("Vlastnosti mračna"));
 
-	m_scroll = new QScrollArea;
-	m_scroll->setWidget(m_content);
-	m_scroll->setWidgetResizable(true);
-	m_scroll->setFrameShape(QFrame::NoFrame);
-	auto* outer = new QVBoxLayout(this);
-	outer->setContentsMargins(0, 0, 0, 0);
-	outer->addWidget(m_scroll);
+	m_content->setMinimumWidth(slamkit::win::kWidth);
+	m_scroll = slamkit::win::wrap(this, m_content);
 
 	connect(m_wForks, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { updateUi(); });
 
@@ -774,22 +696,7 @@ TraceV2Tool::~TraceV2Tool()
 
 void TraceV2Tool::fitPanel()
 {
-	if (!m_content || !m_scroll)
-		return;
-	m_content->ensurePolished();
-	if (m_content->layout())
-		m_content->layout()->activate();
-	QSize want = m_content->sizeHint().expandedTo(m_content->minimumSizeHint());
-	if (QLayout* l = m_content->layout(); l && l->hasHeightForWidth())
-		want.setHeight(l->totalHeightForWidth(want.width())); // the wrapped text as high as it really is
-	int maxH = 4000;
-	if (m_associatedWin)
-		maxH = std::max(200, m_associatedWin->qtHeight() - 16);
-	const int h = std::min(want.height() + 2, maxH);
-	const int w = want.width() + (want.height() + 2 > maxH ? m_scroll->verticalScrollBar()->sizeHint().width() : 0) + 2;
-	setMinimumSize(0, 0);
-	setMaximumSize(QWIDGETSIZE_MAX, maxH);
-	resize(w, h);
+	slamkit::win::fit(this, m_scroll, m_content, m_associatedWin ? m_associatedWin->qtHeight() : 0);
 }
 
 void TraceV2Tool::updateUi()
@@ -814,12 +721,7 @@ void TraceV2Tool::openSettings()
 {
 	// modal: the keys of the tool do not take the digits and the Enter typed here
 	saveSettings();
-	// beside the panel, not over it
-	m_settings->adjustSize();
-	const QPoint at = mapToGlobal(QPoint(0, 0));
-	if (at.x() - m_settings->width() - 24 > 0)
-		m_settings->move(at.x() - m_settings->width() - 24, at.y());
-	if (m_settings->exec() == QDialog::Accepted)
+	if (m_settings->run())
 		saveSettings();
 	else
 		loadSettings();
@@ -4603,7 +4505,7 @@ QString TraceV2Tool::summary() const
 
 void TraceV2Tool::setInfo(const QString& html)
 {
-	m_info->setText(html);
+	m_info->setHtml(html);
 	updateActions();
 	fitPanel();
 	// buttons shown for the first time get their final size only once they are on the screen

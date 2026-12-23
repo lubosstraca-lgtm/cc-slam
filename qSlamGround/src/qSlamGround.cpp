@@ -774,7 +774,7 @@ QList<QAction*> qSlamGround::getActions()
 		connect(m_modelAction, &QAction::triggered, this, &qSlamGround::doModel);
 	}
 	// all SLAM plugins together: menu "SLAM", toolbar "SLAM", panel "SLAM" (slamkit/cc/SlamUi.h)
-	slamkit::ui::addActions(m_app, nullptr, QString::fromUtf8("Terén"), 20, {m_classifyAction, m_modelAction});
+	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_TERRAIN, 10, {m_classifyAction, m_modelAction});
 	return {m_classifyAction, m_modelAction};
 }
 
