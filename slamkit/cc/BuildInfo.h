@@ -13,7 +13,9 @@ namespace slamkit
 inline QString buildInfo()
 {
 	QString d = QStringLiteral(__DATE__); // "Dec  1 2026"
-#ifdef SLAMKIT_CC_SHARED_SF
+#if defined(SLAMKIT_CC_LABEL)
+	const char* cc = SLAMKIT_CC_LABEL;
+#elif defined(SLAMKIT_CC_SHARED_SF)
 	const char* cc = "2.14.beta";
 #else
 	const char* cc = "2.14.alpha";

@@ -52,6 +52,7 @@ Panel a lištu možno presunúť ako ktorýkoľvek panel CloudCompare, pozícia 
    |---|---|---|
    | 2.14.alpha z 11. 5. 2025 | 5.15 | [plugin-latest](../../releases/tag/plugin-latest) |
    | 2.14.beta z 21. 11. 2026 | 6.8 | [plugin-beta](../../releases/tag/plugin-beta) |
+   | 2.14.0 (stabilná) z 13. 12. 2026 | 6.8 | [plugin-2.14.0](../../releases/tag/plugin-2.14.0) |
 
 2. Rozbaľ DLL do priečinka `plugins` v adresári CloudCompare, alebo bez admin práv do
    `%APPDATA%\CCCorp\CloudCompare\plugins`. Každý DLL drž len v jednej kópii.
@@ -109,9 +110,11 @@ slamkit_setup( ${PROJECT_NAME} CC CORE Trajectory RunIndex )
 
 GitHub Actions (`.github/workflows/build.yml`) zostaví CloudCompare raz pre každú verziu a proti nemu všetky
 pluginy: `cc2fc1a6` (2.14.alpha, Qt 5.15.2) → release `plugin-latest`, `99d4ad28` (2.14.beta, Qt 6.8.3) →
-release `plugin-beta`. Release obsahuje všetky DLL a zip. Ak sa niektorý plugin nezostaví, v release ostane
-jeho predošlý DLL (uvedené v poznámke) a build sa označí ako chybný. Vetvy iné ako `main` vydávajú
-predbežné releasy `preview-alpha` / `preview-beta`.
+release `plugin-beta`, `4b9cb563` (2.14.0, Qt 6.8.3) → release `plugin-2.14.0`. Pri 2.14.0 sa pluginy pred
+zverejnením aj spustia v CloudCompare na Windows (`tests/windows/run_in_cc.py`). Release obsahuje všetky DLL a zip.
+Ak sa niektorý plugin nezostaví, v release ostane jeho predošlý DLL (uvedené v poznámke) a build sa označí ako
+chybný. Vetvy iné ako `main` vydávajú predbežné releasy `preview-alpha` / `preview-beta` / `preview-2.14.0`.
+Pri ručnom spustení sa dá v poli `versions` vybrať, ktoré verzie sa zostavia, ostatné releasy sa nezmenia.
 
 Testy jadier lokálne: `tests/run_all.sh` (g++ alebo clang, C++17).
 
