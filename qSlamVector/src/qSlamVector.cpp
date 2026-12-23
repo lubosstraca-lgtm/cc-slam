@@ -123,9 +123,10 @@ QList<QAction*> qSlamVector::getActions()
 	// all SLAM plugins together: menu "SLAM", toolbar "SLAM", panel "SLAM" (slamkit/cc/SlamUi.h)
 	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_DRAW, 10, {m_edgeAction});
 	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_DRAW, 30, {m_pipeAction});
-	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_DRAW, 40, {m_lineAction, m_devAction});
+	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_DRAW, 40, {m_lineAction});
+	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_CHECK, 20, {m_devAction});
 	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_EXPORT, 10, {m_dxfAction});
-	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_CHECK, 30, {m_clipAction});
+	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_VIEW, 30, {m_clipAction});
 	return {m_edgeAction, m_lineAction, m_pipeAction, m_devAction, m_clipAction, m_dxfAction};
 }
 

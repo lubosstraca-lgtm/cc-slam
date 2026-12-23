@@ -170,7 +170,7 @@ elektrické vedenie za okraj terénu; klik cez kríženie, krokovanie, oprava). 
 
 ## Vedenie V2 (5. 12.): trakčné a vzdušné vedenie
 
-Samostatný nástroj **Vedenie V2** (SLAM → Kreslenie), sledovanie línií vodiče nehľadá. Jeden klik na vodič:
+Samostatný nástroj **Vedenie V2** (SLAM → Vektorizácia a meranie), sledovanie línií vodiče nehľadá. Jeden klik na vodič:
 - **učenie pri kliku** (`learnWire`): body do 0,9 m, PCA priamky cez okolie kliku (5 iterácií, tolerancia 6 → 3,5 cm);
   vodič = tenká čiara (λ1 / (λ2 + λ3) ≥ 25, dĺžka ≥ 0,6 m, sklon < 37°), inak „nie je vodič“ (stĺp, výložník, strom).
   Hrúbka = 2,5 × RMS + 1 cm (2–8 cm), hrúbka rezu pozdĺž vodiča tak, aby v ňom bolo ~14 bodov.
@@ -280,7 +280,7 @@ kliky na hranu, pätu aj vrch idú po múre a zastavia na rohu, nič neodbieha d
 
 ## Postup
 
-1. Vyber mračno, *SLAM → Kreslenie → Sledovanie línií V2*.
+1. Vyber mračno, *SLAM → Vektorizácia a meranie → Sledovanie línií V2*.
 2. **Sledovať**: *Automaticky* (schod povrchu = hrana, inak kontrast = značenie), *Hrana povrchov*,
    *Vodorovné značenie*, *Rozhranie*, alebo *Nakreslený profil* (vyber profil z knižnice, *Editor…* – spoločná
    knižnica s pôvodnou vektorizáciou).

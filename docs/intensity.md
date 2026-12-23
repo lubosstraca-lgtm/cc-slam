@@ -12,7 +12,7 @@ Plugin je súčasťou balíka SLAM pluginov – návod na inštaláciu je v [REA
 
 1. Načítaj mračno (alebo všetky diely jedného projektu, napr. `Cechy2_points_1..3.laz`) a trajektóriu
    (`process/output/trajectory.las` – mračno s GPS časom).
-2. Vyber mračná a spusti *SLAM → Príprava → Normalizácia intenzity*.
+2. Vyber mračná a spusti *SLAM → Príprava mračna → Normalizácia intenzity*.
 3. V okne vpravo hore (neblokuje CloudCompare, trajektóriu možno načítať aj teraz, okno ju nájde samo):
    - **Trajektória**;
    - **Surové dáta** – priečinok projektu (s podpriečinkom `data`, v ňom `lidar1.ls` alebo

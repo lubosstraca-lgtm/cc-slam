@@ -470,8 +470,6 @@ private:
 	bool m_paused = false;                       //!< Space: clicks in the view trace nothing, no cursor / hover
 	void setPaused(bool paused);
 	QString m_infoBeforePause; //!< the hint shown again after the pause
-	slamclip::Panel* m_clipPanel = nullptr;
-	int m_clipPick = 0;
 	QTimer* m_clickTimer = nullptr;
 	qint64 m_pressTime = 0;
 	int m_pressX = 0, m_pressY = 0;

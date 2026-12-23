@@ -14,7 +14,7 @@ sa v DGN vytvorí (s farbou vrstvy z DXF). Priradenie sa ukladá pre každý see
 
 ## Nastavenie
 
-*SLAM → Export → DGN V8: seed a priradenie hladín…*
+*SLAM → Export výsledkov → DGN V8: seed a priradenie hladín…*
 
 - **Seed** – súbor .dgn (3D, V8). Pod ním sa ukáže počet hladín a jednotky.
 - **Pri každom exporte DXF uložiť aj DGN V8** – po každom DXF exporte (vektorizácia, TreeSeg, SLAM kontrola,
@@ -31,7 +31,7 @@ V dialógu *Export DXF* vektorizácie je to isté ako zaškrtávatko „Uložiť
 
 ## Prevod existujúceho DXF
 
-*SLAM → Export → DGN V8: previesť z DXF…* – vyberieš jeden alebo viac DXF, .dgn vznikne vedľa každého.
+*SLAM → Export výsledkov → DGN V8: previesť z DXF…* – vyberieš jeden alebo viac DXF, .dgn vznikne vedľa každého.
 
 ## Čo sa prevádza
 

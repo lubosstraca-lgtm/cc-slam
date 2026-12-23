@@ -960,13 +960,6 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		l->setFixedHeight(QFontMetrics(f).lineSpacing() + 2);
 	}
 
-	// ---- permanent height clip (shared by every tool, stays on until switched off)
-	m_clipPanel = new slamclip::Panel(m_app, [this](int mode) {
-		m_clipPick = mode;
-		setInfo(mode == 3 ? QString("Klikni na <b>podlahu</b> podlažia – orez sa nastaví okolo nej.")
-		                  : QString("Klikni bod, ktorého výška bude <b>%1</b> orezu.").arg(mode == 1 ? "vrch" : "spodok"));
-	});
-
 	// ---- results of the session
 	m_results = new QListWidget;
 	m_results->setMinimumHeight(60);
@@ -1061,8 +1054,6 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	v->addWidget(m_selPanel);
 	v->addWidget(m_shapePanel);
 	v->addWidget(m_groundPanel);
-	v->addWidget(hline());
-	v->addWidget(m_clipPanel);
 	v->addWidget(hline());
 	v->addWidget(new QLabel("<b>Výsledky</b>"));
 	v->addWidget(m_results);
@@ -1340,8 +1331,6 @@ bool EdgeTool::start()
 	fillTraceFields();
 	presetFill();
 	refreshResults();
-	m_clipPick = 0;
-	m_clipPanel->syncFromState();
 	if (slamclip::active())
 		slamclip::apply(m_app); // clouds loaded since the clip was set
 	onToolChanged();
@@ -2112,12 +2101,10 @@ void EdgeTool::onClickTimer()
 void EdgeTool::handleClick(const float clickIn[3])
 {
 	float click[3] = {clickIn[0], clickIn[1], clickIn[2]};
-	if (m_clipPick || slamclip::pendingPick())
+	if (const int mode = slamclip::pendingPick()) // asked for in the toolbar "Orez výšky"
 	{
-		const int mode = m_clipPick ? m_clipPick : slamclip::pendingPick();
-		m_clipPick = 0;
 		const double gz = m_cloud->toGlobal3d(CCVector3d(click[0], click[1], click[2])).z;
-		m_clipPanel->takeClick(mode, gz);
+		slamclip::setFromClick(mode, gz);
 		setInfo(QString("Orez nastavený (%1 m). Pokračuj v nástroji.").arg(gz, 0, 'f', 2));
 		refresh();
 		return;

@@ -189,8 +189,6 @@ private:
 	slamkit::ClickDetector* m_clicker = nullptr;
 	std::unique_ptr<slamkit::RunIndex> m_runIdx; //!< runs of the cloud per 6 m tile (built at the first click)
 	size_t m_runIdxSize = 0;
-	slamclip::Panel* m_clipPanel = nullptr; //!< permanent height clip (slamkit/cc/SlamClip.h)
-	int m_clipPick = 0;
 	CCCoreLib::ScalarField* m_sfId = nullptr;
 	CCCoreLib::ScalarField* m_sfCls = nullptr;
 

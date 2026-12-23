@@ -24,10 +24,11 @@ namespace ui
 //! steps of a job (the values are above the orders of the older DLLs, which had a group per plugin)
 enum Group
 {
+	G_VIEW = 105,    //!< X-ray view, panoramas, height clip
 	G_PREPARE = 110, //!< normals, intensity, ghosts
 	G_TERRAIN = 120, //!< ground and trees
 	G_DRAW = 130,    //!< buildings, lines, objects, measuring
-	G_CHECK = 140,   //!< GCP, panoramas, X-ray view, height clip
+	G_CHECK = 140,   //!< GCP, deviations
 	G_EXPORT = 150   //!< DXF, DGN, tables, images
 };
 //! adds actions of a plugin to a group; `order` = position in the group: a separator is drawn

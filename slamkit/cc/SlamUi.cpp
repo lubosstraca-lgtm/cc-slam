@@ -60,12 +60,27 @@ QString groupName(int g)
 {
 	switch (g)
 	{
-	case G_PREPARE: return QString::fromUtf8("Príprava");
+	case G_VIEW: return QString::fromUtf8("Zobrazenie");
+	case G_PREPARE: return QString::fromUtf8("Príprava mračna");
 	case G_TERRAIN: return QString::fromUtf8("Terén a stromy");
-	case G_DRAW: return QString::fromUtf8("Kreslenie");
+	case G_DRAW: return QString::fromUtf8("Vektorizácia a meranie");
+	case G_CHECK: return QString::fromUtf8("Kontrola presnosti");
+	case G_EXPORT: return QString::fromUtf8("Export výsledkov");
+	default: return QString();
+	}
+}
+
+//! short name for the toolbar (the row of toolbars is full)
+QString shortName(const QString& name, int g)
+{
+	switch (g)
+	{
+	case G_PREPARE: return QString::fromUtf8("Príprava");
+	case G_TERRAIN: return QString::fromUtf8("Terén");
+	case G_DRAW: return QString::fromUtf8("Vektorizácia");
 	case G_CHECK: return QString::fromUtf8("Kontrola");
 	case G_EXPORT: return QString::fromUtf8("Export");
-	default: return QString();
+	default: return name;
 	}
 }
 
@@ -104,7 +119,7 @@ struct ToolGroup
 	std::vector<std::vector<QAction*>> parts; //!< separated by a line
 };
 
-//! the tools by group, with CloudCompare's own X-ray actions among the checks
+//! the tools by group, with CloudCompare's own X-ray actions in the view group
 std::vector<ToolGroup> grouped(QMainWindow* mw)
 {
 	std::vector<ToolGroup> out;
@@ -127,10 +142,10 @@ std::vector<ToolGroup> grouped(QMainWindow* mw)
 			xray.push_back(a);
 	if (xray.size() == 2) // the X-ray plugin is there
 	{
-		auto it = std::find_if(out.begin(), out.end(), [](const ToolGroup& g) { return g.id >= G_CHECK; });
-		if (it == out.end() || it->id != G_CHECK)
-			it = out.insert(it, {G_CHECK, groupName(G_CHECK), {}});
-		it->parts.push_back(xray);
+		auto it = std::find_if(out.begin(), out.end(), [](const ToolGroup& g) { return g.id >= G_VIEW; });
+		if (it == out.end() || it->id != G_VIEW)
+			it = out.insert(it, {G_VIEW, groupName(G_VIEW), {}});
+		it->parts.insert(it->parts.begin(), xray);
 	}
 	return out;
 }
@@ -399,7 +414,7 @@ void rebuild(QMainWindow* mw)
 		}
 		auto* b = new QToolButton;
 		b->setObjectName("slamkit_group");
-		b->setText(g.id == G_TERRAIN ? QString::fromUtf8("Terén") : g.name); // short: the row of toolbars is full
+		b->setText(shortName(g.name, g.id));
 		b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
 		b->setFocusPolicy(Qt::NoFocus);
 		auto* m = new QMenu(b);

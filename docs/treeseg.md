@@ -33,7 +33,7 @@ Plugin pridá tieto scalar fieldy:
 predvolí terén „z klasifikovaného mračna“ = to isté mračno, trieda 2, bez dorovnania výšky. Body triedy 2 ostanú
 terénom (aj v LAS klasifikácii) a TreeSeg nové body triedy 2 nevytvára. Body šumu (triedy 7 a 18, napr. odrazy
 z Ghostov) sa vynechajú už pri segmentácii (netvoria terén ani stromy). Editor stromov kliká cez hĺbku obrazu
-(okamžite aj pri veľkom mračne) a má panel spoločného orezu výšky.
+(okamžite aj pri veľkom mračne) a rešpektuje spoločný orez výšky z lišty.
 
 **Terén** sa dá vytvoriť dvoma spôsobmi:
 - **zo SLAM mračna** (robustný filter najnižších bodov),
@@ -70,7 +70,7 @@ Spracuje viac súborov za sebou (LAS, LAZ, PLY, BIN, E57, TXT…) bez ručného 
 
 ### 4. Editor stromov
 Interaktívny nástroj priamo v 3D okne (okno vpravo hore). Úpravy sa zapisujú priamo do `TreeID` a `TreeClass`. V okne je hore aktívny strom, pod ním
-spôsob práce (*Vybrať strom*, *Polygón*, *Pripojiť*) a čo treba urobiť teraz. Voľby polygónu sa ukážu len pri polygóne, menej časté veci sú v sekciách *Úpravy stromu* a *Orez výšky*. Čísla stromov, os kmeňa a ukladanie referencie sú v **Nastavenia…**.
+spôsob práce (*Vybrať strom*, *Polygón*, *Pripojiť*) a čo treba urobiť teraz. Voľby polygónu sa ukážu len pri polygóne, menej časté veci sú v sekcii *Úpravy stromu*. Pohľad pod koruny: lišta *Orez výšky*. Čísla stromov, os kmeňa a ukladanie referencie sú v **Nastavenia…**.
 
 - **Čísla stromov** pri vrchole každého zobrazeného stromu. Aktívny strom má žlté číslo, stromy na kontrolu červené, skontrolované zelené.
 - **Os kmeňa a DBH**: os kmeňa (červená) a kruh DBH (modrý) aktívneho stromu tak, ako pôjdu do DXF. Hore v okne je výška, DBH a počet bodov aktívneho stromu.

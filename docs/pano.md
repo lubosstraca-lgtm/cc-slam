@@ -26,7 +26,7 @@ v rovnakom systéme sedí bez transformácie.
 
 ## Spustenie a okno
 
-*SLAM → Kontrola → Prehliadač panorám* (aj v lište a paneli SLAM, alebo *Plugins → SLAM panorámy*), vyber
+*SLAM → Zobrazenie → Prehliadač panorám* (aj v lište a paneli SLAM, alebo *Plugins → SLAM panorámy*), vyber
 `output/camera.csv`. V DB pribudne skupina **Panorámy – …** so stanoviskami (žlté body), trajektóriou a oranžovým
 **výsekom smeru pohľadu**, ktorý sa v 3D otáča spolu s panorámou. Mračno v DB sa hneď pripraví (zaindexuje).
 

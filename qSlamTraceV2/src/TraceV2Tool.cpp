@@ -9,6 +9,7 @@
 #include "ProfileEditor.h"
 #include "ProfileView.h"
 #include "RunProgress.h"
+#include "SlamClip.h"
 
 // CloudCompare
 #include <ccGLWindowInterface.h>
@@ -1071,6 +1072,8 @@ void TraceV2Tool::setPaused(bool paused)
 void TraceV2Tool::onClick(int x, int y)
 {
 	if (!m_associatedWin || !m_cloud || m_paused)
+		return;
+	if (slamclip::pendingPick()) // the click belongs to the toolbar "Orez výšky"
 		return;
 	CCVector3d P;
 	if (!slamkit::depthPick(m_associatedWin, x, y, P))

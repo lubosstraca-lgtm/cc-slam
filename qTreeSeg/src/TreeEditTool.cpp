@@ -360,13 +360,6 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 		tl->addWidget(renum);
 	}
 	v->addWidget(new win::Section(QString::fromUtf8("Úpravy stromu"), tools, "qTreeSegEditor/open_tree", true, [this]() { fitPanel(); }));
-	// permanent height clip shared with the other SLAM plugins (e.g. look under the canopy)
-	m_clipPanel = new slamclip::Panel(m_app, [this](int mode) {
-		m_clipPick = mode;
-		updateInfo(mode == 3 ? QString::fromUtf8("Klikni na terén – orez sa nastaví okolo neho.")
-		                     : QString::fromUtf8("Klikni bod, ktorého výška bude %1 orezu.").arg(mode == 1 ? "vrch" : "spodok"));
-	});
-	v->addWidget(new win::Section(QString::fromUtf8("Orez výšky (napr. pohľad pod koruny)"), m_clipPanel, "qTreeSegEditor/open_clip", false, [this]() { fitPanel(); }));
 
 	m_content->setMinimumWidth(win::kWidth);
 	m_scroll = win::wrap(this, m_content);
@@ -1033,11 +1026,9 @@ void TreeEditTool::onFastClick(int x, int y)
 		updateInfo("Pod kliknutím nie je žiadny bod.");
 		return;
 	}
-	if (m_clipPick || slamclip::pendingPick()) // this click sets the height clip
+	if (const int mode = slamclip::pendingPick()) // this click sets the height clip (toolbar "Orez výšky")
 	{
-		const int mode = m_clipPick ? m_clipPick : slamclip::pendingPick();
-		m_clipPick = 0;
-		m_clipPanel->takeClick(mode, m_cloud->toGlobal3d(P).z);
+		slamclip::setFromClick(mode, m_cloud->toGlobal3d(P).z);
 		return;
 	}
 	if (!m_runIdx || m_runIdxSize != m_cloud->size())
@@ -1102,7 +1093,7 @@ bool TreeEditTool::polygonReady() const { return m_mode == MODE_POLYGON && !m_po
 
 void TreeEditTool::onLeftClick(int x, int y)
 {
-	if (m_mode != MODE_POLYGON || !m_associatedWin)
+	if (m_mode != MODE_POLYGON || !m_associatedWin || slamclip::pendingPick())
 		return;
 	QPointF pos2D = m_associatedWin->toCenteredGLCoordinates(x, y);
 	CCVector3 P(PointCoordinateType(pos2D.x()), PointCoordinateType(pos2D.y()), 0);

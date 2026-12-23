@@ -252,13 +252,6 @@ GhostTool::GhostTool(ccMainAppInterface* app, QWidget* parent)
 	m_listSec = new win::Section(QString::fromUtf8("Zrkadlá tohto mračna"), gList, "qGhostFilter/open_list", false, [this]() { fitPanel(); });
 	main->addWidget(m_listSec);
 
-	// permanent height clip shared with SLAM vectorization (e.g. hide the ceiling above a mirror)
-	m_clipPanel = new slamclip::Panel(m_app, [this](int mode) {
-		m_clipPick = mode;
-		m_app->dispToConsole(tag() + (mode == 3 ? QString::fromUtf8("Klikni na podlahu podlažia – orez sa nastaví okolo nej.")
-		                                        : QString::fromUtf8("Klikni bod, ktorého výška bude %1 orezu.").arg(mode == 1 ? "vrch" : "spodok")));
-	});
-	main->addWidget(new win::Section(QString::fromUtf8("Orez výšky (napr. skryť strop)"), m_clipPanel, "qGhostFilter/open_clip", false, [this]() { fitPanel(); }));
 
 	m_content->setMinimumWidth(win::kWidth);
 	m_scroll = win::wrap(this, m_content);
@@ -713,15 +706,11 @@ void GhostTool::onClick(int x, int y)
 {
 	if (!m_cloud || m_mapOpen)
 		return;
-	if (m_clipPick || slamclip::pendingPick()) // this click sets the height clip
+	if (const int mode = slamclip::pendingPick()) // this click sets the height clip (toolbar "Orez výšky")
 	{
 		CCVector3d C;
 		if (slamkit::depthPick(m_associatedWin, x, y, C))
-		{
-			const int mode = m_clipPick ? m_clipPick : slamclip::pendingPick();
-			m_clipPick = 0;
-			m_clipPanel->takeClick(mode, m_cloud->toGlobal3d(C).z);
-		}
+			slamclip::setFromClick(mode, m_cloud->toGlobal3d(C).z);
 		return;
 	}
 	if (planeType() == P_NONE)

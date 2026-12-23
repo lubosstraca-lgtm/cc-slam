@@ -5,16 +5,9 @@
 // buffer while it is on (CloudCompare's own point picking ignores clipping planes).
 
 #include <QIcon>
-#include <QWidget>
-
-#include <functional>
 
 class ccMainAppInterface;
 class ccHObject;
-class QCheckBox;
-class QDoubleSpinBox;
-class QLabel;
-class QPushButton;
 
 namespace slamclip
 {
@@ -34,7 +27,7 @@ void apply(ccMainAppInterface* app);
 void applyTo(ccHObject* obj);
 //! a global height passes the clip
 bool passes(double globalZ);
-//! change counter of the shared state (a panel / toolbar of another DLL resyncs when it moves)
+//! change counter of the shared state (the toolbar resyncs when another DLL moved it)
 int revision();
 //! sets the clip from a click: mode 1 top, 2 bottom, 3 storey (bottom 0.2 m under the click)
 void setFromClick(int mode, double globalZ);
@@ -46,28 +39,4 @@ void setPendingPick(int mode);
 //! the "Orez výšky" toolbar of the main window (created once, shared by all SLAM plugins); call
 //! from getActions (before CloudCompare restores the window layout)
 void installToolBar(ccMainAppInterface* app, const QIcon& icon);
-
-//! controls of the clip; `pickRequest(mode)` (1 top, 2 bottom, 3 storey) asks the owner to take the
-//! next click for it (empty = no click buttons)
-class Panel : public QWidget
-{
-public:
-	Panel(ccMainAppInterface* app, std::function<void(int)> pickRequest, QWidget* parent = nullptr);
-	void syncFromState();
-	//! a click of the owner for a pending pick request (global height)
-	void takeClick(int mode, double globalZ);
-
-private:
-	void changed();
-	ccMainAppInterface* m_app;
-	QCheckBox* m_on = nullptr;
-	QCheckBox* m_useBottom = nullptr;
-	QCheckBox* m_useTop = nullptr;
-	QDoubleSpinBox* m_bottom = nullptr;
-	QDoubleSpinBox* m_top = nullptr;
-	QDoubleSpinBox* m_storey = nullptr;
-	QLabel* m_info = nullptr;
-	bool m_sync = false;
-	int m_rev = -1;
-};
 } // namespace slamclip

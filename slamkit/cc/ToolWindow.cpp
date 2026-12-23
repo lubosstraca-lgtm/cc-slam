@@ -11,6 +11,7 @@
 #include <QScrollBar>
 #include <QSettings>
 #include <QTabWidget>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -174,7 +175,11 @@ Section::Section(const QString& title, QWidget* body, const QString& key, bool o
 		m_body->setVisible(on);
 		QSettings().setValue(key, on);
 		if (resized)
+		{
 			resized();
+			// once more when Qt has laid everything out
+			QTimer::singleShot(0, this, [resized] { resized(); });
+		}
 	});
 }
 
@@ -273,6 +278,12 @@ void fit(QWidget* window, QScrollArea* scroll, QWidget* content, int viewHeight)
 	if (!window || !scroll || !content)
 		return;
 	content->ensurePolished();
+	// what was hidden just now (a closed section): the layouts above it hear of it only with the next
+	// event, until then they would give the former size. From the innermost widgets up.
+	const QList<QWidget*> inner = content->findChildren<QWidget*>();
+	for (auto it = inner.crbegin(); it != inner.crend(); ++it)
+		if ((*it)->layout())
+			(*it)->updateGeometry();
 	if (content->layout())
 		content->layout()->activate();
 	QSize want = content->sizeHint().expandedTo(content->minimumSizeHint()).expandedTo(content->minimumSize());
@@ -280,9 +291,13 @@ void fit(QWidget* window, QScrollArea* scroll, QWidget* content, int viewHeight)
 		want.setHeight(l->totalHeightForWidth(want.width())); // the wrapped text as high as it really is
 	const int maxH = viewHeight > 0 ? std::max(200, viewHeight - 16) : 4000;
 	const bool bar = want.height() + 2 > maxH;
+	const int right = window->x() + window->width();
 	window->setMinimumSize(0, 0);
 	window->setMaximumSize(QWIDGETSIZE_MAX, maxH);
 	window->resize(want.width() + (bar ? scroll->verticalScrollBar()->sizeHint().width() : 0) + 2, std::min(want.height() + 2, maxH));
+	// the window sits in the right corner: it grows to the left (the scroll bar)
+	if (window->isVisible() && window->x() + window->width() != right)
+		window->move(right - window->width(), window->y());
 }
 } // namespace win
 } // namespace slamkit

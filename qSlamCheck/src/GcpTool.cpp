@@ -7,6 +7,7 @@
 #include "DgnExport.h"
 #include "JobProfile.h"
 #include "RunProgress.h"
+#include "SlamClip.h"
 #include "ToolWindow.h"
 
 // CloudCompare
@@ -589,7 +590,7 @@ void GcpTool::removeSelected()
 
 void GcpTool::onClick(int x, int y)
 {
-	if (!m_pickMode || !cloudsOpen())
+	if (!m_pickMode || slamclip::pendingPick() || !cloudsOpen()) // or the click belongs to the toolbar "Orez výšky"
 		return;
 	CCVector3d L;
 	if (!slamkit::depthPick(window(), x, y, L))

@@ -60,12 +60,12 @@ okamžitý. Prvé spustenie na mračne pripraví pracovné mračno (voxel 2 cm).
 rovine – prepočíta sa z bodov všetkých častí, v zozname má „(N častí)“. V *Nastaveniach rovín* sa dá zapnúť aj automatické
 pripájanie všetkých koplanárnych častí (uhol do 2°, posun do 2 cm, do 2 m od roviny).
 
-**Orez výšky (stály):** lišta **Orez výšky** (dá sa ukotviť hore, ako každá lišta CloudCompare) a rovnaké
-ovládanie v paneli každého nástroja – body pod *spodkom* a nad *vrchom* sa skryjú vo všetkých
+**Orez výšky (stály):** lišta **Orez výšky** (*SLAM → Zobrazenie*, dá sa ukotviť hore, ako každá lišta
+CloudCompare) platí pre všetky nástroje, v ich oknách už nie je – body pod *spodkom* a nad *vrchom* sa skryjú vo všetkých
 mračnách a sieťach (napr. strecha, strop) a **ostanú skryté**, kým orez nevypneš – aj pri prepínaní nástrojov
 a po ich zatvorení. Poradie je **Spodok, Vrch**. ⌖ pri hodnote nastaví výšku ďalším klikom do 3D okna (ak beží
 nástroj SLAM, klik si vezme on), **▲ / ▼** posunie orez o výšku podlažia, *Podlažie klikom* (klik na
-podlahu) nastaví spodok 0,2 m pod podlahu a vrch o výšku podlažia vyššie. Lišta aj panely ukazujú vždy ten istý stav. S orezom sa klikanie v nástrojoch
+podlahu) nastaví spodok 0,2 m pod podlahu a vrch o výšku podlažia vyššie. S orezom sa klikanie v nástrojoch
 berie z viditeľných bodov (z hĺbky obrazu), takže pod odrezaným stropom sa dajú klikať steny a podlaha
 a vyklikať vnútorné hrany miestností. Orez platí aj pre X-ray a pre okno rezu. Natívne nástroje CloudCompare
 (napr. body a štítky) ho pri vyberaní bodov ignorujú. Clipping box CloudCompare po skončení orez zruší.

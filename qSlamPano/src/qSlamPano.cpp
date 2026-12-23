@@ -142,6 +142,6 @@ QList<QAction*> qSlamPano::getActions()
 	}
 
 	// všetky SLAM pluginy spolu: menu „SLAM“, lišta „SLAM“, panel „SLAM“ (slamkit/cc/SlamUi.h)
-	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_CHECK, 20, {m_viewAction, m_loadAction});
+	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_VIEW, 20, {m_viewAction, m_loadAction});
 	return {m_viewAction, m_loadAction};
 }

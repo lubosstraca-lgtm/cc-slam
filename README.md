@@ -6,17 +6,17 @@ zdieľajú kód (knižnica `slamkit`) a jeden spôsob zápisu výsledkov do mra�
 
 | Plugin (DLL) | Menu | Čo robí | Návod |
 |---|---|---|---|
-| **SLAM normály** (`QSLAMNORMALS_PLUGIN`) | SLAM → Príprava | normály ostré na hranách, orientované k skeneru | [docs/normals.md](docs/normals.md) |
-| **SLAM intenzita** (`QSLAMINTENSITY_PLUGIN`) | SLAM → Príprava | vyrovnanie intenzity medzi prechodmi (vzdialenosť, uhol dopadu, zo surových dát OmniSLAM aj zatienenie krytom), nové pole `Intensity_norm` | [docs/intensity.md](docs/intensity.md) |
+| **SLAM normály** (`QSLAMNORMALS_PLUGIN`) | SLAM → Príprava mračna | normály ostré na hranách, orientované k skeneru | [docs/normals.md](docs/normals.md) |
+| **SLAM intenzita** (`QSLAMINTENSITY_PLUGIN`) | SLAM → Príprava mračna | vyrovnanie intenzity medzi prechodmi (vzdialenosť, uhol dopadu, zo surových dát OmniSLAM aj zatienenie krytom), nové pole `Intensity_norm` | [docs/intensity.md](docs/intensity.md) |
 | **SLAM terén** (`QSLAMGROUND_PLUGIN`) | SLAM → Terén a stromy | klasifikácia terénu (trieda 2, výška nad terénom), model terénu (mesh, DXF vrstevnice, LandXML) | [docs/ground.md](docs/ground.md) |
-| **SLAM vektorizácia** (`QSLAMVECTOR_PLUGIN`) | SLAM → Kreslenie | hrany, kostra budovy, útvary, miestnosti, otvory, pôdorys, línie, rezy, kóty, potrubia, odchýlky, orez výšky, DXF | [docs/vector.md](docs/vector.md) |
-| **Sledovanie línií V2** (`QSLAMTRACEV2_PLUGIN`) | SLAM → Kreslenie | prerobené sledovanie línií a celých profilov: adaptívny krok, presné konce, všetky vlastnosti mračna v každom bode (pôvodné sledovanie ostáva) | [docs/tracev2.md](docs/tracev2.md) |
-| **Ghosty** (`QGHOSTFILTER_PLUGIN`) | SLAM → Príprava | odrazy zo zrkadiel, vody a skla | [docs/ghosts.md](docs/ghosts.md) |
-| **X-ray** (`QXRAY_PLUGIN`) | SLAM → Kontrola, export v SLAM → Export | röntgenový pohľad, export obrazu s world súborom | [docs/xray.md](docs/xray.md) |
+| **SLAM vektorizácia** (`QSLAMVECTOR_PLUGIN`) | SLAM → Vektorizácia a meranie | hrany, kostra budovy, útvary, miestnosti, otvory, pôdorys, línie, rezy, kóty, potrubia, odchýlky, orez výšky, DXF | [docs/vector.md](docs/vector.md) |
+| **Sledovanie línií V2** (`QSLAMTRACEV2_PLUGIN`) | SLAM → Vektorizácia a meranie | prerobené sledovanie línií a celých profilov: adaptívny krok, presné konce, všetky vlastnosti mračna v každom bode (pôvodné sledovanie ostáva) | [docs/tracev2.md](docs/tracev2.md) |
+| **Ghosty** (`QGHOSTFILTER_PLUGIN`) | SLAM → Príprava mračna | odrazy zo zrkadiel, vody a skla | [docs/ghosts.md](docs/ghosts.md) |
+| **X-ray** (`QXRAY_PLUGIN`) | SLAM → Zobrazenie, export v SLAM → Export výsledkov | röntgenový pohľad, export obrazu s world súborom | [docs/xray.md](docs/xray.md) |
 | **TreeSeg** (`QTREESEG_PLUGIN`) | SLAM → Terén a stromy | segmentácia stromov, DXF, PDF | [docs/treeseg.md](docs/treeseg.md) |
 | **TreeSeg V2 – náhľad** (`QTREESEGV2_PLUGIN`) | SLAM → Terén a stromy | V2 vo vývoji: kmene zdola, vrcholy zhora, párovanie, poloha pri päte kmeňa, DBH ± presnosť, skóre spoľahlivosti; zapisuje TreeID / TreeClass pre editor TreeSeg | [docs/treeseg2.md](docs/treeseg2.md) |
-| **SLAM kontrola** (`QSLAMCHECK_PLUGIN`) | SLAM → Kontrola | kontrola na GCP: stred šachovnice / značky z intenzity, 1D/2D/3D, protokol | [docs/check.md](docs/check.md) |
-| **SLAM panorámy** (`QSLAMPANO_PLUGIN`) | SLAM → Kontrola | prehliadač panorám z OmniSLAM prepojený s 3D: fotka / mračno, DXF so zákrytom a odchýlkami, meranie, kresba, pasport, štetec klasifikácie, GCP, rozmazanie ŠPZ, fotodokumentácia | [docs/pano.md](docs/pano.md) |
+| **SLAM kontrola** (`QSLAMCHECK_PLUGIN`) | SLAM → Kontrola presnosti | kontrola na GCP: stred šachovnice / značky z intenzity, 1D/2D/3D, protokol | [docs/check.md](docs/check.md) |
+| **SLAM panorámy** (`QSLAMPANO_PLUGIN`) | SLAM → Zobrazenie | prehliadač panorám z OmniSLAM prepojený s 3D: fotka / mračno, DXF so zákrytom a odchýlkami, meranie, kresba, pasport, štetec klasifikácie, GCP, rozmazanie ŠPZ, fotodokumentácia | [docs/pano.md](docs/pano.md) |
 
 ## Kde sú nástroje v CloudCompare
 
@@ -25,21 +25,22 @@ v poradí, v akom sa zákazka robí, a sú všade rovnaké:
 
 | Skupina | Nástroje |
 |---|---|
-| Príprava | normály, intenzita, ghosty |
+| Zobrazenie | X-ray pohľad, panorámy, lišta Orez výšky |
+| Príprava mračna | normály, intenzita, ghosty |
 | Terén a stromy | klasifikácia a model terénu, segmentácia a editor stromov, dávka |
-| Kreslenie | roviny a útvary, línie / značenie / vedenie, potrubia a valce, rezy, kóty, odchýlky |
-| Kontrola | GCP, panorámy, orez výšky, X-ray pohľad |
-| Export | DXF, stromy DXF / CSV, obraz X-ray, [DGN V8](docs/dgn.md) |
+| Vektorizácia a meranie | roviny a útvary, línie / značenie / vedenie, potrubia a valce, rezy, kóty |
+| Kontrola presnosti | GCP, mapa odchýlok od roviny |
+| Export výsledkov | DXF, stromy DXF / CSV, obraz X-ray, [DGN V8](docs/dgn.md) |
 
 - **Menu „SLAM“** v hornej lište (pred *Help*): podmenu podľa skupín a prepínače *Panel SLAM* / *Lišta SLAM*.
-- **Lišta „SLAM“** – jedno tlačidlo na skupinu. Šípka ukáže nástroje, klik na tlačidlo znova spustí naposledy
+- **Lišta „SLAM“** – jedno tlačidlo na skupinu (skrátený názov). Šípka ukáže nástroje, klik na tlačidlo znova spustí naposledy
   použitý nástroj skupiny. Všetky ikony v jednom rade vráti *SLAM → Lišta SLAM: všetky ikony v rade*.
   Samostatné lišty pluginov sa skryjú (vrátiť: v paneli zaškrtnúť „Ikony aj v pôvodných lištách pluginov“ a reštartovať).
 - **Panel „SLAM“** – záložka vedľa *DB Tree*: profil zákazky a stav vybraného mračna, nástroje po skupinách
   (skupina sa otvorí a zavrie klikom na názov) a vrstvy výsledkov.
 
 Okná nástrojov sa otvárajú v pravom hornom rohu 3D pohľadu a majú rovnaký vzor (`slamkit/cc/ToolWindow.h`): názov
-a *Nastavenia…*, spôsob práce, čo treba urobiť teraz, tlačidlá, zatvorené sekcie. Zatiaľ ho majú Ghosty, Intenzita, Editor stromov,
+a *Nastavenia…*, spôsob práce, čo treba urobiť teraz, tlačidlá, zatvorené sekcie. Orez výšky je len v lište *Orez výšky*, platí pre všetky nástroje. Zatiaľ ho majú Ghosty, Intenzita, Editor stromov,
 Kontrola na GCP, Sledovanie línií V2, Vodorovné značenie V2 a Vedenie V2.
 
 Panel a lištu možno presunúť ako ktorýkoľvek panel CloudCompare, pozícia sa zapamätá. Pôvodné menu *Plugins* ostáva.
@@ -75,7 +76,7 @@ Pole a metadáta mračna, ktoré pluginy zapisujú a čítajú:
 | `Classification` = 2 (terén), `HeightAboveGround` + metadáta `Ground.Source` | SLAM terén | TreeSeg (terén z mračna, trieda 2 ostane), SLAM vektorizácia (päta steny, kóty) |
 | `Classification` 3–5 (vegetácia), `TreeID`, `TreeClass` | TreeSeg | – |
 | `Classification` 7 / 18 (šum), `Ghost` | Ghosty | SLAM terén (vynechá šum), TreeSeg (šum nie je strom) |
-| *Orez výšky* (lišta, Spodok / Vrch / podlažie ▲▼) | SLAM vektorizácia, Ghosty, editor stromov | všetky pluginy (klikanie cez hĺbku obrazu), X-ray |
+| *Orez výšky* (lišta, Spodok / Vrch / podlažie ▲▼) | lišta, spoločná pre všetky pluginy | všetky pluginy (klikanie cez hĺbku obrazu), X-ray |
 | polyline v DB (DXF z *File → Open*, hrany, línie, stromy) | SLAM vektorizácia, TreeSeg, CloudCompare, SLAM panorámy (kresba, skupina s `SN_results` a `SN_layer`) | SLAM panorámy (v panoráme so zákrytom a odchýlkou), DXF export vektorizácie (kresba z panorám) |
 | `Classification` (štetec v panoráme) | SLAM panorámy | Terén, Ghosty, TreeSeg |
 | skupina *GCP kontrola* | SLAM kontrola | SLAM panorámy (body v panoráme) |
