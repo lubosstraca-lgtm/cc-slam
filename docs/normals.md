@@ -74,7 +74,10 @@ Presnosť proti robustnej rovine z okolia 15 cm na rovných plochách, 4 jadrá:
 | Mračno | Metóda | Čas | Medián | Nad 10° |
 |---|---|---|---|---|
 | Záhorská, 26 mil. bodov | pôvodná | 54 s | 1,47° | 7,3 % |
-| | **nová, Bežné** | **12 s** | **0,31°** | **1,3 %** |
+| | **nová, Bežné** | **9 s** | **0,31°** | **1,3 %** |
+
+Čas na trati, 47,5 mil. bodov, ten istý počítač so 4 jadrami: pôvodná metóda (voxel 1 cm) 140 s, nová Bežné 30 s, Jemné
+48 s. Pred zrýchlením (23. 12. večer) trvalo Jemné 340 s, výsledok je rovnaký.
 
 Umelé dáta so šumom 4 až 5 mm, body mimo o viac ako 15°:
 

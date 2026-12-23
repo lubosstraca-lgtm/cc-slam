@@ -161,6 +161,9 @@ struct Level
 	std::vector<Moments> m;
 	std::vector<uint32_t> table;
 	uint64_t mask = 0;
+	std::vector<uint32_t> block;  //!< first voxel of every block of 8 x 8 x 8 (blocks + 1), see Window
+	std::vector<uint32_t> blockTable;
+	uint64_t blockMask = 0;
 	// plane of the 3 x 3 x 3 neighbourhood
 	std::vector<float> nrm, ctr, sig, curv;
 	std::vector<uint8_t> ok, few; //!< enough points spread over a plane; too few to tell
@@ -171,8 +174,37 @@ struct Level
 		k *= 0x9E3779B97F4A7C15ull;
 		return k ^ (k >> 32);
 	}
+	//! hash table of the blocks: block number by key >> 9
+	void indexBlocks()
+	{
+		block.clear();
+		for (size_t i = 0; i < key.size(); ++i)
+			if (!i || key[i] >> 9 != key[i - 1] >> 9)
+				block.push_back(uint32_t(i));
+		uint64_t z = 16;
+		while (z < block.size() * 2)
+			z <<= 1;
+		blockMask = z - 1;
+		blockTable.assign(z, kNone);
+		for (size_t b = 0; b < block.size(); ++b)
+		{
+			uint64_t p = hash(key[block[b]] >> 9) & blockMask;
+			while (blockTable[p] != kNone)
+				p = (p + 1) & blockMask;
+			blockTable[p] = uint32_t(b);
+		}
+		block.push_back(uint32_t(key.size()));
+	}
+	uint32_t findBlock(Key k) const
+	{
+		for (uint64_t p = hash(k) & blockMask; blockTable[p] != kNone; p = (p + 1) & blockMask)
+			if (key[block[blockTable[p]]] >> 9 == k)
+				return blockTable[p];
+		return kNone;
+	}
 	void index()
 	{
+		indexBlocks();
 		uint64_t z = 16;
 		while (z < key.size() * 2)
 			z <<= 1;
@@ -211,50 +243,118 @@ struct Level
 						f(j, dx, dy, dz);
 				}
 	}
-	void planes(const double org[3], int threads, const Progress& progress)
-	{
-		const size_t N = size();
-		nrm.resize(3 * N), ctr.resize(3 * N), sig.resize(N), curv.resize(N), ok.assign(N, 0), few.assign(N, 1);
-		parallelFor(N, threads, "roviny voxelov", progress, [&](size_t b, size_t e) {
-			for (size_t i = b; i < e; ++i)
-			{
-				Moments s;
-				around(i, 1, [&](uint32_t j, int dx, int dy, int dz) {
-					const double d[3] = {dx * double(h), dy * double(h), dz * double(h)};
-					add(s, m[j], d);
-				});
-				int g[3];
-				decode(key[i], g);
-				if (!(s.n > 0)) // only left-out points here
-				{
-					for (int r = 0; r < 3; ++r)
-						ctr[3 * i + r] = float(org[r] + (g[r] + 0.5) * h), nrm[3 * i + r] = r == 2 ? 1.f : 0.f;
-					sig[i] = 0, curv[i] = 1.f / 3.f;
-					continue;
-				}
-				const double q = 1.0 / s.n, mu[3] = {s.s[0] * q, s.s[1] * q, s.s[2] * q};
-				double C[3][3], w[3], V[3][3];
-				int k = 0;
-				for (int r = 0; r < 3; ++r)
-					for (int t = r; t < 3; ++t, ++k)
-						C[r][t] = C[t][r] = s.c[k] * q - mu[r] * mu[t];
-				eigenSym3(C, w, V);
-				for (double& x : w)
-					x = std::max(0.0, x);
-				for (int r = 0; r < 3; ++r)
-				{
-					nrm[3 * i + r] = float(V[r][0]);
-					ctr[3 * i + r] = float(org[r] + (g[r] + 0.5) * h + mu[r]);
-				}
-				sig[i] = float(std::sqrt(w[0]));
-				const double sum = w[0] + w[1] + w[2];
-				curv[i] = sum > 0 ? float(w[0] / sum) : 1.f / 3.f;
-				ok[i] = s.n >= 8 && w[1] > 0.1 * w[2] ? 1 : 0;
-				few[i] = s.n < 12 ? 1 : 0;
-			}
-		});
-	}
+	inline void planes(const double org[3], int threads, const Progress& progress);
 };
+
+//! The voxels within R of a voxel, for loops that go through the voxels in order: the block of 8 x 8 x 8 voxels around
+//! the current one and its border are laid out in a small dense array once, instead of a hash lookup for every
+//! neighbour of every voxel. Visits the same voxels in the same order as Level::around. One per thread.
+class Window
+{
+public:
+	Window(const Level& level, int radius) : L(level), R(radius), W(8 + 2 * radius)
+	{
+		at.resize(size_t(W) * size_t(W) * size_t(W));
+		row.resize(size_t(W) * size_t(W));
+	}
+	//! f(voxel, dx, dy, dz) for the existing voxels within R of voxel i
+	template <class F> void around(size_t i, F&& f)
+	{
+		const Key k = L.key[i];
+		if (k >> 9 != current)
+			load(k >> 9);
+		int g[3];
+		decode(k & 511, g);
+		for (int dx = -R; dx <= R; ++dx)
+			for (int dy = -R; dy <= R; ++dy)
+			{
+				const size_t r = size_t(g[0] + dx + R) * size_t(W) + size_t(g[1] + dy + R);
+				uint32_t z = row[r] >> g[2]; // bit k: the voxel at dz = k - R
+				z &= (2u << (2 * R)) - 1;
+				const uint32_t* a = &at[r * size_t(W) + size_t(g[2])];
+				for (int dz = -R; z; ++dz, z >>= 1)
+					if (z & 1)
+						f(a[dz + R], dx, dy, dz);
+			}
+	}
+
+private:
+	void load(Key b)
+	{
+		current = b;
+		std::fill(row.begin(), row.end(), 0u);
+		int g[3], q[3];
+		decode(b, g);
+		for (int x = -1; x <= 1; ++x)
+			for (int y = -1; y <= 1; ++y)
+				for (int z = -1; z <= 1; ++z)
+				{
+					const uint32_t c = L.findBlock(spread(uint32_t(g[0] + x)) | spread(uint32_t(g[1] + y)) << 1 | spread(uint32_t(g[2] + z)) << 2);
+					if (c == kNone)
+						continue;
+					for (uint32_t j = L.block[c]; j < L.block[c + 1]; ++j)
+					{
+						decode(L.key[j] & 511, q);
+						q[0] += 8 * x + R, q[1] += 8 * y + R, q[2] += 8 * z + R;
+						if (q[0] < 0 || q[1] < 0 || q[2] < 0 || q[0] >= W || q[1] >= W || q[2] >= W)
+							continue;
+						const size_t r = size_t(q[0]) * size_t(W) + size_t(q[1]);
+						row[r] |= 1u << q[2];
+						at[r * size_t(W) + size_t(q[2])] = j;
+					}
+				}
+	}
+	const Level& L;
+	int R, W;
+	Key current = ~Key(0);
+	std::vector<uint32_t> at;  //!< voxel number by x, y, z; valid where the bit of `row` is set
+	std::vector<uint32_t> row; //!< occupied z by x, y
+};
+
+void Level::planes(const double org[3], int threads, const Progress& progress)
+{
+	const size_t N = size();
+	nrm.resize(3 * N), ctr.resize(3 * N), sig.resize(N), curv.resize(N), ok.assign(N, 0), few.assign(N, 1);
+	parallelFor(N, threads, "roviny voxelov", progress, [&](size_t b, size_t e) {
+		Window near1(*this, 1);
+		for (size_t i = b; i < e; ++i)
+		{
+			Moments s;
+			near1.around(i, [&](uint32_t j, int dx, int dy, int dz) {
+				const double d[3] = {dx * double(h), dy * double(h), dz * double(h)};
+				add(s, m[j], d);
+			});
+			int g[3];
+			decode(key[i], g);
+			if (!(s.n > 0)) // only left-out points here
+			{
+				for (int r = 0; r < 3; ++r)
+					ctr[3 * i + r] = float(org[r] + (g[r] + 0.5) * h), nrm[3 * i + r] = r == 2 ? 1.f : 0.f;
+				sig[i] = 0, curv[i] = 1.f / 3.f;
+				continue;
+			}
+			const double q = 1.0 / s.n, mu[3] = {s.s[0] * q, s.s[1] * q, s.s[2] * q};
+			double C[3][3], w[3], V[3][3];
+			int k = 0;
+			for (int r = 0; r < 3; ++r)
+				for (int t = r; t < 3; ++t, ++k)
+					C[r][t] = C[t][r] = s.c[k] * q - mu[r] * mu[t];
+			eigenSym3(C, w, V);
+			for (double& x : w)
+				x = std::max(0.0, x);
+			for (int r = 0; r < 3; ++r)
+			{
+				nrm[3 * i + r] = float(V[r][0]);
+				ctr[3 * i + r] = float(org[r] + (g[r] + 0.5) * h + mu[r]);
+			}
+			sig[i] = float(std::sqrt(w[0]));
+			const double sum = w[0] + w[1] + w[2];
+			curv[i] = sum > 0 ? float(w[0] / sum) : 1.f / 3.f;
+			ok[i] = s.n >= 8 && w[1] > 0.1 * w[2] ? 1 : 0;
+			few[i] = s.n < 12 ? 1 : 0;
+		}
+	});
+}
 
 // ---------------------------------------------------------------------------------------- cylinders
 struct Cylinder
@@ -719,6 +819,7 @@ bool computePyramid(const Input& in, const Params& p, Traj& tr, Output& out, Rep
 	// records a point can take its normal from: planes of the voxels, cylinders
 	std::vector<float> G(3 * m), S(m), D(m);
 	std::vector<int8_t> lev(m, -1), sparse(m, 0); // chosen size; the larger one of a place with few points
+	std::vector<uint32_t> from(m); // voxel of the chosen size the plane comes from
 	parallelFor(m, threads, "výber veľkosti", progress, [&](size_t b, size_t e) {
 		for (size_t i = b; i < e; ++i)
 		{
@@ -766,7 +867,7 @@ bool computePyramid(const Input& in, const Params& p, Traj& tr, Output& out, Rep
 				G[3 * i + size_t(r)] = v.nrm[3 * bestJ + size_t(r)];
 				d += double(v.nrm[3 * bestJ + size_t(r)]) * v.ctr[3 * bestJ + size_t(r)];
 			}
-			D[i] = float(d), S[i] = v.sig[bestJ];
+			D[i] = float(d), S[i] = v.sig[bestJ], from[i] = uint32_t(bestJ);
 			lev[i] = best < 0 ? int8_t(-1) : int8_t(std::min(best, int(nSizes) - 1));
 			sparse[i] = best >= int(nSizes) ? int8_t(best) : int8_t(0);
 		}
@@ -801,11 +902,12 @@ bool computePyramid(const Input& in, const Params& p, Traj& tr, Output& out, Rep
 		});
 		parallelFor(A.size(), threads, "spoľahlivosť", progress, [&](size_t b, size_t e) {
 			std::vector<uint32_t> nearby;
+			Window win(A, 2);
 			for (size_t i = b; i < e; ++i)
 			{
 				nearby.clear();
 				double cnt = 0;
-				A.around(i, 2, [&](uint32_t j, int, int, int) {
+				win.around(i, [&](uint32_t j, int, int, int) {
 					if (A.m[j].n > 0)
 						nearby.push_back(j), cnt += std::min(A.m[j].n, 10.f);
 				});
@@ -896,13 +998,14 @@ bool computePyramid(const Input& in, const Params& p, Traj& tr, Output& out, Rep
 		parallelFor(A.size(), threads, "stĺpy a rúry", progress, [&](size_t b, size_t e) {
 			std::vector<std::array<float, 3>> pts;
 			std::vector<uint32_t> nearby;
+			Window win(A, 1);
 			for (size_t i = b; i < e; ++i)
 			{
 				if (!(A.m[i].n > 0) || done(i))
 					continue;
 				double C[3][3] = {}, w[3], V[3][3], cnt = 0;
 				nearby.clear();
-				A.around(i, 1, [&](uint32_t j, int, int, int) {
+				win.around(i, [&](uint32_t j, int, int, int) {
 					nearby.push_back(j);
 					size_t k = 0;
 					for (int r = 0; r < 3; ++r)
@@ -1007,35 +1110,43 @@ bool computePyramid(const Input& in, const Params& p, Traj& tr, Output& out, Rep
 		// two clean planes that meet at more than about 50 degrees
 		std::vector<uint8_t> meet(m, 0);
 		parallelFor(m, threads, "rohy", progress, [&](size_t b, size_t e) {
+			Window win(F, reach);
+			std::vector<uint32_t> nearby; // the good planes around
 			for (size_t i = b; i < e; ++i)
 			{
 				if (!tidy[i])
 					continue;
 				size_t best = i;
 				float s = good[i] ? S[i] : 1.f;
-				F.around(i, reach, [&](uint32_t j, int, int, int) {
-					if (good[j] && S[j] < s)
+				nearby.clear();
+				win.around(i, [&](uint32_t j, int, int, int) {
+					if (!good[j])
+						return;
+					nearby.push_back(j);
+					if (S[j] < s)
 						s = S[j], best = j;
 				});
 				clean[i] = std::max(s, 0.1f * noise);
-				if (!good[best])
+				if (nearby.empty())
 					continue;
 				const float thin = std::max(0.15f * noise, 5 * s);
-				bool two = false;
-				F.around(i, reach, [&](uint32_t j, int, int, int) {
-					two = two || (good[j] && S[j] <= thin && dotG(j, best) < 0.6f);
-				});
-				meet[i] = two;
+				for (uint32_t j : nearby)
+					if (S[j] <= thin && dotG(j, best) < 0.6f)
+					{
+						meet[i] = 1;
+						break;
+					}
 			}
 		});
 		parallelFor(m, threads, "rohy", progress, [&](size_t b, size_t e) {
+			Window win(F, 1);
 			for (size_t i = b; i < e; ++i)
 			{
 				if (!tidy[i])
 					continue;
 				bool c = meet[i] != 0;
 				if (!c)
-					F.around(i, 1, [&](uint32_t j, int, int, int) { c = c || meet[j]; });
+					win.around(i, [&](uint32_t j, int, int, int) { c = c || meet[j]; });
 				corner[i] = c;
 			}
 		});
@@ -1050,12 +1161,17 @@ bool computePyramid(const Input& in, const Params& p, Traj& tr, Output& out, Rep
 	out.viewCos.assign(n, 0.f);
 	out.reliability.resize(n);
 	parallelFor(m, threads, "prenos na body", progress, [&](size_t b, size_t e) {
+		// planes around a voxel. The voxels of one larger voxel share its plane, the nearest of them speaks for it
 		struct Candidate
 		{
+			float g[3], d, limit, scale, cost, lev, extra; // extra: preference of the clean planes in a corner
+			float least;                                   // the score is at least this
 			uint32_t j;
-			float cost;
 		};
 		std::vector<Candidate> nearby;
+		std::vector<std::array<uint32_t, 2>> seen(size_t(1) << 12); // hash table: number of the voxel + 1, candidate
+		std::vector<uint32_t> used;
+		Window win(F, reach);
 		std::vector<uint32_t> cylNear;
 		for (size_t i = b; i < e; ++i)
 		{
@@ -1120,20 +1236,50 @@ bool computePyramid(const Input& in, const Params& p, Traj& tr, Output& out, Rep
 					if (!gathered)
 					{
 						gathered = true;
-						F.around(i, reach, [&](uint32_t j, int dx, int dy, int dz) {
-							if (lev[j] >= 0)
-								nearby.push_back({j, far1 * std::sqrt(float(dx * dx + dy * dy + dz * dz))});
+						win.around(i, [&](uint32_t j, int dx, int dy, int dz) {
+							if (lev[j] < 0)
+								return;
+							const float cost = far1 * std::sqrt(float(dx * dx + dy * dy + dz * dz));
+							const int size = sparse[j] ? sparse[j] : lev[j];
+							size_t h = size_t(Level::hash(Key(from[j]) << 5 | Key(size) << 1 | good[j])) & (seen.size() - 1);
+							for (; seen[h][0]; h = (h + 1) & (seen.size() - 1))
+							{
+								const uint32_t o = seen[h][0] - 1;
+								if (from[o] == from[j] && lev[o] == lev[j] && sparse[o] == sparse[j] && good[o] == good[j])
+									break;
+							}
+							if (!seen[h][0])
+							{
+								seen[h] = {j + 1, uint32_t(nearby.size())};
+								used.push_back(uint32_t(h));
+								Candidate a;
+								for (size_t k = 0; k < 3; ++k)
+									a.g[k] = G[3 * size_t(j) + k];
+								a.d = D[j], a.limit = std::max(0.4f * noise, 2.5f * S[j]), a.scale = std::max(0.2f * noise, S[j]);
+								a.cost = cost, a.lev = float(lev[j]), a.extra = corner[i] ? S[j] / clean[i] - (good[j] ? 2.f : 0.f) : 0.f;
+								a.j = j;
+								nearby.push_back(a);
+							}
+							else if (cost < nearby[seen[h][1]].cost)
+								nearby[seen[h][1]].cost = cost, nearby[seen[h][1]].j = j;
 						});
+						for (uint32_t h : used)
+							seen[h] = {0, 0};
+						used.clear();
+						// the promising ones first: the rest is not worth a look once a good one is found
+						for (Candidate& a : nearby)
+							a.least = a.cost - a.lev + a.extra - 1e-4f;
+						std::sort(nearby.begin(), nearby.end(), [](const Candidate& a, const Candidate& c) { return a.least < c.least || (a.least == c.least && a.j < c.j); });
 					}
 					float bs = 1e9f;
 					for (const Candidate& a : nearby)
 					{
-						const float d = dist(a.j, q);
-						if (d > std::max(0.4f * noise, 2.5f * S[a.j]))
+						if (a.least >= bs)
+							break;
+						const float d = std::fabs(a.g[0] * q[0] + a.g[1] * q[1] + a.g[2] * q[2] - a.d);
+						if (d > a.limit)
 							continue;
-						float sc = d / std::max(0.2f * noise, S[a.j]) + a.cost - float(lev[a.j]);
-						if (corner[i])
-							sc += S[a.j] / clean[i] - (good[a.j] ? 2.f : 0.f);
+						const float sc = d / a.scale + a.cost - a.lev + a.extra;
 						if (sc < bs)
 							bs = sc, rec = a.j, done = true, rel = lev[a.j] >= sizeOk || (corner[i] && good[a.j]) ? 0.9f : 0.4f;
 					}
@@ -1229,6 +1375,7 @@ bool computePyramid(const Input& in, const Params& p, Traj& tr, Output& out, Rep
 	std::atomic<size_t> flips{0};
 	parallelFor(m, threads, "zjednotenie znamienok", progress, [&](size_t b, size_t e) {
 		size_t f = 0;
+		Window win(F, 1);
 		for (size_t i = b; i < e; ++i)
 		{
 			const float* g = &G[3 * i];
@@ -1239,7 +1386,7 @@ bool computePyramid(const Input& in, const Params& p, Traj& tr, Output& out, Rep
 					v += d > 0 ? vote[j] : -vote[j];
 			};
 			if (p.consensus && !sparse[i])
-				F.around(i, 1, [&](uint32_t j, int, int, int) { ballot(j); });
+				win.around(i, [&](uint32_t j, int, int, int) { ballot(j); });
 			else if (p.consensus)
 			{
 				// few points: all of the large voxel the plane comes from
