@@ -24,10 +24,10 @@ on:
         default: true
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: build-${{ github.ref }}
+  group: probe-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -50,7 +50,7 @@ jobs:
     steps:
       - id: pick
         env:
-          VERSIONS: ${{ inputs.versions }}
+          VERSIONS: "2.14.0"
           ALL: |
             [
               { "cc": "alpha", "name": "2.14.alpha", "cc_commit": "cc2fc1a6", "cc_label": "2.14.alpha (May 11 2025)", "zip": "CC2.14alpha",
@@ -153,25 +153,24 @@ jobs:
           rm -f "$CC"/plugins/{QSLAM,QGHOST,QXRAY,QTREESEG}*.dll
           python plugin/tests/windows/run_in_cc.py "$CC" out start-test
 
-      - name: Publish release
-        if: github.event_name == 'push' || inputs.publish
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v4
+        with: { name: installed, path: installed }
+
+  gui:
+    needs: windows
+    runs-on: windows-2022
+    strategy: { fail-fast: false, matrix: { gl: [software, system] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: installed, path: installed }
+      - uses: actions/download-artifact@v4
+        with: { name: SLAM-plugins-CC2.14.0-win64, path: out }
+      - uses: jurplel/install-qt-action@v4
+        with: { version: 6.8.3, arch: win64_msvc2022_64, modules: '', cache: true }
+      - shell: bash
+        env: { QT_OPENGL: "${{ matrix.gl == 'software' && 'software' || 'desktop' }}", AS_SYSTEM_GL: "${{ matrix.gl == 'system' && '1' || '' }}" }
         run: |
-          if [ "$GITHUB_REF_NAME" = "main" ]; then TAG=${{ matrix.tag }}; PRE=""; else TAG=preview-${{ matrix.cc }}; PRE="--prerelease"; fi
-          cd plugin
-          # a plugin that failed keeps its previous DLL
-          mkdir -p ../prev
-          gh release download $TAG -D ../prev -p "*.dll" 2>/dev/null || true
-          NOTE=""
-          for t in $(cat ../failed.txt); do
-            if [ -f ../prev/$t.dll ]; then cp ../prev/$t.dll ../out/; NOTE="$NOTE $t (previous build)"; else NOTE="$NOTE $t (missing)"; fi
-          done
-          (cd ../out && 7z a -tzip ../SLAM-plugins-${{ matrix.zip }}-win64.zip *.dll > /dev/null)
-          gh release delete $TAG --yes --cleanup-tag 2>/dev/null || true
-          gh release create $TAG ../out/*.dll ../SLAM-plugins-${{ matrix.zip }}-win64.zip $PRE \
-            --title "SLAM plugins for CloudCompare ${{ matrix.cc_label }}, Windows 64-bit" \
-            --notes "Built from ${GITHUB_SHA::7} (${GITHUB_REF_NAME}) against CloudCompare ${{ matrix.cc_commit }} (Qt ${{ matrix.qt }}). Only for CloudCompare ${{ matrix.cc_label }}. Copy the DLLs (or unzip the zip) into the CloudCompare 'plugins' folder, or into %APPDATA%\\CCCorp\\CloudCompare\\plugins (keep one copy of each).${NOTE:+ Not rebuilt:$NOTE.}" \
-            --target ${GITHUB_SHA}
-          if [ -s ../failed.txt ]; then exit 1; fi
+          pip install -q pefile pillow
+          CC=$(dirname "$(find installed -name CloudCompare.exe | head -1)")
+          ls "$CC"; python tests/windows/gui.py "$CC" out gui --gui
