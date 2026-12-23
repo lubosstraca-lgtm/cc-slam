@@ -90,6 +90,9 @@ public:
 	SettingsDialog(const QString& name, QWidget* panel, const std::function<void()>& defaults);
 	QFormLayout* page(const QString& title);
 	void addPage(QWidget* w, const QString& title);
+	//! pages by the order of their creation: a window with more tools shows those of the current one
+	void showPage(int index, bool on);
+	void selectPage(int index);
 	//! modal, shown beside the panel (not over it); true = Použiť
 	bool run();
 
@@ -97,6 +100,10 @@ private:
 	QWidget* m_panel;
 	QTabWidget* m_tabs;
 };
+
+//! remembers the values of all input widgets inside `root`; the returned function puts them back.
+//! `all` = false: for default values, without the widgets marked by the property "slamkit_noDefault"
+std::function<void()> snapshot(QWidget* root, bool all);
 
 //! Slovak texts of the standard buttons (CloudCompare has no Slovak translation of Qt)
 void slovakButtons(QDialogButtonBox* box, const QString& ok = QString());

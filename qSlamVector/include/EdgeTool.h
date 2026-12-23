@@ -13,6 +13,7 @@
 
 // std
 #include <array>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -35,10 +36,19 @@ class QPushButton;
 class QRadioButton;
 class QTimer;
 class QWidget;
-namespace slamclip
+class QAbstractButton;
+class QButtonGroup;
+class QGridLayout;
+class QToolButton;
+namespace slamkit
 {
-class Panel;
-}
+namespace win
+{
+class InfoBox;
+class Section;
+class SettingsDialog;
+} // namespace win
+} // namespace slamkit
 
 //! Interactive tool in the 3D view:
 //!  - edge: click a point of one plane, then of another -> their intersection (straight or traced)
@@ -147,7 +157,7 @@ private:
 	bool exterior() const;
 	bool traceMode() const;
 	bool pipeMode() const;
-	void fillToolCombo(int preferTool);
+	void fillTools(int preferTool);
 	void fillGroundFields();
 	void applyGroundSource();
 	// line tracing
@@ -275,7 +285,9 @@ private:
 	void fitPanel();
 	//! CloudCompare's own Delete shortcut (deletes the selected entity!) is switched off while a tool is open
 	void blockAppDelete(bool block);
-	void updateSelectionHint();
+	//! the main button can be used / not, number of the results
+	void updateActions();
+	void mainAction();
 	void joinCorners();
 	void makeDeviation(const edgecore::Plane& pl);
 	void saveReport();
@@ -358,7 +370,18 @@ private:
 	int m_shapeCounter = 0;
 
 	// UI
-	QLabel* m_info = nullptr;
+	slamkit::win::InfoBox* m_info = nullptr;
+	QString m_infoHtml;                       //!< its text (the box itself may show other colours)
+	QLabel* m_title = nullptr;                //!< name of the family in the head
+	QPushButton* m_btnMain = nullptr;         //!< the green action of the tool (hidden when a click does it all)
+	QPushButton* m_btnUndo = nullptr;
+	QPushButton* m_btnDrop = nullptr;
+	QPushButton* m_btnPause = nullptr;
+	QPushButton* m_btnRemove = nullptr;
+	QPushButton* m_btnFragments = nullptr;
+	QWidget* m_joinRow = nullptr;
+	slamkit::win::Section* m_resultSec = nullptr;
+	std::function<void()> m_defaults;         //!< sets the settings to their default values
 	QDoubleSpinBox* m_angle = nullptr;
 	QDoubleSpinBox* m_dist = nullptr;
 	QDoubleSpinBox* m_range = nullptr;
@@ -366,8 +389,8 @@ private:
 	QCheckBox* m_split = nullptr;
 	QCheckBox* m_keepFirst = nullptr;
 	QCheckBox* m_showPlanes = nullptr;
-	QRadioButton* m_modeStraight = nullptr;
-	QRadioButton* m_modeTraced = nullptr;
+	QToolButton* m_modeStraight = nullptr;
+	QToolButton* m_modeTraced = nullptr;
 	QDoubleSpinBox* m_tol = nullptr;
 	QDoubleSpinBox* m_stepLen = nullptr;
 	QCheckBox* m_cursorOn = nullptr;
@@ -375,20 +398,21 @@ private:
 	QCheckBox* m_terrainOn = nullptr;
 	QLabel* m_cursorLine1 = nullptr;
 	QLabel* m_cursorLine2 = nullptr;
-	QComboBox* m_tool = nullptr;
-	QRadioButton* m_modeInt = nullptr;
+	QWidget* m_toolRow = nullptr;
+	QGridLayout* m_toolGrid = nullptr;
+	QButtonGroup* m_tools = nullptr; //!< the tools offered now, id = ToolId
+	QToolButton* m_modeInt = nullptr;
 	QComboBox* m_profile = nullptr; //!< job profile (slamkit/cc/JobProfile.h)
-	QRadioButton* m_modeExt = nullptr;
+	QToolButton* m_modeExt = nullptr;
 	int m_toolInt = 0, m_toolExt = 0;   //!< last tool per mode
-	QWidget* m_groundPanel = nullptr;
 	QComboBox* m_groundField = nullptr;
 	QDoubleSpinBox* m_groundValue = nullptr;
 	QLabel* m_groundInfo = nullptr;
 	QWidget* m_tracePanel = nullptr;
-	QRadioButton* m_trAuto = nullptr;
-	QRadioButton* m_trManual = nullptr;
-	QRadioButton* m_trPickCloud = nullptr;
-	QRadioButton* m_trPickSection = nullptr;
+	QToolButton* m_trAuto = nullptr;
+	QToolButton* m_trManual = nullptr;
+	QToolButton* m_trPickCloud = nullptr;
+	QToolButton* m_trPickSection = nullptr;
 	QComboBox* m_secMode = nullptr;    //!< section: box between the clicks / plane through the whole cloud
 	QString m_lastMarkingType; //!< type of the marking of the line being saved (name of its holder)
 	QComboBox* m_trVec = nullptr;      //!< drawn profile from the library (what == 5)
@@ -399,7 +423,6 @@ private:
 	QLabel* m_trWhatInfo = nullptr;
 	QWidget* m_trPresetRow = nullptr;
 	QWidget* m_trPickRow = nullptr;
-	QWidget* m_trPaintRow = nullptr;
 	QComboBox* m_trVMode = nullptr;    //!< section height: as wide / custom / tall
 	QDoubleSpinBox* m_trUp = nullptr;
 	QDoubleSpinBox* m_trDown = nullptr;
@@ -426,6 +449,7 @@ private:
 	QWidget* m_pipePanel = nullptr;
 	QComboBox* m_beamSize = nullptr;      //!< beams: 0 measured, 1 given (width x height)
 	QDoubleSpinBox* m_beamW = nullptr;     //!< beams: given width (cm)
+	QWidget* m_beamDims = nullptr;         //!< beams: the row with the given size
 	QDoubleSpinBox* m_beamH = nullptr;     //!< beams: given height (cm)
 	QCheckBox* m_beamTwo = nullptr;        //!< beams: 2 clicks (start, end) give the direction
 	bool m_beamHasFirst = false;
@@ -438,12 +462,10 @@ private:
 	QString addPoleArms(ccHObject* holder, const edgecore::Vertex& base, const edgecore::Vertex& top, double radius);
 	QDoubleSpinBox* m_pipeMax = nullptr;
 	QDoubleSpinBox* m_pipeGap = nullptr;
-	QWidget* m_wirePanel = nullptr;
 	QDoubleSpinBox* m_wireRadius = nullptr;
 	QDoubleSpinBox* m_wireGap = nullptr;
 	QCheckBox* m_wireClear = nullptr;
 	int m_wireCounter = 0;
-	QWidget* m_signPanel = nullptr;
 	QDoubleSpinBox* m_signMinInt = nullptr;
 	QDoubleSpinBox* m_signMinArea = nullptr;
 	int m_signCounter = 0;
@@ -458,11 +480,12 @@ private:
 	QCheckBox* m_spotFromGround = nullptr;
 	QSpinBox* m_spotDecimals = nullptr;
 	QWidget* m_selPanel = nullptr;
-	QLabel* m_selHint = nullptr;
+	QWidget* m_listBox = nullptr;
+	QLabel* m_selTitle = nullptr;
 	QListWidget* m_results = nullptr;
 	QCheckBox* m_mergeAuto = nullptr;
-	QCheckBox* m_mergeNext = nullptr;
-	QDialog* m_settingsDlg = nullptr;
+	QToolButton* m_mergeNext = nullptr;
+	slamkit::win::SettingsDialog* m_settingsDlg = nullptr; //!< all pages; openSettings() shows those of the tool
 	QWidget* m_content = nullptr;
 	class QScrollArea* m_scroll = nullptr;
 	slamkit::DeleteGuard m_delGuard; //!< CloudCompare's Delete shortcut is off while the panel is open
@@ -480,23 +503,20 @@ private:
 	int m_lastHitX = 0, m_lastHitY = 0;
 	bool m_lastHitValid = false; //!< the next click sets the clip: 1 top, 2 bottom, 3 storey
 	QWidget* m_modeRow = nullptr;
-	QWidget* m_planeOpts = nullptr; //!< plane settings (collapsible section in the panel)
-	QWidget* m_roomPanel = nullptr;
 	QDoubleSpinBox* m_minWall = nullptr;
 	QCheckBox* m_roomCeiling = nullptr;
-	QWidget* m_openPanel = nullptr;
 	QDoubleSpinBox* m_openMin = nullptr;
 	int m_openCounter = 0;
 	QWidget* m_devPanel = nullptr;
-	QRadioButton* m_refFit = nullptr;
-	QRadioButton* m_refLevel = nullptr;
+	QToolButton* m_refFit = nullptr;
+	QToolButton* m_refLevel = nullptr;
 	QString m_lastReport;
 	int m_devCounter = 0;
 	QWidget* m_edgePanel = nullptr;
 	QWidget* m_shapePanel = nullptr;
 	QWidget* m_framePanel = nullptr;
-	QRadioButton* m_frameManual = nullptr;
-	QRadioButton* m_frameAuto = nullptr;
+	QToolButton* m_frameManual = nullptr;
+	QToolButton* m_frameAuto = nullptr;
 	QComboBox* m_frameBottom = nullptr;
 	QCheckBox* m_frameEstimated = nullptr;
 	QCheckBox* m_cornerNew = nullptr; //!< edge of 2 walls: also past a drain pipe / shrub

@@ -1,21 +1,27 @@
 #include "ToolWindow.h"
 
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDialogButtonBox>
+#include <QDoubleSpinBox>
 #include <QEvent>
 #include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLayout>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSettings>
+#include <QSpinBox>
 #include <QTabWidget>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <vector>
 
 #include <QApplication>
 
@@ -49,7 +55,7 @@ bool dark(const QWidget* w)
 QString themed(QString html, const QWidget* w)
 {
 	if (dark(w))
-		html.replace(QLatin1String("#c03030"), QLatin1String("#ff8a80")).replace(QLatin1String("#606060"), QLatin1String("#a3adb8"));
+		html.replace(QLatin1String("#c03030"), QLatin1String("#ff8a80")).replace(QLatin1String("#c06000"), QLatin1String("#ffb74d")).replace(QLatin1String("#606060"), QLatin1String("#a3adb8"));
 	return html;
 }
 
@@ -227,6 +233,16 @@ void SettingsDialog::addPage(QWidget* w, const QString& title)
 	m_tabs->addTab(w, title);
 }
 
+void SettingsDialog::showPage(int index, bool on)
+{
+	m_tabs->setTabVisible(index, on);
+}
+
+void SettingsDialog::selectPage(int index)
+{
+	m_tabs->setCurrentIndex(index);
+}
+
 bool SettingsDialog::run()
 {
 	adjustSize();
@@ -234,6 +250,31 @@ bool SettingsDialog::run()
 	if (at.x() - width() - 24 > 0)
 		move(at.x() - width() - 24, at.y());
 	return exec() == QDialog::Accepted;
+}
+
+std::function<void()> snapshot(QWidget* root, bool all)
+{
+	std::vector<std::function<void()>> put;
+	const QList<QWidget*> ws = root->findChildren<QWidget*>();
+	for (QWidget* w : ws)
+	{
+		if (!all && w->property("slamkit_noDefault").toBool())
+			continue;
+		if (auto* d = qobject_cast<QDoubleSpinBox*>(w))
+			put.push_back([d, x = d->value()] { d->setValue(x); });
+		else if (auto* i = qobject_cast<QSpinBox*>(w))
+			put.push_back([i, x = i->value()] { i->setValue(x); });
+		else if (auto* c = qobject_cast<QComboBox*>(w))
+			put.push_back([c, x = c->currentIndex()] { c->setCurrentIndex(x); });
+		else if (auto* b = qobject_cast<QCheckBox*>(w))
+			put.push_back([b, x = b->isChecked()] { b->setChecked(x); });
+		else if (auto* r = qobject_cast<QRadioButton*>(w); r && r->isChecked())
+			put.push_back([r] { r->setChecked(true); });
+	}
+	return [put] {
+		for (const auto& f : put)
+			f();
+	};
 }
 
 void slovakButtons(QDialogButtonBox* box, const QString& ok)
