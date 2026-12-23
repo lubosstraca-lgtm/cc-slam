@@ -348,6 +348,14 @@ void ensureContainers(QMainWindow* mw, QToolBar*& tb, QDockWidget*& dock)
 			mw->tabifyDockWidget(db, dock);
 			db->raise();
 		}
+		// raise() (here, or a click on the tab) moves a dock to the end of the main window's children, behind
+		// CloudCompare's DB tree model: the model is then deleted before the view that shows it = crash when
+		// CloudCompare quits. lower() moves the docks to the front again, so the views are deleted first.
+		QObject::connect(qApp, &QCoreApplication::aboutToQuit, mw, [mw]() {
+			for (const char* name : {"DockableDBTree", "DockableProperties"})
+				if (auto* d = mw->findChild<QDockWidget*>(name))
+					d->lower();
+		});
 	}
 }
 
