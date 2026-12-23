@@ -146,6 +146,34 @@ int main()
 		}
 	}
 
+	// ---- corner of a facade seen from close by: 2 or 3 mm of noise, the edge rounded to a radius of 2 cm. The walls
+	// keep their own normals right up to the rounding
+	for (double noise : {0.002, 0.003})
+		for (Quality k : {Quality::Normal, Quality::Fine})
+		{
+			const double R = 0.02;
+			Cloud c;
+			rect(c, {0, R, 0}, {0, 1.5, 0}, {0, 0, 2}, {-1, 0, 0}, noise);
+			rect(c, {R, 0, 0}, {1.5, 0, 0}, {0, 0, 2}, {0, -1, 0}, noise);
+			for (int i = 0; i < int(40000 * 1.5708 * R * 2); ++i)
+			{
+				const double a = uni(3.14159, 4.71239), z = uni(0, 2);
+				put(c, {R + R * std::cos(a), R + R * std::sin(a), z}, {std::cos(a), std::sin(a), 0}, noise);
+			}
+			Params f = p;
+			setQuality(f, k);
+			Output o;
+			Report r;
+			compute(input(c, nullptr), f, o, r);
+			const auto along = [R](const float* q) { return double(std::max(q[0], q[1])) - R; };
+			const Score a = score(c, o, [&](const float* q) { return along(q) > 0 && along(q) < 0.02; });
+			const Score b = score(c, o, [&](const float* q) { return along(q) > 0.06; });
+			char t[100];
+			std::snprintf(t, sizeof t, "facade, noise %.0f mm%s: 2 cm next to the corner off by > 15 deg", noise * 1000, k == Quality::Fine ? ", fine" : "");
+			check(a.off < 0.05, pct(t, a.off));
+			check(b.off < 0.002, pct("  walls off", b.off));
+		}
+
 	// ---- the same room with a point every 5 and 10 cm: thinned clouds, far from the scanner
 	for (double step : {0.05, 0.10})
 	{

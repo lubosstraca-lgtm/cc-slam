@@ -63,7 +63,9 @@ Po výpočte sa do metadát mračna zapíše `SlamNormals.Revision`. SLAM vektor
 4. **Stĺpy a rúry** – kde sa normály otáčajú okolo jednej osi, preloží sa valec (polomer 1 až 28 cm). Musí byť naozaj
    okrúhly a pokračovať po osi, inak sa nepoužije (drážky, zeleň).
 5. **Hrany** – bod, ktorým rovina jeho voxelu neprechádza, prevezme rovinu alebo valec z okolia, ktorá ním prechádza.
-6. **Znamienko** – všetky body roviny hlasujú, na ktorej strane bol skener, potom sa zjednotia susedné voxely.
+6. **Rohy budov** – kde je povrch čistý (šum 2 až 3 mm) a stretávajú sa dve steny, majú prednosť ich čisté roviny pred
+   šikmou rovinou zaoblenej hrany. Normály stien tak pokračujú až po roh.
+7. **Znamienko** – všetky body roviny hlasujú, na ktorej strane bol skener, potom sa zjednotia susedné voxely.
 
 ### Porovnanie s pôvodnou metódou
 
@@ -72,7 +74,7 @@ Presnosť proti robustnej rovine z okolia 15 cm na rovných plochách, 4 jadrá:
 | Mračno | Metóda | Čas | Medián | Nad 10° |
 |---|---|---|---|---|
 | Záhorská, 26 mil. bodov | pôvodná | 54 s | 1,47° | 7,3 % |
-| | **nová, Bežné** | **10 s** | **0,31°** | **1,2 %** |
+| | **nová, Bežné** | **12 s** | **0,31°** | **1,3 %** |
 
 Umelé dáta so šumom 4 až 5 mm, body mimo o viac ako 15°:
 
@@ -81,6 +83,14 @@ Umelé dáta so šumom 4 až 5 mm, body mimo o viac ako 15°:
 | stĺp, polomer 3 / 6 / 10 / 15 cm | 73 / 57 / 42 / 23 % | 2 / 0 / 0 / 0 % | 2 / 0 / 1 / 0 % |
 | do 1 cm od hrany / 1 až 2 cm / 2 až 4 cm | 43 / 21 / 1 % | 41 / 19 / 2 % | 41 / 18 / 2 % |
 | drážky 6 × 5 cm: čelné plochy (medián uhla) | 2 % (3,5°) | 16 % (8,8°) | 9 % (4,4°) |
+
+Skutočné rohy a kmeň na Záhorskej, body mimo o viac ako 15° (rohy: 2351 bodov do 4 cm od hrany dvoch stien; kmeň:
+priemer 22 cm, voči valcu z rezov po 10 cm):
+
+| Miesto | Pôvodná | Bežné | Jemné |
+|---|---|---|---|
+| roh do 1 cm / 1 až 2 cm / 2 až 4 cm | 2 / 10 / 8 % | 3 / 15 / 11 % | 7 / 16 / 12 % |
+| kmeň stromu | 50 % | 8 % | 8 % |
 
 V drážkach a iných úzkych profiloch je pôvodná metóda stále presnejšia; na ne je kvalita Jemné, prípadne pôvodná metóda
 v rozšírených nastaveniach. Test: `tests/normals/run_pyramid.cpp`.

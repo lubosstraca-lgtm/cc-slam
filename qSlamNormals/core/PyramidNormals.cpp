@@ -969,6 +969,79 @@ bool computePyramid(const Input& in, const Params& p, Traj& tr, Output& out, Rep
 	if (p.cylinders)
 		stageDone("cylinders");
 
+	// clean corners of buildings: `noise` is meant for the noisy places of a cloud, a facade seen from close by has
+	// 2 mm. There a small plane is already good, and next to an edge the clean planes beat the blended one of the
+	// rounded edge itself, even if that one is larger.
+	const auto dotG = [&](size_t a, size_t b) {
+		return std::fabs(G[3 * a] * G[3 * b] + G[3 * a + 1] * G[3 * b + 1] + G[3 * a + 2] * G[3 * b + 2]);
+	};
+	std::vector<uint8_t> good(m, 0), corner(m, 0); // good: the plane of the voxel counts as settled in a corner
+	std::vector<float> clean(m, 1.f);              // thickness of the cleanest good plane around
+	{
+		// clean surroundings: thin planes in the voxels of 30 cm around
+		std::vector<uint8_t> tidy(m, 0);
+		size_t l = 0;
+		while (l + 1 < nLevels && L[l].h < 0.3f)
+			++l;
+		parallelFor(L[l].size(), threads, "rohy", progress, [&](size_t b, size_t e) {
+			std::vector<float> q;
+			for (size_t i = b; i < e; ++i)
+			{
+				size_t j0 = i, j1 = i + 1;
+				for (size_t k = l; k > 0; --k)
+					j0 = L[k].child[j0], j1 = L[k].child[j1];
+				q.clear();
+				for (size_t v = j0; v < j1; ++v)
+					if (F.ok[v])
+						q.push_back(F.sig[v]);
+				if (q.size() < 10)
+					continue;
+				const size_t k = q.size() * 2 / 5;
+				std::nth_element(q.begin(), q.begin() + std::ptrdiff_t(k), q.end());
+				if (q[k] < 0.35f * noise)
+					std::fill(tidy.begin() + std::ptrdiff_t(j0), tidy.begin() + std::ptrdiff_t(j1), uint8_t(1));
+			}
+		});
+		for (size_t i = 0; i < m; ++i)
+			good[i] = lev[i] >= settled || (tidy[i] && lev[i] >= 0 && L[size_t(lev[i])].h >= 6 * S[i]);
+		// two clean planes that meet at more than about 50 degrees
+		std::vector<uint8_t> meet(m, 0);
+		parallelFor(m, threads, "rohy", progress, [&](size_t b, size_t e) {
+			for (size_t i = b; i < e; ++i)
+			{
+				if (!tidy[i])
+					continue;
+				size_t best = i;
+				float s = good[i] ? S[i] : 1.f;
+				F.around(i, reach, [&](uint32_t j, int, int, int) {
+					if (good[j] && S[j] < s)
+						s = S[j], best = j;
+				});
+				clean[i] = std::max(s, 0.1f * noise);
+				if (!good[best])
+					continue;
+				const float thin = std::max(0.15f * noise, 5 * s);
+				bool two = false;
+				F.around(i, reach, [&](uint32_t j, int, int, int) {
+					two = two || (good[j] && S[j] <= thin && dotG(j, best) < 0.6f);
+				});
+				meet[i] = two;
+			}
+		});
+		parallelFor(m, threads, "rohy", progress, [&](size_t b, size_t e) {
+			for (size_t i = b; i < e; ++i)
+			{
+				if (!tidy[i])
+					continue;
+				bool c = meet[i] != 0;
+				if (!c)
+					F.around(i, 1, [&](uint32_t j, int, int, int) { c = c || meet[j]; });
+				corner[i] = c;
+			}
+		});
+	}
+	stageDone("corners");
+
 	// ---------------------------------------------------------------- 5. every point: a surface that passes through it
 	const size_t offCyl = m, nRec = offCyl + cyl.size();
 	std::vector<uint32_t> pick(total);
@@ -1040,7 +1113,7 @@ bool computePyramid(const Input& in, const Params& p, Traj& tr, Output& out, Rep
 							bd = d, rec = uint32_t(offCyl + c), done = true, rel = 1;
 					}
 				}
-				if (!done && lev[i] >= settled && own0 <= std::max(0.4f * noise, 3 * S[i]))
+				if (!done && (corner[i] ? good[i] && S[i] <= 1.4f * clean[i] : lev[i] >= settled) && own0 <= std::max(0.4f * noise, 3 * S[i]))
 					done = true, rel = 1;
 				if (!done)
 				{
@@ -1058,9 +1131,11 @@ bool computePyramid(const Input& in, const Params& p, Traj& tr, Output& out, Rep
 						const float d = dist(a.j, q);
 						if (d > std::max(0.4f * noise, 2.5f * S[a.j]))
 							continue;
-						const float sc = d / std::max(0.2f * noise, S[a.j]) + a.cost - float(lev[a.j]);
+						float sc = d / std::max(0.2f * noise, S[a.j]) + a.cost - float(lev[a.j]);
+						if (corner[i])
+							sc += S[a.j] / clean[i] - (good[a.j] ? 2.f : 0.f);
 						if (sc < bs)
-							bs = sc, rec = a.j, done = true, rel = lev[a.j] >= sizeOk ? 0.9f : 0.4f;
+							bs = sc, rec = a.j, done = true, rel = lev[a.j] >= sizeOk || (corner[i] && good[a.j]) ? 0.9f : 0.4f;
 					}
 				}
 				pick[s] = rec;
