@@ -4,7 +4,7 @@
 #include "CloudUtil.h"
 #include "DtmExport.h"
 #include "GroundCore.h"
-#include "GroundDialog.h"
+#include "GroundWindow.h"
 #include "RunProgress.h"
 #include "SlamUi.h"
 #include "TerrainLayers.h"
@@ -51,7 +51,8 @@ QString tag()
 	return QStringLiteral("[SLAM terén] ");
 }
 
-//! console / command line output: level 0 info, 1 warning, 2 error
+//! console / command line output: level 0 info, 1 warning, 2 error, OUTPUT_MADE: a file or mesh
+constexpr int OUTPUT_MADE = -1;
 using Log = std::function<void(const QString&, int)>;
 
 //! runs the job behind a progress dialog (parent == nullptr: directly, for the command line)
@@ -268,7 +269,7 @@ bool saveCloudFile(ccPointCloud* pc, const QString& outFile, QWidget* parent, co
 	FileIOFilter::Shared filter = FileIOFilter::FindBestFilterForExtension(ext);
 	const CC_FILE_ERROR se = filter ? FileIOFilter::SaveToFile(pc, outFile, sp, filter) : CC_FERR_UNKNOWN_FILE;
 	if (se == CC_FERR_NO_ERROR)
-		log("Mračno uložené: " + outFile, 0);
+		log("Mračno uložené: " + outFile, OUTPUT_MADE);
 	else
 		log("Mračno sa nepodarilo uložiť: " + outFile + (filter ? QString() : QString(" (formát nie je dostupný)")), 2);
 	return se == CC_FERR_NO_ERROR;
@@ -303,7 +304,7 @@ void modelOutputs(ccMainAppInterface* app, ccPointCloud* pc, const groundcore::R
 			d.tin = o.tin;
 			const QString f = base + ".dxf";
 			if (dtmexport::writeDxf(f.toStdString(), G, C, d, err))
-				log(QString("DXF: %1 (%2 vrstevníc)").arg(f).arg(C.size()), 0);
+				log(QString("DXF: %1 (%2 vrstevníc)").arg(f).arg(C.size()), OUTPUT_MADE);
 			else
 				log("DXF sa nepodarilo uložiť: " + QString::fromStdString(err), 2);
 		}
@@ -311,7 +312,7 @@ void modelOutputs(ccMainAppInterface* app, ccPointCloud* pc, const groundcore::R
 		{
 			const QString f = base + ".xml";
 			if (dtmexport::writeLandXml(f.toStdString(), tin, ("DTM " + pc->getName()).toStdString(), err))
-				log(QString("LandXML: %1 (%2 trojuholníkov)").arg(f).arg(tin.f.size()), 0);
+				log(QString("LandXML: %1 (%2 trojuholníkov)").arg(f).arg(tin.f.size()), OUTPUT_MADE);
 			else
 				log("LandXML sa nepodarilo uložiť: " + QString::fromStdString(err), 2);
 		}
@@ -319,7 +320,7 @@ void modelOutputs(ccMainAppInterface* app, ccPointCloud* pc, const groundcore::R
 		{
 			const QString f = base + ".asc";
 			if (dtmexport::writeAsciiGrid(f.toStdString(), G, err))
-				log("ASCII grid: " + f, 0);
+				log("ASCII grid: " + f, OUTPUT_MADE);
 			else
 				log("ASCII grid sa nepodarilo uložiť: " + QString::fromStdString(err), 2);
 		}
@@ -357,12 +358,12 @@ void modelOutputs(ccMainAppInterface* app, ccPointCloud* pc, const groundcore::R
 		}
 		else
 			delete mesh;
-		log(QString("Mesh terénu: %1 trojuholníkov").arg(tin.f.size()), 0);
+		log(QString("Mesh terénu: %1 trojuholníkov.").arg(tin.f.size()), OUTPUT_MADE);
 	}
 }
 
 //! classification of one cloud with the settings; dtm: the terrain model (for the outputs)
-bool classifyCloud(QWidget* parent, ccPointCloud* pc, const GroundSettings& s, const Log& log, groundcore::Raster& dtm)
+bool classifyCloud(QWidget* parent, ccPointCloud* pc, const GroundSettings& s, const Log& log, groundcore::Raster& dtm, size_t* groundPoints = nullptr)
 {
 	const size_t n = pc->size();
 	if (n == 0)
@@ -448,7 +449,7 @@ bool classifyCloud(QWidget* parent, ccPointCloud* pc, const GroundSettings& s, c
 			    R = treeSegGround(xyz, n, p, external, progress);
 		    else if (s.method == METHOD_LAYERS)
 		    {
-			    terrainlayers::Params q = GroundDialog::layerParams(p);
+			    terrainlayers::Params q = GroundWindow::layerParams(p);
 			    q.normalZ = nz;
 			    if (!traj.t.empty())
 			    {
@@ -471,7 +472,12 @@ bool classifyCloud(QWidget* parent, ccPointCloud* pc, const GroundSettings& s, c
 		return false;
 	}
 	for (const QString& line : QString::fromStdString(R.log).split('\n', Qt::SkipEmptyParts))
-		log(line, line.startsWith("WARNING") ? 1 : 0);
+	{
+		if (line.startsWith("WARNING: large height offset"))
+			log("Výška druhého mračna sa veľmi líši, skontroluj výškové systémy oboch mračien.", 1);
+		else
+			log(line, line.startsWith("WARNING") ? 1 : 0);
+	}
 
 	// ---- fields
 	const ClassStats cs = writeClassification(pc, R.ground, excl);
@@ -515,6 +521,8 @@ bool classifyCloud(QWidget* parent, ccPointCloud* pc, const GroundSettings& s, c
 	        .arg(cs.excluded)
 	        .arg(cs.created ? QString(" (pole vytvorené)") : QString()),
 	    0);
+	if (groundPoints)
+		*groundPoints = R.groundCount;
 	if (s.method != METHOD_TREESEG)
 		dtm = std::move(R.dtm);
 	else if (s.dtm.mesh || s.dtm.files) // TreeSeg gives no raster: the model of its terrain points
@@ -537,9 +545,9 @@ struct CommandSlamGround : public ccCommandLineInterface::Command
 			return cmd.error("No cloud loaded");
 		GroundSettings s;
 		std::unique_ptr<ccHObject> trajFile;
-		const QStringList presets = GroundDialog::presetNames();
+		const QStringList presets = GroundWindow::presetNames();
 		s.preset = presets.front();
-		GroundDialog::presetParams(s.preset, s.p);
+		GroundWindow::presetParams(s.preset, s.p);
 		QStringList formats{"dxf", "xml"};
 		while (!cmd.arguments().empty())
 		{
@@ -569,9 +577,9 @@ struct CommandSlamGround : public ccCommandLineInterface::Command
 				if (k < 0 || k >= presets.size())
 					return cmd.error("Unknown -PRESET " + str);
 				s.preset = presets[k];
-				GroundDialog::presetParams(s.preset, s.p);
-				if (GroundDialog::presetMethod(s.preset) >= 0)
-					s.method = GroundDialog::presetMethod(s.preset);
+				GroundWindow::presetParams(s.preset, s.p);
+				if (GroundWindow::presetMethod(s.preset) >= 0)
+					s.method = GroundWindow::presetMethod(s.preset);
 			}
 			else if (ccCommandLineInterface::IsCommand(arg, "METHOD"))
 			{
@@ -735,6 +743,29 @@ struct CommandSlamGround : public ccCommandLineInterface::Command
 	}
 };
 
+//! messages of a run started from a window: all to the console, errors, warnings and outputs also to the window
+struct WindowLog
+{
+	ccMainAppInterface* app;
+	QStringList text;
+
+	Log log()
+	{
+		return [this](const QString& m, int level) {
+			app->dispToConsole(tag() + m, level == 2   ? ccMainAppInterface::ERR_CONSOLE_MESSAGE
+			                              : level == 1 ? ccMainAppInterface::WRN_CONSOLE_MESSAGE
+			                                           : ccMainAppInterface::STD_CONSOLE_MESSAGE);
+			if (level == 2)
+				text << slamkit::win::red(m.toHtmlEscaped());
+			else if (level == 1)
+				text << slamkit::win::orange(m.toHtmlEscaped());
+			else if (level == OUTPUT_MADE)
+				// long paths may break after every folder, else they would widen the window
+				text << m.toHtmlEscaped().replace(QRegularExpression("([\\\\/])"), QString("\\1") + QChar(0x200B));
+		};
+	}
+};
+
 } // namespace
 
 qSlamGround::qSlamGround(QObject* parent)
@@ -753,6 +784,10 @@ void qSlamGround::onNewSelection(const ccHObject::Container& selectedEntities)
 		m_classifyAction->setEnabled(hasCloud);
 	if (m_modelAction)
 		m_modelAction->setEnabled(hasCloud);
+	if (m_classifyWindow && m_classifyWindow->started())
+		m_classifyWindow->refresh();
+	if (m_modelWindow && m_modelWindow->started())
+		m_modelWindow->refresh();
 }
 
 QList<QAction*> qSlamGround::getActions()
@@ -797,22 +832,33 @@ void qSlamGround::doClassify()
 		m_app->dispToConsole(tag() + "Vyber mračno bodov", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
 		return;
 	}
-	GroundDialog dlg(m_app->getMainWindow(), m_app, clouds);
-	if (dlg.exec() != QDialog::Accepted)
-		return;
-	dlg.saveSettings();
-	const GroundSettings s = dlg.settings();
-	const Log log = [this](const QString& m, int level) {
-		m_app->dispToConsole(tag() + m, level == 2   ? ccMainAppInterface::ERR_CONSOLE_MESSAGE
-		                                : level == 1 ? ccMainAppInterface::WRN_CONSOLE_MESSAGE
-		                                             : ccMainAppInterface::STD_CONSOLE_MESSAGE);
-	};
+	if (!m_classifyWindow)
+	{
+		m_classifyWindow = new GroundWindow(m_app);
+		m_classifyWindow->classify = [this](const std::vector<ccPointCloud*>& c, const GroundSettings& s) { return classify(c, s); };
+	}
+	if (!m_classifyWindow->openFor(clouds))
+		m_app->dispToConsole(tag() + "Nie je otvorené 3D okno", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+}
+
+QString qSlamGround::classify(const std::vector<ccPointCloud*>& clouds, const GroundSettings& s)
+{
+	WindowLog w{m_app, {}};
+	const Log log = w.log();
+	QElapsedTimer timer;
+	timer.start();
+	size_t nPoints = 0, nGround = 0;
+	int nDone = 0;
 	log(QString("Územie: %1, metóda: %2").arg(s.preset, methodName(s.method)), 0);
 	for (ccPointCloud* pc : clouds)
 	{
 		groundcore::Raster dtm;
-		if (!classifyCloud(m_app->getMainWindow(), pc, s, log, dtm))
+		size_t ground = 0;
+		if (!classifyCloud(m_app->getMainWindow(), pc, s, log, dtm, &ground))
 			continue;
+		++nDone;
+		nPoints += pc->size();
+		nGround += ground;
 		modelOutputs(m_app, pc, dtm, s.dtm, s.dtm.files ? perCloud(s.dtm.base, pc, clouds.size()) : QString(), log);
 		if (!s.savePath.isEmpty())
 		{
@@ -829,6 +875,13 @@ void qSlamGround::doClassify()
 	}
 	m_app->updateUI();
 	m_app->refreshAll();
+	if (nDone)
+		w.text.prepend(QString("<b>Hotovo za %1 s.</b> %2Terén: %3\u00a0% z %4.")
+		                   .arg(double(timer.elapsed()) / 1000.0, 0, 'f', 1)
+		                   .arg(clouds.size() > 1 ? QString("Mračná: %1 z %2. ").arg(nDone).arg(clouds.size()) : QString())
+		                   .arg(100.0 * double(nGround) / double(std::max<size_t>(1, nPoints)), 0, 'f', 1)
+		                   .arg(slamkit::win::millions(nPoints)));
+	return w.text.join("<br>");
 }
 
 void qSlamGround::doModel()
@@ -844,27 +897,26 @@ void qSlamGround::doModel()
 		m_app->dispToConsole(tag() + "Vyber klasifikované mračno (so skalárnym poľom, napr. Classification)", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
 		return;
 	}
-	ModelDialog dlg(m_app->getMainWindow(), clouds.front());
-	if (dlg.exec() != QDialog::Accepted)
-		return;
-	dlg.saveSettings();
-	const DtmOutput o = dlg.output();
-	if (!o.mesh && !o.files)
+	if (!m_modelWindow)
 	{
-		m_app->dispToConsole(tag() + "Nie je zvolený žiadny výstup (mesh alebo súbory)", ccMainAppInterface::WRN_CONSOLE_MESSAGE);
-		return;
+		m_modelWindow = new ModelWindow(m_app);
+		m_modelWindow->make = [this](const std::vector<ccPointCloud*>& c, const ModelSettings& s) { return makeModel(c, s); };
 	}
-	const Log log = [this](const QString& m, int level) {
-		m_app->dispToConsole(tag() + m, level == 2   ? ccMainAppInterface::ERR_CONSOLE_MESSAGE
-		                                : level == 1 ? ccMainAppInterface::WRN_CONSOLE_MESSAGE
-		                                             : ccMainAppInterface::STD_CONSOLE_MESSAGE);
-	};
+	if (!m_modelWindow->openFor(clouds))
+		m_app->dispToConsole(tag() + "Nie je otvorené 3D okno", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+}
+
+QString qSlamGround::makeModel(const std::vector<ccPointCloud*>& clouds, const ModelSettings& s)
+{
+	WindowLog w{m_app, {}};
+	const Log log = w.log();
+	const DtmOutput& o = s.dtm;
 	for (ccPointCloud* pc : clouds)
 	{
-		CCCoreLib::ScalarField* sf = cccompat::sfByName(pc, dlg.field().toStdString());
+		CCCoreLib::ScalarField* sf = cccompat::sfByName(pc, s.field.toStdString());
 		if (!sf)
 		{
-			log(QString("'%1' nemá pole '%2'").arg(pc->getName(), dlg.field()), 2);
+			log(QString("'%1' nemá pole '%2'").arg(pc->getName(), s.field), 2);
 			continue;
 		}
 		const size_t n = pc->size();
@@ -873,7 +925,7 @@ void qSlamGround::doModel()
 		for (size_t i = 0; i < n; ++i)
 		{
 			const ScalarType v = sf->getValue(unsigned(i));
-			if (std::isfinite(v) && std::lround(v) == dlg.value())
+			if (std::isfinite(v) && std::lround(v) == s.value)
 			{
 				g[i] = 1;
 				++ng;
@@ -881,14 +933,15 @@ void qSlamGround::doModel()
 		}
 		if (ng < 3)
 		{
-			log(QString("'%1': v poli '%2' nie sú body s hodnotou %3").arg(pc->getName(), dlg.field()).arg(dlg.value()), 2);
+			log(QString("'%1': v poli '%2' nie sú body s hodnotou %3").arg(pc->getName(), s.field).arg(s.value), 2);
 			continue;
 		}
 		const float* xyz = reinterpret_cast<const float*>(pc->getPoint(0));
-		const groundcore::Raster D = groundcore::modelFromGround(xyz, n, g.data(), dlg.cell(), dlg.maxGap());
+		const groundcore::Raster D = groundcore::modelFromGround(xyz, n, g.data(), s.cell, s.maxGap);
 		log(QString("'%1': model z %2 bodov terénu").arg(pc->getName()).arg(ng), 0);
 		modelOutputs(m_app, pc, D, o, o.files ? perCloud(o.base, pc, clouds.size()) : QString(), log);
 	}
 	m_app->updateUI();
 	m_app->refreshAll();
+	return w.text.join("<br>");
 }

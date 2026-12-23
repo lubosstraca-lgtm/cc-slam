@@ -11,8 +11,8 @@ if( PLUGIN_STANDARD_QSLAMNORMALS )
 		PRIVATE
 			${CMAKE_CURRENT_SOURCE_DIR}/include/qSlamNormals.h
 			${CMAKE_CURRENT_SOURCE_DIR}/src/qSlamNormals.cpp
-			${CMAKE_CURRENT_SOURCE_DIR}/include/SlamNormalsDialog.h
-			${CMAKE_CURRENT_SOURCE_DIR}/src/SlamNormalsDialog.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/include/NormalsWindow.h
+			${CMAKE_CURRENT_SOURCE_DIR}/src/NormalsWindow.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/core/SlamNormalsCore.h
 			${CMAKE_CURRENT_SOURCE_DIR}/core/SlamNormalsCore.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/core/PyramidNormals.h

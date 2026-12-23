@@ -11,8 +11,8 @@ if( PLUGIN_STANDARD_QSLAMGROUND )
 		PRIVATE
 			${CMAKE_CURRENT_SOURCE_DIR}/include/qSlamGround.h
 			${CMAKE_CURRENT_SOURCE_DIR}/src/qSlamGround.cpp
-			${CMAKE_CURRENT_SOURCE_DIR}/include/GroundDialog.h
-			${CMAKE_CURRENT_SOURCE_DIR}/src/GroundDialog.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/include/GroundWindow.h
+			${CMAKE_CURRENT_SOURCE_DIR}/src/GroundWindow.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/core/GroundCore.h
 			${CMAKE_CURRENT_SOURCE_DIR}/core/GroundCore.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/core/TerrainLayers.h

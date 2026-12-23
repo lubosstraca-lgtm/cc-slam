@@ -1,24 +1,23 @@
 #pragma once
-// Dialogs of the SLAM ground plugin: terrain classification and terrain model from a classified cloud.
+// Windows of the SLAM ground plugin in the corner of the 3D view (slamkit/cc/RunWindow.h): terrain
+// classification and terrain model from a classified cloud.
 
 #include "GroundCore.h"
+#include "RunWindow.h"
 #include "TerrainLayers.h"
 
-#include <QDialog>
-#include <QGroupBox>
 #include <QString>
 
+#include <functional>
 #include <set>
 #include <vector>
 
-class ccMainAppInterface;
-class ccPointCloud;
 class QCheckBox;
-class QComboBox;
-class QDoubleSpinBox;
+class QFormLayout;
 class QLabel;
 class QLineEdit;
 class QSpinBox;
+class QToolButton;
 
 //! what to make of the terrain model
 struct DtmOutput
@@ -36,20 +35,49 @@ struct DtmOutput
 	bool tin = false;          //!< 3DFACE in the DXF
 };
 
-//! group box with the terrain model outputs (shared by both dialogs)
-class DtmOutputBox : public QGroupBox
+//! "write to a file": check box and the path below it; checked without a path it asks for one
+class FileChoice : public QWidget
 {
-	Q_OBJECT
 public:
-	DtmOutputBox(const QString& settingsGroup, QWidget* parent = nullptr);
+	FileChoice(const QString& text, const QString& caption, const QString& filter, const QString& tip, std::function<void()> changed);
+	bool isOn() const;
+	QString path() const;
+	void set(bool on, const QString& path);
+	void setText(const QString& text);
+
+private:
+	void browse();
+
+	QCheckBox* m_on = nullptr;
+	QWidget* m_row = nullptr;
+	QLineEdit* m_path = nullptr;
+	QString m_caption, m_filter;
+	std::function<void()> m_changed;
+};
+
+//! terrain model outputs of both windows: what to make (in the window), how (in the settings)
+class DtmChoice
+{
+public:
+	DtmChoice(const QString& settingsGroup, bool meshDefault);
+	QWidget* outputs(std::function<void()> changed);
+	void addDetails(QFormLayout* page);
 	DtmOutput options() const;
+	//! what is missing to write the files, empty = nothing
+	QString missing() const;
+	//! "mesh, súbory"
+	QString summary() const;
+	void showFormats();
+	//! defaults: only the details
+	void load(bool defaults);
 	void save() const;
+	void filesOff();
 
 private:
 	QString m_group;
+	bool m_meshDefault;
 	QCheckBox* m_mesh = nullptr;
-	QGroupBox* m_files = nullptr;
-	QLineEdit* m_base = nullptr;
+	FileChoice* m_files = nullptr;
 	QCheckBox *m_dxf = nullptr, *m_xml = nullptr, *m_asc = nullptr, *m_spots = nullptr, *m_tin = nullptr;
 	QDoubleSpinBox *m_step = nullptr, *m_maxDist = nullptr, *m_contour = nullptr, *m_spotSpacing = nullptr;
 	QSpinBox* m_major = nullptr;
@@ -84,67 +112,94 @@ struct GroundSettings
 	DtmOutput dtm;
 };
 
-class GroundDialog : public QDialog
+class GroundWindow : public slamkit::win::RunWindow
 {
-	Q_OBJECT
 public:
-	GroundDialog(QWidget* parent, ccMainAppInterface* app, const std::vector<ccPointCloud*>& clouds);
-	GroundSettings settings() const;
-	void saveSettings() const;
+	explicit GroundWindow(ccMainAppInterface* app);
+
+	//! the calculation of the plugin: returns the text to show
+	std::function<QString(const std::vector<ccPointCloud*>&, const GroundSettings&)> classify;
 
 	//! preset values (also used by the command line)
 	static bool presetParams(const QString& name, groundcore::Params& p);
 	static QStringList presetNames();
 	//! method a preset belongs to (-1: any, the chosen one stays)
 	static int presetMethod(const QString& name);
-	//! the parameters of the dialog for the method "layers" (its grid and filter window are fixed)
+	//! the parameters of the window for the method "layers" (its grid and filter window are fixed)
 	static terrainlayers::Params layerParams(const groundcore::Params& p);
 
+protected:
+	void cloudsSet(const std::vector<ccPointCloud*>& clouds, bool other) override;
+	void refreshLists() override;
+	void updateInfo() override;
+	bool inputClosed() const override;
+	QString runNow(const std::vector<ccPointCloud*>& clouds) override;
+	void loadSettings(bool defaults) override;
+	void saveSettings() const override;
+	void openSettings() override;
+
 private:
+	int method() const;
+	void setMethod(int method);
 	void applyPreset(int index);
 	void markCustom();
 	void applyProfile(int profile);
 	void updateMethod();
 	void fillExtFields();
+	ccPointCloud* external() const;
+	GroundSettings settings() const;
 
-	std::vector<ccPointCloud*> m_clouds, m_others;
+	bool m_loading = false;
 	bool m_allNormals = true;
-	QComboBox* m_method = nullptr;
-	QLabel* m_methodInfo = nullptr;
+	// ---- in the window
 	QComboBox* m_preset = nullptr;
+	QToolButton* m_methods[3] = {nullptr, nullptr, nullptr};
+	slamkit::win::TrajectoryCombo* m_traj = nullptr;
+	slamkit::win::Section* m_outputs = nullptr;
+	DtmChoice m_dtm;
+	FileChoice* m_save = nullptr;
+	// ---- settings
+	QComboBox* m_profile = nullptr;
 	QDoubleSpinBox *m_cell = nullptr, *m_window = nullptr, *m_step = nullptr, *m_drop = nullptr, *m_tol = nullptr, *m_below = nullptr,
 	               *m_slope = nullptr, *m_minArea = nullptr, *m_coarse = nullptr;
 	QCheckBox *m_useN = nullptr, *m_refine = nullptr, *m_anchors = nullptr, *m_second = nullptr;
 	QCheckBox* m_noise = nullptr;
 	QLineEdit* m_noiseClasses = nullptr;
-	QComboBox* m_traj = nullptr;
-	QGroupBox* m_ext = nullptr;
+	QCheckBox *m_hag = nullptr, *m_snGround = nullptr;
+	QCheckBox* m_ext = nullptr;
 	QComboBox *m_extCloud = nullptr, *m_extField = nullptr;
 	QSpinBox* m_extClass = nullptr;
 	QCheckBox *m_extAlign = nullptr, *m_extReplace = nullptr;
-	QCheckBox *m_hag = nullptr, *m_snGround = nullptr;
-	QGroupBox* m_save = nullptr;
-	QLineEdit* m_savePath = nullptr;
-	DtmOutputBox* m_dtm = nullptr;
-	bool m_loading = false;
+};
+
+struct ModelSettings
+{
+	QString field;
+	int value = 2;
+	double cell = 0.25;
+	double maxGap = 2.0;
+	DtmOutput dtm;
 };
 
 //! terrain model from an already classified cloud (e.g. after manual edits)
-class ModelDialog : public QDialog
+class ModelWindow : public slamkit::win::RunWindow
 {
-	Q_OBJECT
 public:
-	ModelDialog(QWidget* parent, ccPointCloud* cloud);
-	QString field() const;
-	int value() const;
-	double cell() const;
-	double maxGap() const;
-	DtmOutput output() const;
-	void saveSettings() const;
+	explicit ModelWindow(ccMainAppInterface* app);
+
+	std::function<QString(const std::vector<ccPointCloud*>&, const ModelSettings&)> make;
+
+protected:
+	void cloudsSet(const std::vector<ccPointCloud*>& clouds, bool other) override;
+	void refreshLists() override {}
+	void updateInfo() override;
+	QString runNow(const std::vector<ccPointCloud*>& clouds) override;
+	void loadSettings(bool defaults) override;
+	void saveSettings() const override;
 
 private:
 	QComboBox* m_field = nullptr;
 	QSpinBox* m_value = nullptr;
 	QDoubleSpinBox *m_cell = nullptr, *m_gap = nullptr;
-	DtmOutputBox* m_dtm = nullptr;
+	DtmChoice m_dtm;
 };

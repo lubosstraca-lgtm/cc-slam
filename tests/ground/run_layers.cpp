@@ -74,7 +74,7 @@ int main(int argc, char** argv)
 {
 	const bool verbose = argc > 1 && std::strcmp(argv[1], "-v") == 0;
 
-	// tolUp, softStep, slope as GroundDialog::layerParams makes them from the presets of the plugin
+	// tolUp, softStep, slope as GroundWindow::layerParams makes them from the presets of the plugin
 	const double ext[3] = {0.08, 0.20, 60}, inside[3] = {0.06, 0.167, 40}, woods[3] = {0.15, 0.333, 60};
 	std::vector<Case> cases;
 	auto add = [&cases](Scene s, const double p[3], double recall, double falseObj, double falseNoNormals, double p99, size_t noise) {

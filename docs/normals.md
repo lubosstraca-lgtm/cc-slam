@@ -15,9 +15,10 @@ V menu *Plugins → SLAM normály* je jediný príkaz **SLAM normály**.
 ## SLAM normály
 
 1. Otvor mračno (LAS/LAZ) a ak ju máš, aj trajektóriu (napr. `*_traj.las`).
-2. Vyber mračno (alebo viac dlaždíc – spracujú sa po jednej) a spusti nástroj.
-3. V dialógu vyber trajektóriu a polia GPS času (vyberú sa automaticky), alebo **„— bez trajektórie —“**.
-4. Zvoľ kvalitu:
+2. Vyber mračno (alebo viac dlaždíc – spracujú sa po jednej) a spusti nástroj. V rohu 3D okna sa otvorí okno nástroja.
+   Mračno sa dá ďalej otáčať, trajektóriu môžeš otvoriť aj dodatočne.
+3. Vyber trajektóriu (ak má v názve „traj“, nájde sa sama), alebo **„— bez trajektórie —“**.
+4. Zvoľ kvalitu a klikni na **Spustiť**. Rámček v okne povie, čo chýba, a po výpočte výsledok:
 
 | Kvalita | Najmenší voxel | Na čo |
 |---|---|---|
@@ -25,14 +26,19 @@ V menu *Plugins → SLAM normály* je jediný príkaz **SLAM normály**.
 | **Bežné** (predvolené) | 2 cm | cesty, steny, fasády, terén, stĺpy |
 | **Rýchle** | 4 cm | rýchly náhľad; do 4 cm od hrán menej presné |
 
+Ostatné je v **Nastavenia…**:
+
 - **Vynechať šum (triedy 7 a 18)**: body, ktoré Ghosty označili ako odrazy, neovplyvnia normály ostatných. Samy
   normálu dostanú.
 - **Na okraji použiť aj body susedných dlaždíc**: z ostatných zapnutých mračien v strome sa požičia pás 25 cm, aby mali
   body na okraji úplné okolie. Mračno, ktoré sa s počítaným prekrýva (iný sken toho istého miesta, kópia), sa nepoužije.
   Konzola vypíše, z ktorých mračien sa bralo.
 
-**Rozšírené nastavenia**: metóda (nová / pôvodná), najmenší a najväčší voxel, hrúbka povrchu, rozpoznanie stĺpov a rúr,
-zjednotenie znamienka. Zmena voxelu prepne kvalitu na „Vlastné“. Voxel pod 1 cm má zmysel len pri presnom statickom
+- **Vstup a výstup**: polia GPS času (nájdu sa samy) a polia, ktoré sa zapíšu.
+- **Výpočet**: metóda (nová / pôvodná), najmenší a najväčší voxel, hrúbka povrchu, rozpoznanie stĺpov a rúr,
+  zjednotenie znamienka.
+
+Zmena voxelu prepne kvalitu na „Vlastné“. Voxel pod 1 cm má zmysel len pri presnom statickom
 skeneri, spolu s hrúbkou povrchu 2 až 3 mm. Pri SLAM skeneri (šum okolo 5 mm) by zachytával šum.
 
 S trajektóriou sa pred výpočtom overí časová báza (časy bodov v rozsahu trajektórie, reálne vzdialenosti

@@ -329,7 +329,7 @@ void fit(QWidget* window, QScrollArea* scroll, QWidget* content, int viewHeight)
 		content->layout()->activate();
 	QSize want = content->sizeHint().expandedTo(content->minimumSizeHint()).expandedTo(content->minimumSize());
 	if (QLayout* l = content->layout(); l && l->hasHeightForWidth())
-		want.setHeight(l->totalHeightForWidth(want.width())); // the wrapped text as high as it really is
+		want.setHeight(l->totalHeightForWidth(want.width() + 2)); // the wrapped text as high as it really is (width as below)
 	const int maxH = viewHeight > 0 ? std::max(200, viewHeight - 16) : 4000;
 	const bool bar = want.height() + 2 > maxH;
 	const int right = window->x() + window->width();

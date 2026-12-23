@@ -5,10 +5,9 @@
 #include "CloudUtil.h"
 #include "RunProgress.h"
 #include "SlamNormalsCore.h"
-#include "SlamNormalsDialog.h"
+#include "NormalsWindow.h"
 
 // CloudCompare
-#include <ccGLWindowInterface.h>
 #include <ccHObjectCaster.h>
 #include <ccNormalVectors.h>
 #include <ccPointCloud.h>
@@ -16,30 +15,11 @@
 
 // Qt
 #include <QAction>
-#include <QDialog>
-#include <QPointer>
-#include <QVBoxLayout>
-#include <QVariant>
-#include <QApplication>
-#include <QCheckBox>
-#include <QComboBox>
-#include <QDialog>
-#include <QDialogButtonBox>
-#include <QDoubleSpinBox>
-#include <QFormLayout>
-#include <QGroupBox>
-#include <QLabel>
-#include <QSettings>
-#include <QStringList>
-#include <QVBoxLayout>
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QMainWindow>
-#include <QMessageBox>
-#include <QMutex>
-#include <QMutexLocker>
-#include <QProgressDialog>
-#include <QThread>
+#include <QStringList>
+#include <QVariant>
 
 // std
 #include <algorithm>
@@ -72,6 +52,8 @@ void qSlamNormals::onNewSelection(const ccHObject::Container& selectedEntities)
 		}
 	if (m_action)
 		m_action->setEnabled(hasCloud);
+	if (m_window && m_window->started())
+		m_window->refresh();
 }
 
 QList<QAction*> qSlamNormals::getActions()
@@ -204,33 +186,68 @@ void qSlamNormals::doCompute()
 		m_app->dispToConsole(kTag() + "Vyber mračno bodov", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
 		return;
 	}
-	SlamNormalsDialog dlg(m_app->getMainWindow(), clouds.front(), slamkit::trajectoryCandidates(m_app, {clouds.begin(), clouds.end()}, false));
-	if (!dlg.exec())
-		return;
-	dlg.saveSettings();
+	if (!m_window)
+	{
+		m_window = new NormalsWindow(m_app);
+		m_window->compute = [this](const std::vector<ccPointCloud*>& c, const NormalsSettings& s) { return compute(c, s); };
+	}
+	if (!m_window->openFor(clouds))
+		m_app->dispToConsole(kTag() + "Nie je otvorené 3D okno", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+}
 
-	ccPointCloud* traj = dlg.trajectory();
-	CCCoreLib::ScalarField* trajTime = traj ? sfByName(traj, dlg.trajectoryTimeField()) : nullptr;
+QString qSlamNormals::compute(const std::vector<ccPointCloud*>& clouds, const NormalsSettings& s)
+{
+	// what the window shows at the end: the clouds that failed, then the sum of the rest
+	QStringList failed;
+	size_t nPoints = 0, nUnreliable = 0;
+	int nDone = 0;
+	bool cancelled = false;
+	QElapsedTimer all;
+	all.start();
+	const auto fail = [&](const ccPointCloud* pc, const QString& msg, bool warning = false) {
+		m_app->dispToConsole(kTag() + (pc ? QString("'%1': ").arg(pc->getName()) : QString()) + msg,
+		                     warning ? ccMainAppInterface::WRN_CONSOLE_MESSAGE : ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+		failed << "<font color='#c03030'>" + ((pc && clouds.size() > 1 ? pc->getName() + ": " : QString()) + msg).toHtmlEscaped() + "</font>";
+	};
+	const auto summary = [&]() {
+		QStringList t = failed;
+		if (nDone)
+			t << QString("<b>Hotovo za %1 s.</b> %2%3 mil. bodov%4.")
+			         .arg(double(all.elapsed()) / 1000.0, 0, 'f', 1)
+			         .arg(clouds.size() > 1 ? QString("Mračná: %1 z %2, ").arg(nDone).arg(clouds.size()) : QString())
+			         .arg(double(nPoints) / 1e6, 0, 'f', 1)
+			         .arg(s.p.method == slamnrm::Method::Pyramid ? QString(", nespoľahlivých normál %1\u00a0% (zeleň, osamelé body)")
+			                                                           .arg(100.0 * double(nUnreliable) / double(std::max<size_t>(1, nPoints)), 0, 'f', 1)
+			                                                     : QString());
+		if (cancelled)
+			t << "Prerušené.";
+		m_app->refreshAll();
+		m_app->updateUI();
+		return t.join("<br>");
+	};
+
+	ccPointCloud* traj = s.trajectory;
+	CCCoreLib::ScalarField* trajTime = traj ? sfByName(traj, s.trajectoryTime) : nullptr;
 	if (traj && !trajTime)
 	{
-		m_app->dispToConsole(kTag() + "Trajektória alebo jej pole GPS času chýba", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
-		return;
+		fail(nullptr, "Trajektória alebo jej pole GPS času chýba.");
+		return summary();
 	}
-	const slamnrm::Params params = dlg.params();
+	const slamnrm::Params& params = s.p;
 
 	for (ccPointCloud* pc : clouds)
 	{
 		if (pc->size() == 0)
 			continue;
-		CCCoreLib::ScalarField* cloudTime = dlg.cloudTimeField().isEmpty() ? nullptr : sfByName(pc, dlg.cloudTimeField());
-		if (!cloudTime && !dlg.cloudTimeField().isEmpty())
+		CCCoreLib::ScalarField* cloudTime = s.cloudTime.isEmpty() ? nullptr : sfByName(pc, s.cloudTime);
+		if (!cloudTime && !s.cloudTime.isEmpty())
 		{
-			const QString guess = SlamNormalsDialog::guessTimeField(pc);
+			const QString guess = slamkit::guessTimeField(pc);
 			cloudTime = guess.isEmpty() ? nullptr : sfByName(pc, guess);
 		}
 		if (!cloudTime && traj)
 		{
-			m_app->dispToConsole(QString("%1'%2': chýba pole GPS času – preskočené").arg(kTag(), pc->getName()), ccMainAppInterface::ERR_CONSOLE_MESSAGE);
+			fail(pc, "chýba pole GPS času, preskočené");
 			continue;
 		}
 
@@ -239,12 +256,12 @@ void qSlamNormals::doCompute()
 		try
 		{
 			if (traj)
-				slamkit::loadTrajectory(traj, dlg.trajectoryTimeField(), pc, T, false);
+				slamkit::loadTrajectory(traj, s.trajectoryTime, pc, T, false);
 		}
 		catch (const std::bad_alloc&)
 		{
-			m_app->dispToConsole(kTag() + "Nedostatok pamäte", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
-			return;
+			fail(pc, "Nedostatok pamäte.");
+			return summary();
 		}
 
 		slamnrm::Input in;
@@ -258,17 +275,15 @@ void qSlamNormals::doCompute()
 		slamnrm::Report check;
 		if (traj && !slamnrm::checkTimeBase(in, params, check))
 		{
-			const QString msg = QString("'%1': %2").arg(pc->getName(), errorText(check));
-			m_app->dispToConsole(kTag() + msg, ccMainAppInterface::ERR_CONSOLE_MESSAGE);
-			QMessageBox::warning(m_app->getMainWindow(), "SLAM normály", msg);
+			fail(pc, errorText(check));
 			continue;
 		}
 
-		if (dlg.skipNoise())
+		if (s.skipNoise)
 			in.skip = noiseOf(pc);
 		constexpr float kStrip = 0.25f;
-		std::vector<Tile> tiles = dlg.useNeighbourTiles() ? tilesAround(m_app, pc, traj, kStrip) : std::vector<Tile>{};
-		if (dlg.skipNoise())
+		std::vector<Tile> tiles = s.neighbours ? tilesAround(m_app, pc, traj, kStrip) : std::vector<Tile>{};
+		if (s.skipNoise)
 			for (Tile& t : tiles)
 				t.skip = noiseOf(t.cloud);
 		std::vector<float> context;
@@ -308,11 +323,16 @@ void qSlamNormals::doCompute()
 		                          error, "SLAM normály");
 		if (!ok || !rep.ok || out.normals.size() != 3 * size_t(pc->size()))
 		{
-			const QString why = !error.isEmpty() ? error : errorText(rep);
-			m_app->dispToConsole(QString("%1'%2': %3").arg(kTag(), pc->getName(), why),
-			                     rep.code == slamnrm::ErrorCode::Cancelled ? ccMainAppInterface::WRN_CONSOLE_MESSAGE : ccMainAppInterface::ERR_CONSOLE_MESSAGE);
-			if (rep.code == slamnrm::ErrorCode::Cancelled || error.isEmpty() == false)
-				return;
+			const bool stopped = error.isEmpty() && rep.code == slamnrm::ErrorCode::Cancelled;
+			if (stopped)
+			{
+				cancelled = true;
+				m_app->dispToConsole(QString("%1'%2': Prerušené.").arg(kTag(), pc->getName()), ccMainAppInterface::WRN_CONSOLE_MESSAGE);
+				return summary();
+			}
+			fail(pc, !error.isEmpty() ? error : errorText(rep));
+			if (!error.isEmpty())
+				return summary();
 			continue;
 		}
 
@@ -320,8 +340,8 @@ void qSlamNormals::doCompute()
 		const size_t n = pc->size();
 		if (!pc->hasNormals() && !pc->resizeTheNormsTable())
 		{
-			m_app->dispToConsole(kTag() + "Nedostatok pamäte na normály", ccMainAppInterface::ERR_CONSOLE_MESSAGE);
-			return;
+			fail(pc, "Nedostatok pamäte na normály.");
+			return summary();
 		}
 		{
 			std::vector<CompressedNormType> idx(n);
@@ -343,15 +363,15 @@ void qSlamNormals::doCompute()
 		pc->setMetaData("SlamNormals.Revision", QVariant(QDateTime::currentMSecsSinceEpoch()));
 
 		int shown = -1;
-		if (dlg.saveCurvature())
+		if (s.curvature)
 			shown = setSF(pc, "SN Curvature", out.curvature);
-		if (dlg.saveReliability() && out.reliability.size() == n)
+		if (s.reliability && out.reliability.size() == n)
 		{
 			const int r = setSF(pc, "SN Reliability", out.reliability);
 			if (shown < 0)
 				shown = r;
 		}
-		if (dlg.saveViewCos() && traj)
+		if (s.viewCos && traj)
 		{
 			int c = setSF(pc, "SN View Cos", out.viewCos);
 			if (shown < 0)
@@ -363,6 +383,9 @@ void qSlamNormals::doCompute()
 			pc->showSF(false); // normals shading is the main result; the SF is one click away
 		}
 		pc->prepareDisplayForRefresh();
+		++nDone;
+		nPoints += n;
+		nUnreliable += rep.nUnreliable;
 
 		const auto share = [&](size_t k) { return QString::number(rep.nInput ? 100.0 * double(k) / double(rep.nInput) : 0.0, 'f', 1); };
 		if (params.method == slamnrm::Method::Pyramid)
@@ -408,7 +431,6 @@ void qSlamNormals::doCompute()
 		stages.chop(2);
 		m_app->dispToConsole(QString("%1  %2").arg(kTag(), stages));
 	}
-	m_app->refreshAll();
-	m_app->updateUI();
+	return summary();
 }
 

@@ -104,7 +104,7 @@ enum Preset
 	P_FOREST
 };
 
-// the same values as the presets of the plugin (kPresets in GroundDialog.cpp)
+// the same values as the presets of the plugin (kPresets in GroundWindow.cpp)
 static groundcore::Params preset(Preset p)
 {
 	groundcore::Params g;
