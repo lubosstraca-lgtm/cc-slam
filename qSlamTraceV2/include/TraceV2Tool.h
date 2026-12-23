@@ -23,7 +23,9 @@ class ccPolyline;
 class ccHObject;
 class QCheckBox;
 class QComboBox;
+class QDialog;
 class QDoubleSpinBox;
+class QGridLayout;
 class QLabel;
 class QPushButton;
 class QScrollArea;
@@ -145,6 +147,7 @@ private:
 	edgecore::Vertex originAt(const edgecore::Vertex& click) const; //!< a profile: its origin for a click on one of its vertices
 	void addProfileStationAt(const edgecore::Vertex& P);           //!< manual mode with a profile
 	QString modeHint() const;
+	QString startHint() const;
 	// overhead wires
 	v2::WireParams wireParams() const;
 	void startWire(const edgecore::Vertex& P);
@@ -191,7 +194,9 @@ private:
 	void fillProfiles();
 	void editProfile();
 	void updateUi();
-	void loadSettings();
+	void loadSettings(bool defaults = false); //!< defaults: the values of the settings dialog as shipped
+	void openSettings();
+	void updateActions(); //!< the buttons for what can be done now
 	void saveSettings() const;
 
 	//! end to end positions of the current line (both kinds)
@@ -245,6 +250,7 @@ private:
 	int m_netSel = -1;                       //!< the clicked wire ...
 	edgecore::Vertex m_netAt{0, 0, 0};       //!< ... and where
 	bool m_netJoin = false;                  //!< J: the next click is the wire to join with
+	bool m_busy = false;                     //!< a search over the whole cloud is running (its progress shown)
 	bool m_netEsc = false;                   //!< Esc pressed once
 	bool m_activeFront = true;            //!< the end the arrows and manual vertices work at
 	edgecore::Vertex m_first{0, 0, 0};
@@ -286,7 +292,6 @@ private:
 	QDoubleSpinBox* m_simplifyV = nullptr;
 	QWidget* m_whatRow = nullptr;
 	// wires
-	QWidget* m_wireBox = nullptr;
 	QDoubleSpinBox* m_wRadius = nullptr;
 	QDoubleSpinBox* m_wReach = nullptr;
 	QCheckBox* m_wAbove = nullptr;
@@ -298,6 +303,8 @@ private:
 	QDoubleSpinBox* m_netHeight = nullptr; //!< all wires: above the ground
 	QComboBox* m_wOut = nullptr;
 	QDoubleSpinBox* m_wSpacing = nullptr;
+	QDoubleSpinBox* m_wTol = nullptr;      //!< how far the drawn wire may be from its real shape
+	QCheckBox* m_keepSt = nullptr;         //!< the measured stations beside the result (hidden)
 	class QTableWidget* m_wTable = nullptr;
 	std::vector<edgecore::Vertex> m_wTableAt;
 	std::vector<char> m_wTableSpan; //!< rows of spans (shown in italics)
@@ -315,5 +322,15 @@ private:
 	QCheckBox* m_cue[v2::CUE_COUNT] = {nullptr, nullptr, nullptr, nullptr};
 	QComboBox* m_intField = nullptr;
 	QLabel* m_info = nullptr;
-	QLabel* m_result = nullptr;
+	QDialog* m_settings = nullptr;  //!< what is set once
+	QWidget* m_traceBox = nullptr;  //!< what to trace and how
+	QWidget* m_stepRow = nullptr;   //!< stepping: how much one arrow adds
+	QWidget* m_measBox = nullptr;   //!< wires: the table and the CSV
+	QWidget* m_actBox = nullptr;
+	QGridLayout* m_actGrid = nullptr;
+	std::vector<QPushButton*> m_actBtn;
+	QPushButton* m_bSave = nullptr;
+	QPushButton* m_bUndo = nullptr;
+	QPushButton* m_bDrop = nullptr;
+	QPushButton* m_bPause = nullptr;
 };

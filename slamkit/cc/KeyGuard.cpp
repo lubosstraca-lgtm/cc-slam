@@ -1,4 +1,5 @@
 #include "KeyGuard.h"
+#include <QAbstractSpinBox>
 #include <QPlainTextEdit>
 #include <QTextEdit>
 #include <QLineEdit>
@@ -77,6 +78,9 @@ bool KeyCatcher::eventFilter(QObject* obj, QEvent* e)
 		return QObject::eventFilter(obj, e);
 	QWidget* f = QApplication::focusWidget();
 	if (f && (qobject_cast<QLineEdit*>(f) || qobject_cast<QTextEdit*>(f) || qobject_cast<QPlainTextEdit*>(f)))
+		return QObject::eventFilter(obj, e);
+	// a number box holds the focus itself (not its line edit): what is typed belongs to it, Enter and Esc to the tool
+	if (qobject_cast<QAbstractSpinBox*>(f) && k->key() != Qt::Key_Return && k->key() != Qt::Key_Enter && k->key() != Qt::Key_Escape)
 		return QObject::eventFilter(obj, e);
 	if (!obj->isWidgetType() && !obj->isWindowType())
 		return QObject::eventFilter(obj, e);

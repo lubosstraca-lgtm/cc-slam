@@ -27,6 +27,8 @@
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QFormLayout>
+#include <QFrame>
+#include <QGridLayout>
 #include <QDir>
 #include <QFileInfo>
 #include <QFileDialog>
@@ -37,6 +39,7 @@
 #include <QTableWidget>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMap>
 #include <QMainWindow>
 #include <QPushButton>
@@ -44,6 +47,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSettings>
+#include <QTabWidget>
 #include <QTextStream>
 #include <QTimer>
 #include <QToolButton>
@@ -272,41 +276,148 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 
 	m_content = new QWidget;
 	auto* v = new QVBoxLayout(m_content);
-	v->setContentsMargins(6, 6, 6, 6);
+	v->setContentsMargins(8, 8, 8, 8);
+	v->setSpacing(6);
 
-	auto* title = new QLabel(marking ? QString::fromUtf8("<b>Vodorovné značenie V2</b>") : wire ? QString::fromUtf8("<b>Vedenie V2</b> – vzdušné a trakčné vedenie")
-	                                                                                           : QString::fromUtf8("<b>Sledovanie línií V2</b>"));
-	v->addWidget(title);
+	// ---- the settings: everything that is set once, in a dialog of its own
+	m_settings = new QDialog(this);
+	m_settings->setWindowTitle(QString::fromUtf8("Nastavenia – ") + windowTitle());
+	auto* sv = new QVBoxLayout(m_settings);
+	auto* tabs = new QTabWidget;
+	sv->addWidget(tabs);
+	auto page = [tabs](const QString& name) {
+		auto* w = new QWidget;
+		auto* f = new QFormLayout(w);
+		f->setLabelAlignment(Qt::AlignRight);
+		tabs->addTab(w, name);
+		return f;
+	};
+	// a row of the settings; one this tool has no use for only keeps its value
+	auto row = [this](QFormLayout* f, const QString& label, QWidget* w, bool used) {
+		if (!used || !f)
+		{
+			w->setParent(m_settings);
+			w->hide();
+		}
+		else if (label.isEmpty())
+			f->addRow(w);
+		else
+			f->addRow(label, w);
+	};
+	QFormLayout* fTrace = page(QString::fromUtf8("Sledovanie"));
+	QFormLayout* fNet = wire ? page(QString::fromUtf8("Hľadanie všetkých")) : nullptr;
+	QFormLayout* fSave = page(QString::fromUtf8("Čo sa uloží"));
+
+	// ---- head: the name, the settings
+	{
+		auto* h = new QHBoxLayout;
+		h->addWidget(new QLabel(QString::fromUtf8("<b>%1</b>").arg(windowTitle())));
+		h->addStretch();
+		auto* b = new QPushButton(QString::fromUtf8("Nastavenia…"));
+		b->setFocusPolicy(Qt::NoFocus);
+		b->setToolTip(QString::fromUtf8("Parametre sledovania, čo sa uloží a ako. Bežne ich netreba meniť."));
+		connect(b, &QPushButton::clicked, this, [this] { openSettings(); });
+		h->addWidget(b);
+		v->addLayout(h);
+	}
+
+	// ---- what to trace and how (hidden while all the found wires are being looked over)
+	m_traceBox = new QWidget;
+	auto* tv = new QVBoxLayout(m_traceBox);
+	tv->setContentsMargins(0, 0, 0, 0);
+	tv->setSpacing(6);
+	v->addWidget(m_traceBox);
 
 	m_whatRow = new QWidget;
-	auto* form = new QFormLayout(m_whatRow);
-	form->setContentsMargins(0, 0, 0, 0);
-	form->setLabelAlignment(Qt::AlignRight);
-	m_what = new QComboBox;
-	if (marking)
-		m_what->addItem(QString::fromUtf8("Vodorovné značenie"), int(W_MARKING));
-	else if (wire)
-		m_what->addItem(QString::fromUtf8("Vodič"), int(W_WIRE));
-	else
 	{
-		m_what->addItem(QString::fromUtf8("Automaticky (hrana / rozhranie)"), int(W_AUTO));
-		m_what->addItem(QString::fromUtf8("Hrana povrchov (obrubník, päta steny)"), int(W_EDGE));
-		m_what->addItem(QString::fromUtf8("Rozhranie (asfalt / tráva, švy)"), int(W_BOUNDARY));
-		m_what->addItem(QString::fromUtf8("Profil z knižnice (celý objekt)"), int(W_PROFILE));
+		auto* form = new QFormLayout(m_whatRow);
+		form->setContentsMargins(0, 0, 0, 0);
+		form->setLabelAlignment(Qt::AlignRight);
+		m_what = new QComboBox;
+		if (marking)
+			m_what->addItem(QString::fromUtf8("Vodorovné značenie"), int(W_MARKING));
+		else if (wire)
+			m_what->addItem(QString::fromUtf8("Vodič"), int(W_WIRE));
+		else
+		{
+			m_what->addItem(QString::fromUtf8("Automaticky (hrana / rozhranie)"), int(W_AUTO));
+			m_what->addItem(QString::fromUtf8("Hrana povrchov (obrubník, päta steny)"), int(W_EDGE));
+			m_what->addItem(QString::fromUtf8("Rozhranie (asfalt / tráva, švy)"), int(W_BOUNDARY));
+			m_what->addItem(QString::fromUtf8("Profil z knižnice (celý objekt)"), int(W_PROFILE));
+		}
+		m_what->setToolTip(QString::fromUtf8("Automaticky: v kliknutých bodoch sa zistí, či je tam schod povrchu alebo stena (hrana), inak sa sleduje\n"
+		                                     "rozhranie (asfalt / tráva). Vodorovné značenie má vlastný nástroj „Vodorovné značenie V2“."));
+		form->addRow(QString::fromUtf8("Sledovať:"), m_what);
+		m_whatRow->setVisible(!marking && !wire);
 	}
-	m_what->setToolTip(QString::fromUtf8("Automaticky: v kliknutých bodoch sa zistí, či je tam schod povrchu alebo stena (hrana), inak sa sleduje\n"
-	                                     "rozhranie (asfalt / tráva). Vodorovné značenie má vlastný nástroj „Vodorovné značenie V2“."));
-	form->addRow(QString::fromUtf8("Sledovať:"), m_what);
-	v->addWidget(m_whatRow);
-	m_whatRow->setVisible(!marking && !wire);
+	tv->addWidget(m_whatRow);
+
+	m_profileBox = new QWidget;
 	{
-		auto* row = new QHBoxLayout;
-		row->addWidget(new QLabel(QString::fromUtf8("Režim:")));
+		auto* f = new QFormLayout(m_profileBox);
+		f->setContentsMargins(0, 0, 0, 0);
+		f->setLabelAlignment(Qt::AlignRight);
+		auto* prow = new QHBoxLayout;
+		m_profile = new QComboBox;
+		m_profile->setMinimumWidth(150);
+		auto* ed = new QPushButton(QString::fromUtf8("Editor…"));
+		ed->setToolTip(QString::fromUtf8("Nakresliť / upraviť profil (spoločná knižnica s pôvodnou vektorizáciou)"));
+		prow->addWidget(m_profile, 1);
+		prow->addWidget(ed);
+		f->addRow(QString::fromUtf8("Profil:"), prow);
+		m_profileOut = new QComboBox;
+		m_profileOut->addItem(QString::fromUtf8("Len označené body profilu"));
+		m_profileOut->addItem(QString::fromUtf8("Celý profil (línia v každom vrchole)"));
+		m_profileOut->addItem(QString::fromUtf8("Celý profil + plocha (mesh)"));
+		m_profileOut->setCurrentIndex(1);
+		m_profileOut->setToolTip(QString::fromUtf8("Profil sa vždy sleduje celý (všetky jeho vrcholy naraz). Tu sa volí, čo sa uloží:\n"
+		                                           " • len línie bodov označených na sledovanie\n • línie všetkých vrcholov\n • aj plochu (mesh) natiahnutú po profile"));
+		f->addRow(QString::fromUtf8("Uložiť:"), m_profileOut);
+		connect(ed, &QPushButton::clicked, this, &TraceV2Tool::editProfile);
+	}
+	tv->addWidget(m_profileBox);
+
+	m_markBox = new QWidget;
+	{
+		auto* f = new QFormLayout(m_markBox);
+		f->setContentsMargins(0, 0, 0, 0);
+		m_markOut = new QComboBox;
+		m_markOut->addItem(QString::fromUtf8("Os čiary"));
+		m_markOut->addItem(QString::fromUtf8("Obrys čiary"));
+		m_markOut->addItem(QString::fromUtf8("Os + obrys"));
+		m_markOut->setCurrentIndex(2);
+		f->addRow(QString::fromUtf8("Uložiť:"), m_markOut);
+	}
+	tv->addWidget(m_markBox);
+
+	m_seedSec = new QCheckBox(QString::fromUtf8("Spresniť kliky v priečnych rezoch"));
+	m_seedSec->setToolTip(QString::fromUtf8("Po druhom kliku sa otvoria priečne rezy pri oboch klikoch vedľa seba; v každom klikni presne\n"
+	                                        "sledovaný bod (päta / vrch obrubníka, jedna z dvoch súbežných čiar...)."));
+	m_seedSec->setFocusPolicy(Qt::NoFocus);
+	m_seedSec->setVisible(!wire);
+	tv->addWidget(m_seedSec);
+
+	if (wire)
+	{
+		auto* all = new QPushButton(QString::fromUtf8("Nájsť všetky vodiče"));
+		all->setMinimumHeight(34);
+		all->setStyleSheet("font-weight: bold;");
+		all->setToolTip(QString::fromUtf8("V celom mračne sa nájdu všetky vodiče naraz a rozlíšia sa: trolej, nosné lano, pomocné lano pri podpere, vodič.\n"
+		                                  "Potom ich prezrieš, opravíš a uložíš naraz."));
+		all->setFocusPolicy(Qt::NoFocus);
+		connect(all, &QPushButton::clicked, this, [this] { findAllWires(); });
+		tv->addWidget(all);
+		tv->addWidget(hint(QString::fromUtf8("alebo po jednom, klikom na vodič:")));
+	}
+	{
+		auto* mrow = new QHBoxLayout;
+		mrow->setSpacing(4);
 		m_modeGroup = new QButtonGroup(this);
-		const char* names[] = {"Auto (A)", "Krokovanie (K)", "Manuál (M)", "Úpravy (U)"};
+		const char* names[] = {"Auto (A)", "Poloauto (K)", "Manuál (M)", "Úpravy (U)"};
 		const char* tips[] = {"Sleduje sa celá línia; klik za koncom = pokračovať, klik na zlé miesto = oprava, ↑ = sleduj ďalej.",
-		                      "Sleduje sa len kliknutý úsek; ↑ = ďalších pár staníc, ↓ = vráť posledný vrchol, Tab = druhý koniec.",
-		                      "Klik len vloží vrchol (nič sa nesleduje) – tam, kde sa automatika stratí. Potom Auto / Krokovanie a ↑ pokračuje.",
+		                      "Krokovanie šípkami: sleduje sa len kliknutý úsek; ↑ = ďalších pár staníc, ↓ = vráť posledný vrchol,\n"
+		                      "Tab = druhý koniec.",
+		                      "Klik len vloží vrchol (nič sa nesleduje) – tam, kde sa automatika stratí. Potom Auto / Poloauto a ↑ pokračuje.",
 		                      "Klik na vrchol = vyber, ďalší klik = presuň ho tam (susedia do 30 cm sa posunú plynulo).\n"
 		                      "← → = susedný vrchol, Delete = zmaž vrchol, S = rozdeľ líniu vo vrchole, X = zmaž celý kus,\n"
 		                      "N = ďalší neistý úsek, V = úsek je v poriadku, Esc = zruš výber."};
@@ -317,156 +428,120 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 			b->setToolTip(QString::fromUtf8(tips[k]));
 			b->setCheckable(true);
 			b->setToolButtonStyle(Qt::ToolButtonTextOnly);
-			m_modeGroup->addButton(b, k);
-			row->addWidget(b);
-		}
-		row->addStretch();
-		for (QAbstractButton* b : m_modeGroup->buttons())
 			b->setFocusPolicy(Qt::NoFocus);
+			b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+			b->setMinimumHeight(28);
+			b->setStyleSheet("QToolButton:checked { background-color: #2f7fd0; color: white; font-weight: bold; border: 1px solid #1f5f9f; border-radius: 3px; }");
+			m_modeGroup->addButton(b, k);
+			mrow->addWidget(b, 1);
+		}
 		m_modeGroup->button(0)->setChecked(true);
 		connect(m_modeGroup, &QButtonGroup::idClicked, this, [this](int id) { setEditMode(id); });
-		v->addLayout(row);
+		tv->addLayout(mrow);
 	}
 	{
+		// stepping: how much one arrow adds (no keyboard focus, the arrows belong to the tracing)
+		m_stepRow = new QWidget;
+		auto* srow = new QHBoxLayout(m_stepRow);
+		srow->setContentsMargins(0, 0, 0, 0);
+		srow->addWidget(new QLabel(QString::fromUtf8("Jedna šípka ↑ pridá:")));
+		m_stepCount = spin(1, 50, 3, 0, 1, QString::fromUtf8(" staníc"), QString::fromUtf8("Koľko staníc pridá jedna šípka ↑ v režime Poloauto."));
+		m_stepCount->setFocusPolicy(Qt::NoFocus);
+		if (auto* e = m_stepCount->findChild<QLineEdit*>())
+		{
+			e->setReadOnly(true);
+			e->setFocusPolicy(Qt::NoFocus);
+		}
+		srow->addWidget(m_stepCount);
+		srow->addStretch();
+		m_stepRow->setVisible(false);
+		tv->addWidget(m_stepRow);
+	}
+	m_wForks = new QComboBox;
+	m_wForks->addItem(QString::fromUtf8("Prejsť samo, opýtať sa pri neistote (nové)"));
+	m_wForks->addItem(QString::fromUtf8("Vždy zastaviť a dať na výber (doterajšie)"));
+	m_wForks->addItem(QString::fromUtf8("Nikdy nezastavovať (doterajšie)"));
+	m_wForks->setToolTip(QString::fromUtf8("Čo robiť, keď sa k vodiču priblíži iný vodič (do 0,6 m): kríženie, prekrytie, odbočenie k ukotveniu.\n"
+	                                       " • Prejsť samo: smer sa určuje z posledných 8 m vodiča, preto ho iný vodič neodtiahne. Pýta sa len tam,\n"
+	                                       "   kde sa vodič láme a dve pokračovania sú približne rovnako dobré.\n"
+	                                       " • Vždy zastaviť: doterajšie sledovanie krok po kroku, pri každom inom vodiči sa zastaví a ponúkne vetvy.\n"
+	                                       " • Nikdy nezastavovať: doterajšie sledovanie bez zastavenia (pri podpere môže prejsť na pomocné lano).\n"
+	                                       "Miesto, kde sa pýtalo, sa uloží do vrstvy KRIZENIE a do CSV."));
+	m_wForks->setFocusPolicy(Qt::NoFocus);
+	if (wire)
+	{
+		auto* f = new QFormLayout;
+		f->setContentsMargins(0, 0, 0, 0);
+		f->addRow(QString::fromUtf8("Pri krížení:"), m_wForks);
+		tv->addLayout(f);
+	}
+	else
+		row(nullptr, QString(), m_wForks, false);
+
+	// ---- what is going on, and the buttons for what can be done now
+	m_info = new QLabel;
+	m_info->setWordWrap(true);
+	m_info->setTextFormat(Qt::RichText);
+	m_info->setMinimumWidth(360);
+	m_info->setStyleSheet("QLabel { background-color: #ffffff; color: #202020; border: 1px solid #c4c4c4; border-radius: 4px; padding: 6px; }");
+	v->addWidget(m_info);
+	m_actBox = new QWidget;
+	m_actGrid = new QGridLayout(m_actBox);
+	m_actGrid->setContentsMargins(0, 0, 0, 0);
+	m_actGrid->setSpacing(4);
+	v->addWidget(m_actBox);
+	{
 		m_saveRow = new QWidget;
-		auto* row = new QHBoxLayout(m_saveRow);
-		row->setContentsMargins(0, 0, 0, 0);
+		auto* r = new QHBoxLayout(m_saveRow);
+		r->setContentsMargins(0, 0, 0, 0);
 		auto* b = new QPushButton(QString::fromUtf8("Uložiť profil do knižnice…"));
 		b->setToolTip(QString::fromUtf8("Profil sledovaného objektu (napr. z bodov vybraných v reze) uložiť do knižnice profilov.\n"
 		                                "Nabudúce: Sledovať = Profil z knižnice, vybrať ho a stačia 2 hrubé kliky pozdĺž objektu.\n"
 		                                "V Editore profilov sa dá ďalej upraviť (napr. premenlivá výška obrubníka pri vjazde)."));
 		connect(b, &QPushButton::clicked, this, [this] { saveProfile(); });
-		row->addWidget(b);
-		row->addStretch();
+		r->addWidget(b);
 		v->addWidget(m_saveRow);
 		m_saveRow->setVisible(false);
 	}
 
-	// profile
-	m_profileBox = new QWidget;
+	// ---- save, back, discard
 	{
-		auto* f = new QFormLayout(m_profileBox);
-		f->setContentsMargins(0, 0, 0, 0);
-		auto* row = new QHBoxLayout;
-		m_profile = new QComboBox;
-		m_profile->setMinimumWidth(150);
-		auto* ed = new QPushButton(QString::fromUtf8("Editor…"));
-		ed->setToolTip(QString::fromUtf8("Nakresliť / upraviť profil (spoločná knižnica s pôvodnou vektorizáciou)"));
-		row->addWidget(m_profile, 1);
-		row->addWidget(ed);
-		f->addRow(QString::fromUtf8("Profil:"), row);
-		m_profileOut = new QComboBox;
-		m_profileOut->addItem(QString::fromUtf8("Len označené body profilu"));
-		m_profileOut->addItem(QString::fromUtf8("Celý profil (línia v každom vrchole)"));
-		m_profileOut->addItem(QString::fromUtf8("Celý profil + plocha (mesh)"));
-		m_profileOut->setCurrentIndex(1);
-		m_profileOut->setToolTip(QString::fromUtf8("Profil sa vždy sleduje celý (všetky jeho vrcholy naraz). Tu sa volí, čo sa uloží:\n"
-		                                           " • len línie bodov označených na sledovanie\n • línie všetkých vrcholov\n • aj plochu (mesh) natiahnutú po profile"));
-		f->addRow(QString::fromUtf8("Výstup:"), m_profileOut);
-		connect(ed, &QPushButton::clicked, this, &TraceV2Tool::editProfile);
+		auto* line = new QFrame;
+		line->setFrameShape(QFrame::HLine);
+		line->setFrameShadow(QFrame::Sunken);
+		v->addWidget(line);
+		auto* br = new QHBoxLayout;
+		m_bSave = new QPushButton(QString::fromUtf8("Uložiť (Enter)"));
+		m_bSave->setStyleSheet("QPushButton:enabled { background-color: #2e8b57; color: white; font-weight: bold; border: 1px solid #1f6a40; border-radius: 3px; padding: 5px 10px; }");
+		m_bUndo = new QPushButton(QString::fromUtf8("Späť (⌫)"));
+		m_bUndo->setToolTip(QString::fromUtf8("Vráti poslednú zmenu; keď nie je nič rozpracované, odstráni naposledy uložené."));
+		m_bDrop = new QPushButton(QString::fromUtf8("Zahodiť (Esc)"));
+		br->addWidget(m_bSave, 1), br->addWidget(m_bUndo), br->addWidget(m_bDrop);
+		v->addLayout(br);
+		auto* br2 = new QHBoxLayout;
+		m_bPause = new QPushButton(QString::fromUtf8("Pauza (medzerník)"));
+		m_bPause->setToolTip(QString::fromUtf8("Kliky do mračna nič nesledujú – dá sa voľne otáčať a dvojklikom meniť stred otáčania."));
+		auto* bClose = new QPushButton(QString::fromUtf8("Zavrieť"));
+		bClose->setToolTip(QString::fromUtf8("Zavrie nástroj, rozpracovaná línia sa uloží."));
+		br2->addWidget(m_bPause), br2->addStretch(), br2->addWidget(bClose);
+		v->addLayout(br2);
+		for (QPushButton* b : {m_bSave, m_bUndo, m_bDrop, m_bPause, bClose})
+			b->setFocusPolicy(Qt::NoFocus);
+		connect(m_bSave, &QPushButton::clicked, this, [this]() { onShortcut(Qt::Key_Return); });
+		connect(m_bDrop, &QPushButton::clicked, this, [this]() { onShortcut(Qt::Key_Escape); });
+		connect(m_bUndo, &QPushButton::clicked, this, [this]() { onShortcut(Qt::Key_Backspace); });
+		connect(m_bPause, &QPushButton::clicked, this, [this]() { onShortcut(Qt::Key_Space); });
+		connect(bClose, &QPushButton::clicked, this, [this]() { stop(true); });
 	}
-	v->addWidget(m_profileBox);
-	m_markBox = new QWidget;
+
+	// ---- measurements of the wires (closed until wanted)
+	auto* meas = new QWidget;
 	{
-		auto* f = new QFormLayout(m_markBox);
+		auto* f = new QVBoxLayout(meas);
 		f->setContentsMargins(0, 0, 0, 0);
-		m_markOut = new QComboBox;
-		m_markOut->addItem(QString::fromUtf8("Os čiary"));
-		m_markOut->addItem(QString::fromUtf8("Obrys čiary"));
-		m_markOut->addItem(QString::fromUtf8("Os + obrys"));
-		m_markOut->setCurrentIndex(2);
-		f->addRow(QString::fromUtf8("Značenie:"), m_markOut);
-	}
-	v->addWidget(m_markBox);
-	m_wireBox = new QWidget;
-	{
-		auto* f = new QFormLayout(m_wireBox);
-		f->setContentsMargins(0, 0, 0, 0);
-		f->setLabelAlignment(Qt::AlignRight);
-		auto* all = new QPushButton(QString::fromUtf8("Nájsť všetky vodiče"));
-		all->setToolTip(QString::fromUtf8("V celom mračne sa nájdu všetky vodiče naraz a rozlíšia sa: trolej, nosné lano, pomocné lano pri podpere, vodič.\n"
-		                                  "Potom ich prezrieš: klik = vyber, X = vynechať / vrátiť, T = iný druh, S = rozdeliť, J = spojiť s ďalším,\n"
-		                                  "klik na nenájdený vodič = pridať. Enter = uložiť všetky."));
-		all->setFocusPolicy(Qt::NoFocus);
-		connect(all, &QPushButton::clicked, this, [this] { findAllWires(); });
-		f->addRow(all);
-		auto* arow = new QHBoxLayout;
-		m_netMin = spin(3.0, 200.0, 10.0, 0, 1.0, " m", QString::fromUtf8("Kratšie kusy sa vynechajú (hrany konštrukcií, brány). Pomocné laná pri podperách stačia o pätinu kratšie."));
-		m_netHeight = spin(1.0, 30.0, 3.5, 1, 0.5, " m", QString::fromUtf8("Hľadá sa len od tejto výšky nad terénom."));
-		arow->addWidget(new QLabel(QString::fromUtf8("od dĺžky")));
-		arow->addWidget(m_netMin);
-		arow->addWidget(new QLabel(QString::fromUtf8("a výšky")));
-		arow->addWidget(m_netHeight);
-		arow->addStretch();
-		f->addRow(arow);
-		m_wAbove = new QCheckBox(QString::fromUtf8("Trolej: aj nosné lano nad ním"));
-		m_wAbove->setToolTip(QString::fromUtf8("Nad kliknutým vodičom (0,3–2,5 m) sa hľadá ďalší vodič – nosné lano reťazovky.\n"
-		                                       "Ak sa nájde, kliknutý vodič sa uloží ako TROLEJ a lano ako NOSNE_LANO."));
-		m_wAbove->setToolTip(m_wAbove->toolTip() + QString::fromUtf8("\nLano môže byť aj bokom (do 1,5 m); z viacerých vodičov nad ním sa vyberie ten s vešiakmi.\n"
-		                                                            "Kláves L a klik na lano = nosné lano určené ručne."));
-		m_wDroppers = new QCheckBox(QString::fromUtf8("… a vešiaky medzi nimi"));
-		m_wDroppers->setToolTip(QString::fromUtf8("Vešiaky medzi trolejom a nosným lanom (vrstva VESIAKY) – zvislé aj šikmé, ako sú v mračne;\n"
-		                                          "dĺžka a sklon idú aj do CSV."));
-		connect(m_wAbove, &QCheckBox::toggled, m_wDroppers, &QWidget::setEnabled);
-		f->addRow(m_wAbove);
-		f->addRow(m_wDroppers);
-		auto* prow = new QHBoxLayout;
-		m_wPoles = new QCheckBox(QString::fromUtf8("Podpery: stĺpy / portály do"));
-		m_wPoles->setToolTip(QString::fromUtf8("V každej podpere vodiča (zlom v pôdoryse – cik-cak troleja, rohový stĺp – alebo najvyššie miesto\n"
-		                                       "medzi dvoma previsami) sa hľadá stĺp / noha portálu: zvislá konštrukcia od terénu takmer po vodič.\n"
-		                                       "Uloží sa ako zvislá čiara päta → vrch (vrstva STLPY) s výškou a šírkou; ten istý stĺp len raz."));
-		m_wReach = new QDoubleSpinBox;
-		m_wReach->setRange(2, 30);
-		m_wReach->setDecimals(1);
-		m_wReach->setValue(12);
-		m_wReach->setSuffix(" m");
-		m_wReach->setToolTip(QString::fromUtf8("Ako ďaleko od vodiča (v pôdoryse) môže stáť jeho stĺp (pri viacerých koľajach aj 10 m a viac)."));
-		prow->addWidget(m_wPoles);
-		prow->addWidget(m_wReach);
-		prow->addStretch();
-		connect(m_wPoles, &QCheckBox::toggled, m_wReach, &QWidget::setEnabled);
-		f->addRow(prow);
-		m_wHeight = new QCheckBox(QString::fromUtf8("Výška nad terénom (podpery, najnižšie body polí)"));
-		m_wHeight->setToolTip(QString::fromUtf8("Pod vodičom sa nájde najnižší bod (stĺpec ±25 cm) – výška vodiča nad terénom / koľajou."));
-		f->addRow(m_wHeight);
-		m_wForks = new QComboBox;
-		m_wForks->addItem(QString::fromUtf8("Prejsť samo (nové)"));
-		m_wForks->addItem(QString::fromUtf8("Vždy zastaviť (doterajšie)"));
-		m_wForks->addItem(QString::fromUtf8("Nezastavovať (doterajšie)"));
-		m_wForks->setToolTip(QString::fromUtf8("Čo robiť, keď sa k vodiču priblíži iný vodič (do 0,6 m): kríženie, prekrytie, odbočenie k ukotveniu.\n"
-		                                       " • Prejsť samo (nové): smer sa určuje z posledných 8 m vodiča, preto ho iný vodič neodtiahne. Pýta sa len tam,\n"
-		                                       "   kde sa vodič láme a dve pokračovania sú približne rovnako dobré.\n"
-		                                       " • Vždy zastaviť: doterajšie sledovanie krok po kroku, pri každom inom vodiči sa zastaví a ponúkne vetvy.\n"
-		                                       " • Nezastavovať: doterajšie sledovanie bez zastavenia (pri podpere môže prejsť na pomocné lano).\n"
-		                                       "Pri otázke: 1 / 2 / 3 = ktorou vetvou ďalej, 4 = obe, 5 = stredom, kým idú spolu.\n"
-		                                       "Miesto sa uloží do vrstvy KRIZENIE a do CSV. Krok a min. zhoda platia len pre doterajšie sledovanie."));
-		m_wForks->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-		m_wForks->setMinimumContentsLength(28);
-		f->addRow(QString::fromUtf8("Pri krížení:"), m_wForks);
-		m_wOut = new QComboBox;
-		m_wOut->addItem(QString::fromUtf8("Skutočný tvar, tolerancia 1 cm"));
-		m_wOut->addItem(QString::fromUtf8("Skutočný tvar, bod každých …"));
-		m_wOut->addItem(QString::fromUtf8("Všetky stanice"));
-		m_wOut->setToolTip(QString::fromUtf8("Ako sa vodič uloží (DXF). V každom poli sa vezme jeho skutočný tvar – parabola previsu, kde na stanice sedí\n"
-		                                     "do 1 cm, inak stanice samé – a zjednoduší sa: vrcholy len kde treba na 1 cm, alebo približne každých N m.\n"
-		                                     "Podpery a najnižší bod poľa ostanú vždy. Stanice sa uložia aj tak, ako skrytý objekt (neexportuje sa)."));
-		m_wSpacing = spin(0.5, 50.0, 5.0, 1, 0.5, " m", QString::fromUtf8("Vzdialenosť bodov vodiča pri „bod každých …“."));
-		auto* orow = new QHBoxLayout;
-		orow->addWidget(m_wOut, 1);
-		orow->addWidget(m_wSpacing);
-		connect(m_wOut, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int i) { m_wSpacing->setEnabled(i == 1); });
-		f->addRow(QString::fromUtf8("Uložiť:"), orow);
-		m_wRadius = spin(0.0, 0.2, 0.0, 3, 0.005, " m", QString::fromUtf8("Body vodiča sú najviac takto od jeho stredu. 0 = zistí sa pri kliku."));
-		m_wRadius->setSpecialValueText(QString::fromUtf8("z kliku"));
-		f->addRow(QString::fromUtf8("Hrúbka vodiča ±:"), m_wRadius);
-		auto* csv = new QPushButton(QString::fromUtf8("Merania do CSV…"));
-		csv->setToolTip(QString::fromUtf8("Podpery a polia všetkých vodičov uložených v tomto nástroji: súradnice, výška nad terénom, dĺžka poľa,\n"
-		                                  "previs, najnižší bod, stĺp (päta, výška)."));
-		connect(csv, &QPushButton::clicked, this, [this] { exportWireCsv(); });
-		f->addRow(csv);
-		m_wSummary = new QLabel(QString::fromUtf8("<i>Tabuľka sa vyplní po uložení vodiča (Enter).</i>"));
+		m_wSummary = new QLabel(QString::fromUtf8("<i>Tabuľka sa vyplní po uložení vodiča.</i>"));
 		m_wSummary->setWordWrap(true);
-		f->addRow(m_wSummary);
+		f->addWidget(m_wSummary);
 		m_wTable = new QTableWidget(0, 7);
 		m_wTable->setHorizontalHeaderLabels({QString::fromUtf8("Miesto"), QString::fromUtf8("Staničenie [m]"), QString::fromUtf8("Výška nad terénom [m]"),
 		                                     QString::fromUtf8("Dĺžka poľa [m]"), QString::fromUtf8("Previs [m]"), QString::fromUtf8("Stĺp / brána"),
@@ -476,7 +551,7 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 		m_wTable->setSelectionMode(QAbstractItemView::SingleSelection);
 		m_wTable->verticalHeader()->setVisible(false);
 		m_wTable->horizontalHeader()->setStretchLastSection(true);
-		m_wTable->setMinimumHeight(140);
+		m_wTable->setMinimumHeight(220);
 		m_wTable->setFocusPolicy(Qt::NoFocus);
 		m_wTable->setToolTip(QString::fromUtf8("Posledný uložený vodič po poradí od začiatku: podpera – pole – podpera – …\n"
 		                                       "Podpera: výška vodiča nad terénom v nej a stĺp / brána, ktorá ho drží.\n"
@@ -486,35 +561,106 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 			if (r >= 0 && size_t(r) < m_wTableAt.size())
 				zoomAt(m_wTableAt[size_t(r)]);
 		});
-		f->addRow(m_wTable);
+		f->addWidget(m_wTable);
+		auto* csv = new QPushButton(QString::fromUtf8("Merania do CSV…"));
+		csv->setFocusPolicy(Qt::NoFocus);
+		csv->setToolTip(QString::fromUtf8("Podpery a polia všetkých vodičov uložených v tomto nástroji: súradnice, výška nad terénom, dĺžka poľa,\n"
+		                                  "previs, najnižší bod, stĺp (päta, výška)."));
+		connect(csv, &QPushButton::clicked, this, [this] { exportWireCsv(); });
+		f->addWidget(csv);
 	}
-	v->addWidget(m_wireBox);
-	m_wireBox->setVisible(wire);
+	m_measBox = section(QString::fromUtf8("Merania (podpery, previsy, CSV)"), meas, "wireMeasures", false);
+	v->addWidget(m_measBox);
+	m_measBox->setVisible(wire);
 
-	auto* gp = new QWidget;
-	auto* pf = new QFormLayout(gp);
-	pf->setContentsMargins(4, 0, 0, 0);
-	pf->setLabelAlignment(Qt::AlignRight);
-	m_stepMax = spin(0.05, 5.0, 0.5, 2, 0.05, " m",
-	                 QString::fromUtf8("Najdlhší krok. Na rovnej, čistej línii sa krok predlžuje až po túto hodnotu,\n"
-	                                   "pri strate línie sa skracuje (polovičkuje) – koniec sa nájde presne aj pri 1 m."));
-	pf->addRow(QString::fromUtf8("Krok (max):"), m_stepMax);
-	m_stepMin = spin(0.005, 0.20, 0.02, 3, 0.005, " m", QString::fromUtf8("Presnosť konca: krok sa pri hľadaní konca skracuje až po túto hodnotu."));
-	pf->addRow(QString::fromUtf8("Presnosť konca:"), m_stepMin);
-	m_half = spin(0.05, 2.0, 0.30, 2, 0.05, " m", QString::fromUtf8("Polovičná šírka rezu naprieč líniou (okolie, ktoré sa porovnáva)."));
-	pf->addRow(QString::fromUtf8("Šírka okolia ±:"), m_half);
-	m_search = spin(0.01, 0.5, 0.06, 2, 0.01, " m", QString::fromUtf8("O koľko sa môže línia posunúť do strany na jeden krok (po dlhom kroku / medzere viac)."));
-	pf->addRow(QString::fromUtf8("Posun do strany:"), m_search);
+	// ---- settings: tracing
 	m_gap = spin(0.0, 30.0, 3.0, 1, 0.5, " m",
 	             QString::fromUtf8("Prekážky a medzery do tejto dĺžky sa preskočia (auto pri obrubníku, medzera prerušovanej čiary).\n"
 	                               "Pokračuje sa len tam, kde línia za medzerou spoľahlivo sedí."));
-	pf->addRow(QString::fromUtf8("Preklenúť medzery do:"), m_gap);
-	m_conf = spin(0.30, 0.95, 0.55, 2, 0.05, "", QString::fromUtf8("Potrebná zhoda (0–1). Vyššia = opatrnejšie, skôr zastaví."));
-	pf->addRow(QString::fromUtf8("Min. zhoda:"), m_conf);
+	row(fTrace, QString::fromUtf8("Preklenúť medzery do:"), m_gap, true);
 	m_turn = spin(5, 90, 30, 0, 5, QString::fromUtf8(" °"), QString::fromUtf8("Ostrejšie zalomenie medzi krokmi = roh / iný prvok: línia tam končí."));
-	pf->addRow(QString::fromUtf8("Max. zalomenie:"), m_turn);
+	row(fTrace, QString::fromUtf8("Max. zalomenie:"), m_turn, true);
+	m_wRadius = spin(0.0, 0.2, 0.0, 3, 0.005, " m", QString::fromUtf8("Body vodiča sú najviac takto od jeho stredu. 0 = zistí sa pri kliku."));
+	m_wRadius->setSpecialValueText(QString::fromUtf8("z kliku"));
+	row(fTrace, QString::fromUtf8("Hrúbka vodiča ±:"), m_wRadius, wire);
+	m_half = spin(0.05, 2.0, 0.30, 2, 0.05, " m", QString::fromUtf8("Polovičná šírka rezu naprieč líniou (okolie, ktoré sa porovnáva)."));
+	row(fTrace, QString::fromUtf8("Šírka okolia ±:"), m_half, !wire);
+	m_search = spin(0.01, 0.5, 0.06, 2, 0.01, " m", QString::fromUtf8("O koľko sa môže línia posunúť do strany na jeden krok (po dlhom kroku / medzere viac)."));
+	row(fTrace, QString::fromUtf8("Posun do strany:"), m_search, !wire);
+	m_stepMax = spin(0.05, 5.0, 0.5, 2, 0.05, " m",
+	                 QString::fromUtf8("Najdlhší krok. Na rovnej, čistej línii sa krok predlžuje až po túto hodnotu,\n"
+	                                   "pri strate línie sa skracuje (polovičkuje) – koniec sa nájde presne aj pri 1 m.") +
+	                     (wire ? QString::fromUtf8("\nPlatí len pre doterajšie sledovanie (Pri krížení).") : QString()));
+	row(fTrace, wire ? QString::fromUtf8("Krok (max), len doterajšie:") : QString::fromUtf8("Krok (max):"), m_stepMax, true);
+	m_stepMin = spin(0.005, 0.20, 0.02, 3, 0.005, " m", QString::fromUtf8("Presnosť konca: krok sa pri hľadaní konca skracuje až po túto hodnotu."));
+	row(fTrace, QString::fromUtf8("Presnosť konca:"), m_stepMin, !wire);
+	m_conf = spin(0.30, 0.95, 0.55, 2, 0.05, "", QString::fromUtf8("Potrebná zhoda (0–1). Vyššia = opatrnejšie, skôr zastaví.") +
+	                                                 (wire ? QString::fromUtf8("\nPlatí len pre doterajšie sledovanie (Pri krížení).") : QString()));
+	row(fTrace, wire ? QString::fromUtf8("Min. zhoda, len doterajšie:") : QString::fromUtf8("Min. zhoda:"), m_conf, true);
 	m_tol = spin(0.005, 0.10, 0.015, 3, 0.005, " m", QString::fromUtf8("Profil: body bližšie ako toto k profilu naň sedia."));
-	pf->addRow(QString::fromUtf8("Tolerancia profilu:"), m_tol);
+	row(fTrace, QString::fromUtf8("Tolerancia profilu:"), m_tol, m_kind == K_LINES);
+	m_both = new QCheckBox(wire ? QString::fromUtf8("Sledovať oboma smermi od kliku") : QString::fromUtf8("Sledovať oboma smermi od kliknutí"));
+	m_both->setChecked(true);
+	row(fTrace, QString(), m_both, true);
+	m_smooth = new QCheckBox(QString::fromUtf8("Vyhladiť (šum riedkeho mračna)"));
+	m_smooth->setChecked(true);
+	m_smooth->setToolTip(QString::fromUtf8("Stanice sa vyrovnajú krivkou cez susedov (do ±1 m) – odstráni rozptyl bodov ďaleko od trajektórie.\n"
+	                                       "Poloha pozdĺž línie, konce a medzery ostanú."));
+	row(fTrace, QString(), m_smooth, true);
+	m_followEnd = new QCheckBox(QString::fromUtf8("Pri krokovaní šípkami obraz sleduje koniec línie"));
+	m_followEnd->setChecked(true);
+	m_followEnd->setToolTip(QString::fromUtf8("Po každom kroku (↑) sa pohľad posunie tak, aby bol aktívny koniec línie v strede obrazu.\n"
+	                                          "Natočenie a priblíženie ostanú; koniec je aj stredom otáčania."));
+	row(fTrace, QString(), m_followEnd, true);
+
+	// ---- settings: all the wires at once
+	m_netMin = spin(3.0, 200.0, 10.0, 0, 1.0, " m", QString::fromUtf8("Kratšie kusy sa vynechajú (hrany konštrukcií, brány). Pomocné laná pri podperách stačia o pätinu kratšie."));
+	row(fNet, QString::fromUtf8("Najkratší vodič:"), m_netMin, wire);
+	m_netHeight = spin(1.0, 30.0, 3.5, 1, 0.5, " m", QString::fromUtf8("Hľadá sa len od tejto výšky nad terénom."));
+	row(fNet, QString::fromUtf8("Od výšky nad terénom:"), m_netHeight, wire);
+	if (fNet)
+		fNet->addRow(hint(QString::fromUtf8("Ak sa medzi vodičmi objavia hrany konštrukcií, zvýš dĺžku. Ak chýbajú krátke kusy, zníž ju.")));
+
+	// ---- settings: what is saved
+	m_wAbove = new QCheckBox(QString::fromUtf8("K troleju aj nosné lano nad ním"));
+	m_wAbove->setToolTip(QString::fromUtf8("Nad kliknutým vodičom (0,3–2,5 m) sa hľadá ďalší vodič – nosné lano reťazovky.\n"
+	                                       "Ak sa nájde, kliknutý vodič sa uloží ako TROLEJ a lano ako NOSNE_LANO.\n"
+	                                       "Lano môže byť aj bokom (do 1,5 m); z viacerých vodičov nad ním sa vyberie ten s vešiakmi.\n"
+	                                       "Kláves L a klik na lano = nosné lano určené ručne."));
+	row(fSave, QString(), m_wAbove, wire);
+	m_wDroppers = new QCheckBox(QString::fromUtf8("Vešiaky medzi trolejom a nosným lanom"));
+	m_wDroppers->setToolTip(QString::fromUtf8("Vešiaky medzi trolejom a nosným lanom (vrstva VESIAKY) – zvislé aj šikmé, ako sú v mračne;\n"
+	                                          "dĺžka a sklon idú aj do CSV."));
+	connect(m_wAbove, &QCheckBox::toggled, m_wDroppers, &QWidget::setEnabled);
+	row(fSave, QString(), m_wDroppers, wire);
+	m_wPoles = new QCheckBox(QString::fromUtf8("Stĺpy a portály pri podperách"));
+	m_wPoles->setToolTip(QString::fromUtf8("V každej podpere vodiča (zlom v pôdoryse – cik-cak troleja, rohový stĺp – alebo najvyššie miesto\n"
+	                                       "medzi dvoma previsami) sa hľadá stĺp / noha portálu: zvislá konštrukcia od terénu takmer po vodič.\n"
+	                                       "Uloží sa ako zvislá čiara päta → vrch (vrstva STLPY) s výškou a šírkou; ten istý stĺp len raz."));
+	row(fSave, QString(), m_wPoles, wire);
+	m_wReach = spin(2, 30, 12, 1, 1, " m", QString::fromUtf8("Ako ďaleko od vodiča (v pôdoryse) môže stáť jeho stĺp (pri viacerých koľajach aj 10 m a viac)."));
+	row(fSave, QString::fromUtf8("Stĺp najďalej od vodiča:"), m_wReach, wire);
+	connect(m_wPoles, &QCheckBox::toggled, m_wReach, &QWidget::setEnabled);
+	m_wHeight = new QCheckBox(QString::fromUtf8("Výška nad terénom (podpery, najnižšie body polí)"));
+	m_wHeight->setToolTip(QString::fromUtf8("Pod vodičom sa nájde najnižší bod (stĺpec ±25 cm) – výška vodiča nad terénom / koľajou."));
+	row(fSave, QString(), m_wHeight, wire);
+	m_wOut = new QComboBox;
+	m_wOut->addItem(QString::fromUtf8("Zjednodušená (čo najmenej vrcholov)"));
+	m_wOut->addItem(QString::fromUtf8("Vrchol každých …"));
+	m_wOut->addItem(QString::fromUtf8("Všetky stanice (bez zjednodušenia)"));
+	m_wOut->setToolTip(QString::fromUtf8("Ako sa vodič uloží (3D okno, DXF, DGN).\n"
+	                                     "Zjednodušená: zo staníc sa odstráni šum a vrchol ostane len tam, kde by čiara inak ušla zo skutočného tvaru\n"
+	                                     "vodiča o viac ako toleranciu – v polohe aj vo výške. Pri 1 cm je to typicky vrchol na 4 až 12 m.\n"
+	                                     "Podpery, ručné vrcholy a najnižší bod poľa ostanú vždy."));
+	row(fSave, QString::fromUtf8("Čiara vodiča:"), m_wOut, wire);
+	m_wTol = spin(0.002, 0.20, 0.01, 3, 0.005, " m", QString::fromUtf8("O koľko sa smie uložená čiara líšiť od skutočného tvaru vodiča. Väčšia = menej vrcholov."));
+	row(fSave, QString::fromUtf8("Tolerancia čiary:"), m_wTol, wire);
+	m_wSpacing = spin(0.5, 50.0, 5.0, 1, 0.5, " m", QString::fromUtf8("Vzdialenosť vrcholov vodiča pri „Vrchol každých …“."));
+	row(fSave, QString::fromUtf8("Vrchol každých:"), m_wSpacing, wire);
+	connect(m_wOut, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int i) {
+		m_wSpacing->setEnabled(i == 1);
+		m_wTol->setEnabled(i == 0);
+	});
 	m_align = new QComboBox;
 	m_align->addItem(QString::fromUtf8("Všetky stanice"));
 	m_align->addItem(QString::fromUtf8("Zjednodušiť (tolerancia v polohe / výške)"));
@@ -525,111 +671,64 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	                                      "Všetky stanice – každý nameraný bod.\n"
 	                                      "Zjednodušiť – vrchol ostane len tam, kde by línia inak ušla o viac ako toleranciu v polohe alebo vo výške;\n"
 	                                      "ručné vrcholy a konce kusov ostanú vždy.\n"
-	                                      "Priamky – vrcholy len na zlomoch; Priamky a oblúky – krivky ako oblúky (v DXF ARC / bulge).\n"
-	                                      "Stanice sa pri zjednodušení uložia aj tak, ako skrytý objekt (neexportuje sa)."));
-	pf->addRow(QString::fromUtf8("Uložiť ako:"), m_align);
+	                                      "Priamky – vrcholy len na zlomoch; Priamky a oblúky – krivky ako oblúky (v DXF ARC / bulge)."));
+	row(fSave, QString::fromUtf8("Uložiť ako:"), m_align, !wire);
 	m_simplify = spin(0.002, 0.10, 0.02, 3, 0.005, " m", QString::fromUtf8("Ako ďaleko (v pôdoryse) môže byť stanica od uloženej línie."));
-	pf->addRow(QString::fromUtf8("Tolerancia v polohe:"), m_simplify);
+	row(fSave, QString::fromUtf8("Tolerancia v polohe:"), m_simplify, !wire);
 	m_simplifyV = spin(0.002, 0.10, 0.01, 3, 0.005, " m", QString::fromUtf8("Ako ďaleko (vo výške) môže byť stanica od uloženej línie – pri „Zjednodušiť“."));
-	pf->addRow(QString::fromUtf8("Tolerancia vo výške:"), m_simplifyV);
-	m_both = new QCheckBox(QString::fromUtf8("Oba smery od kliknutí"));
-	m_both->setChecked(true);
-	pf->addRow(m_both);
+	row(fSave, QString::fromUtf8("Tolerancia vo výške:"), m_simplifyV, !wire);
 	m_pieces = new QCheckBox(QString::fromUtf8("Medzery = samostatné kusy (prerušovaná čiara)"));
 	m_pieces->setToolTip(QString::fromUtf8("Zapnuté: za medzerou začne nový kus (čiarky prerušovanej čiary).\nVypnuté: medzera sa premostí rovnou čiarou."));
-	pf->addRow(m_pieces);
-	m_seedSec = new QCheckBox(QString::fromUtf8("Seed v dvoch rezoch (presná hrana)"));
-	m_seedSec->setToolTip(QString::fromUtf8("Po druhom kliku sa otvoria priečne rezy pri oboch klikoch vedľa seba; v každom klikni presne\n"
-	                                        "sledovaný bod (päta / vrch obrubníka, jedna z dvoch súbežných čiar...)."));
-	pf->addRow(m_seedSec);
-	m_stepCount = spin(1, 50, 3, 0, 1, QString::fromUtf8(" staníc"), QString::fromUtf8("Koľko staníc pridá jedna šípka ↑ v režime Krokovanie."));
-	pf->addRow(QString::fromUtf8("Krokovanie po:"), m_stepCount);
-	m_followEnd = new QCheckBox(QString::fromUtf8("Pri krokovaní obraz sleduje koniec línie"));
-	m_followEnd->setChecked(true);
-	m_followEnd->setToolTip(QString::fromUtf8("Po každom kroku (↑) sa pohľad posunie tak, aby bol aktívny koniec línie v strede obrazu.\n"
-	                                          "Natočenie a priblíženie ostanú; koniec je aj stredom otáčania."));
-	pf->addRow(m_followEnd);
-	m_smooth = new QCheckBox(QString::fromUtf8("Vyhladiť (šum riedkeho mračna)"));
-	m_smooth->setChecked(true);
-	m_smooth->setToolTip(QString::fromUtf8("Stanice sa vyrovnajú krivkou cez susedov (do ±1 m) – odstráni rozptyl bodov ďaleko od trajektórie.\n"
-	                                       "Poloha pozdĺž línie, konce a medzery ostanú."));
-	pf->addRow(m_smooth);
-	v->addWidget(section(QString::fromUtf8("Parametre (v metroch)"), gp, "params", true));
+	row(fSave, QString(), m_pieces, !wire);
+	m_keepSt = new QCheckBox(QString::fromUtf8("Uložiť aj všetky namerané stanice (skrytá čiara)"));
+	m_keepSt->setToolTip(QString::fromUtf8("Stanice sa uložia vedľa výsledku ako skrytý objekt vo vrstve STANICE. Export pluginov ich vynechá,\n"
+	                                       "ale uloženie celej skupiny priamo z CloudCompare ich môže zapísať tiež."));
+	row(fSave, QString(), m_keepSt, true);
 
+	// ---- settings: the properties of the cloud
 	auto* gc = new QWidget;
-	auto* cl = new QVBoxLayout(gc);
-	cl->setContentsMargins(4, 0, 0, 0);
-	auto* crow = new QHBoxLayout;
-	const char* cueLabels[v2::CUE_COUNT] = {"tvar", "sklon (normály)", "intenzita", "farba"};
-	for (int c = 0; c < v2::CUE_COUNT; ++c)
 	{
-		m_cue[c] = new QCheckBox(QString::fromUtf8(cueLabels[c]));
-		m_cue[c]->setChecked(true);
-		const ccColor::Rgb& k = kCueColor[c];
-		m_cue[c]->setStyleSheet(QString("QCheckBox { color: rgb(%1,%2,%3); font-weight: bold; }").arg(int(k.r) * 3 / 4).arg(int(k.g) * 3 / 4).arg(int(k.b) * 3 / 4));
-		crow->addWidget(m_cue[c]);
-		if (marking && (c == v2::CUE_SHAPE || c == v2::CUE_SLOPE))
-			m_cue[c]->setVisible(false); // paint has no shape
-	}
-	cl->addLayout(crow);
-	auto* irow = new QHBoxLayout;
-	irow->addWidget(new QLabel(QString::fromUtf8("Intenzita z poľa:")));
-	m_intField = new QComboBox;
-	irow->addWidget(m_intField, 1);
-	cl->addLayout(irow);
-	cl->addWidget(hint(QString::fromUtf8("V každom bode sa váži, ktorá vlastnosť líniu najlepšie určuje (výrazné maximum, zhoda s ostatnými, "
-	                                     "šum pri učení). Body náhľadu sú zafarbené podľa vlastnosti, ktorá tam viedla.")));
-	{
-		QWidget* cuesBox = section(QString::fromUtf8("Vlastnosti mračna"), gc, "cues", false);
-		v->addWidget(cuesBox);
-		cuesBox->setVisible(!wire);
-	}
-	if (wire)
-	{
-		// a wire has its own measure: no section width, cues, straightening, dashed pieces, section seed
-		for (QWidget* w : std::initializer_list<QWidget*>{m_stepMin, m_half, m_search, m_tol, m_align, m_simplify, m_simplifyV, m_pieces, m_seedSec})
+		auto* cl = new QVBoxLayout(gc);
+		auto* crow = new QHBoxLayout;
+		const char* cueLabels[v2::CUE_COUNT] = {"tvar", "sklon (normály)", "intenzita", "farba"};
+		for (int c = 0; c < v2::CUE_COUNT; ++c)
 		{
-			if (QWidget* l = pf->labelForField(w))
-				l->setVisible(false);
-			w->setVisible(false);
+			m_cue[c] = new QCheckBox(QString::fromUtf8(cueLabels[c]));
+			m_cue[c]->setChecked(true);
+			const ccColor::Rgb& k = kCueColor[c];
+			m_cue[c]->setStyleSheet(QString("QCheckBox { color: rgb(%1,%2,%3); font-weight: bold; }").arg(int(k.r) * 3 / 4).arg(int(k.g) * 3 / 4).arg(int(k.b) * 3 / 4));
+			crow->addWidget(m_cue[c]);
+			if (marking && (c == v2::CUE_SHAPE || c == v2::CUE_SLOPE))
+				m_cue[c]->setVisible(false); // paint has no shape
 		}
+		crow->addStretch();
+		cl->addLayout(crow);
+		auto* irow = new QHBoxLayout;
+		irow->addWidget(new QLabel(QString::fromUtf8("Intenzita z poľa:")));
+		m_intField = new QComboBox;
+		irow->addWidget(m_intField, 1);
+		cl->addLayout(irow);
+		cl->addWidget(hint(QString::fromUtf8("V každom bode sa váži, ktorá vlastnosť líniu najlepšie určuje (výrazné maximum, zhoda s ostatnými, "
+		                                     "šum pri učení). Body náhľadu sú zafarbené podľa vlastnosti, ktorá tam viedla.")));
+		cl->addStretch();
 	}
-
-	m_info = new QLabel;
-	m_info->setWordWrap(true);
-	m_info->setTextFormat(Qt::RichText);
-	m_info->setMinimumWidth(330);
-	m_result = new QLabel;
-	m_result->setWordWrap(true);
-	m_result->setTextFormat(Qt::RichText);
 	if (wire)
 	{
-		// the wires have a long panel: what to do next must be seen without scrolling
-		v->insertWidget(3, m_info);
-		v->insertWidget(4, m_result);
+		gc->setParent(m_settings);
+		gc->hide();
 	}
 	else
+		tabs->addTab(gc, QString::fromUtf8("Vlastnosti mračna"));
 	{
-		v->addWidget(m_info);
-		v->addWidget(m_result);
+		auto* box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+		box->button(QDialogButtonBox::Ok)->setText(QString::fromUtf8("Použiť"));
+		box->button(QDialogButtonBox::Cancel)->setText(QString::fromUtf8("Zrušiť"));
+		auto* def = box->addButton(QString::fromUtf8("Predvolené hodnoty"), QDialogButtonBox::ResetRole);
+		connect(box, &QDialogButtonBox::accepted, m_settings, &QDialog::accept);
+		connect(box, &QDialogButtonBox::rejected, m_settings, &QDialog::reject);
+		connect(def, &QPushButton::clicked, this, [this] { loadSettings(true); });
+		sv->addWidget(box);
 	}
-
-	auto* br = new QHBoxLayout;
-	auto* bOk = new QPushButton(QString::fromUtf8("Uložiť (Enter)"));
-	auto* bNo = new QPushButton(QString::fromUtf8("Zahodiť (Esc)"));
-	auto* bUndo = new QPushButton(QString::fromUtf8("Späť (⌫)"));
-	auto* bClose = new QPushButton(QString::fromUtf8("Zavrieť"));
-	br->addWidget(bOk), br->addWidget(bNo), br->addWidget(bUndo), br->addStretch(), br->addWidget(bClose);
-	v->addLayout(br);
-	v->addWidget(hint(wire ? QString::fromUtf8("Klik na vodič → sleduje sa oboma smermi cez podpery. Klik na iný vodič = tento sa uloží a sleduje sa ten. "
-	                                           "Klik pred koncom vodiča = pokračovať odtiaľ, klik na zle sledované miesto = oprava. Enter = uložiť, "
-	                                           "Esc = zahodiť, Backspace = späť, medzerník = pauza (kliky nesledujú).")
-	                       : QString::fromUtf8("2 kliky na líniu (smer = od 1. k 2.) → sleduje sa. Klik za koncom = pokračovať (len ak tam línia sedí). "
-	                                           "Enter = uložiť, Esc = zahodiť, Backspace = späť, medzerník = pauza (kliky nesledujú).")));
-	connect(bOk, &QPushButton::clicked, this, [this]() { onShortcut(Qt::Key_Return); });
-	connect(bNo, &QPushButton::clicked, this, [this]() { onShortcut(Qt::Key_Escape); });
-	connect(bUndo, &QPushButton::clicked, this, [this]() { onShortcut(Qt::Key_Backspace); });
-	connect(bClose, &QPushButton::clicked, this, [this]() { stop(true); });
 
 	m_scroll = new QScrollArea;
 	m_scroll->setWidget(m_content);
@@ -638,6 +737,8 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	auto* outer = new QVBoxLayout(this);
 	outer->setContentsMargins(0, 0, 0, 0);
 	outer->addWidget(m_scroll);
+
+	connect(m_wForks, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { updateUi(); });
 
 	connect(m_what, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
 		updateUi();
@@ -675,8 +776,12 @@ void TraceV2Tool::fitPanel()
 {
 	if (!m_content || !m_scroll)
 		return;
-	m_content->adjustSize();
-	const QSize want = m_content->sizeHint();
+	m_content->ensurePolished();
+	if (m_content->layout())
+		m_content->layout()->activate();
+	QSize want = m_content->sizeHint().expandedTo(m_content->minimumSizeHint());
+	if (QLayout* l = m_content->layout(); l && l->hasHeightForWidth())
+		want.setHeight(l->totalHeightForWidth(want.width())); // the wrapped text as high as it really is
 	int maxH = 4000;
 	if (m_associatedWin)
 		maxH = std::max(200, m_associatedWin->qtHeight() - 16);
@@ -692,7 +797,12 @@ void TraceV2Tool::updateUi()
 	const int w = what();
 	m_profileBox->setVisible(w == W_PROFILE);
 	m_markBox->setVisible(m_kind == K_MARKING);
-	m_wireBox->setVisible(m_kind == K_WIRE);
+	// a wire followed with the long memory has no step and no agreement of its own
+	const bool stepped = m_kind != K_WIRE || m_wForks->currentIndex() != 0;
+	m_stepMax->setEnabled(stepped);
+	m_conf->setEnabled(stepped);
+	m_wDroppers->setEnabled(m_wAbove->isChecked());
+	m_wReach->setEnabled(m_wPoles->isChecked());
 	m_seedSec->setEnabled(w != W_PROFILE);
 	m_tol->setEnabled(w == W_PROFILE);
 	for (int c = 0; c < v2::CUE_COUNT; ++c)
@@ -700,10 +810,30 @@ void TraceV2Tool::updateUi()
 	m_intField->setEnabled(w != W_PROFILE);
 }
 
-void TraceV2Tool::loadSettings()
+void TraceV2Tool::openSettings()
+{
+	// modal: the keys of the tool do not take the digits and the Enter typed here
+	saveSettings();
+	// beside the panel, not over it
+	m_settings->adjustSize();
+	const QPoint at = mapToGlobal(QPoint(0, 0));
+	if (at.x() - m_settings->width() - 24 > 0)
+		m_settings->move(at.x() - m_settings->width() - 24, at.y());
+	if (m_settings->exec() == QDialog::Accepted)
+		saveSettings();
+	else
+		loadSettings();
+	updateUi();
+	setInfo(m_info->text());
+}
+
+void TraceV2Tool::loadSettings(bool defaults)
 {
 	QSettings s;
-	s.beginGroup(settingsGroup());
+	// the defaults: a group nothing is ever written to; what is chosen in the panel itself stays
+	const int keep[] = {m_what->currentIndex(), m_wForks->currentIndex(), m_profileOut->currentIndex(), m_markOut->currentIndex(), int(m_stepCount->value()),
+	                    m_seedSec->isChecked() ? 1 : 0};
+	s.beginGroup(defaults ? QStringLiteral("qSlamTraceV2Defaults") : settingsGroup());
 	const bool marking = m_kind == K_MARKING;
 	const bool wire = m_kind == K_WIRE;
 	const int wi = m_what->findData(s.value("what", marking ? int(W_MARKING) : wire ? int(W_WIRE) : int(W_AUTO)).toInt());
@@ -724,7 +854,11 @@ void TraceV2Tool::loadSettings()
 	m_wForks->setCurrentIndex(std::clamp(s.value("wireCrossing", 0).toInt(), 0, 2));
 	m_netMin->setValue(s.value("netMinLength", 10.0).toDouble());
 	m_netHeight->setValue(s.value("netMinHeight", 3.5).toDouble());
-	m_wOut->setCurrentIndex(std::clamp(s.value("wireOut", 0).toInt(), 0, 2));
+	// a new key: all the stations chosen earlier (to get round the noise) would keep the many vertices
+	m_wOut->setCurrentIndex(std::clamp(s.value("wireLine", 0).toInt(), 0, 2));
+	m_wTol->setValue(s.value("wireTol", 0.01).toDouble());
+	m_wTol->setEnabled(m_wOut->currentIndex() == 0);
+	m_keepSt->setChecked(s.value("keepStations", false).toBool());
 	m_wSpacing->setValue(s.value("wireSpacing", 5.0).toDouble());
 	m_wSpacing->setEnabled(m_wOut->currentIndex() == 1);
 	m_tol->setValue(s.value("tol", 0.015).toDouble());
@@ -743,6 +877,15 @@ void TraceV2Tool::loadSettings()
 	const int cues = s.value("cues", 0xF).toInt();
 	for (int c = 0; c < v2::CUE_COUNT; ++c)
 		m_cue[c]->setChecked(cues & (1 << c));
+	if (defaults)
+	{
+		m_what->setCurrentIndex(keep[0]);
+		m_wForks->setCurrentIndex(keep[1]);
+		m_profileOut->setCurrentIndex(keep[2]);
+		m_markOut->setCurrentIndex(keep[3]);
+		m_stepCount->setValue(keep[4]);
+		m_seedSec->setChecked(keep[5] != 0);
+	}
 }
 
 void TraceV2Tool::saveSettings() const
@@ -766,7 +909,9 @@ void TraceV2Tool::saveSettings() const
 	s.setValue("wireCrossing", m_wForks->currentIndex());
 	s.setValue("netMinLength", m_netMin->value());
 	s.setValue("netMinHeight", m_netHeight->value());
-	s.setValue("wireOut", m_wOut->currentIndex());
+	s.setValue("wireLine", m_wOut->currentIndex());
+	s.setValue("wireTol", m_wTol->value());
+	s.setValue("keepStations", m_keepSt->isChecked());
 	s.setValue("wireSpacing", m_wSpacing->value());
 	s.setValue("tol", m_tol->value());
 	s.setValue("alignTol", m_simplify->value());
@@ -930,11 +1075,12 @@ bool TraceV2Tool::start()
 	fillProfiles();
 	m_stage = m_cur.active ? 2 : 0;
 	const bool hasI = m_intField->currentIndex() > 0, hasC = m_cloud->hasColors();
-	setInfo(QString::fromUtf8("Mračno <b>%1</b>: %2, %3.<br>%4")
-	            .arg(m_cloud->getName())
-	            .arg(hasI ? QString::fromUtf8("intenzita „%1“").arg(m_intField->currentText()) : QString::fromUtf8("<i>bez intenzity</i>"))
-	            .arg(hasC ? QString::fromUtf8("farby") : QString::fromUtf8("<i>bez farieb</i>"))
-	            .arg(m_kind == K_WIRE ? QString::fromUtf8("Klikni na <b>vodič</b> (trolej, lano, vodič vedenia).") : QString::fromUtf8("Klikni <b>prvý bod</b> na línii.")));
+	QString from;
+	if (m_kind != K_WIRE)
+		from = QString::fromUtf8("<br><span style='color:#606060'>Mračno: %1, %2.</span>")
+		           .arg(hasI ? QString::fromUtf8("intenzita „%1“").arg(m_intField->currentText()) : QString::fromUtf8("bez intenzity"))
+		           .arg(hasC ? QString::fromUtf8("farby") : QString::fromUtf8("bez farieb"));
+	setInfo(startHint() + from);
 	showPreview();
 	const bool ok = ccOverlayDialog::start();
 	{
@@ -1016,8 +1162,7 @@ void TraceV2Tool::setPaused(bool paused)
 		m_infoBeforePause = m_info->text();
 	m_paused = paused;
 	slamkit::pauseMessage(m_associatedWin, paused);
-	setInfo(paused ? QString::fromUtf8("<b>Pauza</b> – kliky do mračna nič nesledujú (otáčaj, posúvaj, dvojklik = stred otáčania). "
-	                                    "<b>Medzerník</b> = pokračovať.")
+	setInfo(paused ? QString::fromUtf8("<b>Pauza</b> – kliky do mračna nič nesledujú. Otáčaj, posúvaj, dvojklik = stred otáčania.")
 	               : m_infoBeforePause);
 }
 
@@ -1036,6 +1181,8 @@ void TraceV2Tool::onClick(int x, int y)
 
 void TraceV2Tool::handlePoint(const Vertex& P)
 {
+	if (m_busy)
+		return; // the cloud is being read by the search
 	if (m_net.active)
 	{
 		netClick(P);
@@ -1119,6 +1266,8 @@ void TraceV2Tool::handlePoint(const Vertex& P)
 
 void TraceV2Tool::onShortcut(int key)
 {
+	if (m_busy)
+		return;
 	if (key == Qt::Key_Space)
 	{
 		setPaused(!m_paused);
@@ -1158,7 +1307,7 @@ void TraceV2Tool::onShortcut(int key)
 		if (m_cur.active || m_stage == 1)
 		{
 			discard();
-			setInfo(m_kind == K_WIRE ? QString::fromUtf8("Zahodené. Klikni na <b>vodič</b>.") : QString::fromUtf8("Zahodené. Klikni <b>prvý bod</b> na línii."));
+			setInfo(QString::fromUtf8("Zahodené. ") + startHint());
 		}
 		else
 			stop(true);
@@ -1432,24 +1581,26 @@ void refreshLine(v2::Result& R)
 }
 } // namespace
 
+QString TraceV2Tool::startHint() const
+{
+	return m_kind == K_WIRE ? QString::fromUtf8("Klikni na <b>vodič</b> v mračne, alebo nechaj <b>Nájsť všetky vodiče</b>.")
+	                        : QString::fromUtf8("Klikni <b>prvý bod</b> na línii, potom druhý v smere sledovania.");
+}
+
 QString TraceV2Tool::modeHint() const
 {
 	switch (m_editMode)
 	{
 	case 1:
-		return QString::fromUtf8("Krokovanie od <b>%2</b> konca: <b>↑</b> = ďalších %1 staníc, <b>↓</b> = vráť vrchol, <b>Tab</b> alebo klik pri konci = druhý koniec")
-		    .arg(int(m_stepCount->value()))
-		    .arg(m_activeFront ? QString::fromUtf8("predného") : QString::fromUtf8("zadného"));
+		return QString::fromUtf8("<b>Poloauto</b>, %1 koniec: <b>↑</b> = krok ďalej, <b>↓</b> = krok späť, klik na správne miesto = oprava.")
+		    .arg(m_activeFront ? QString::fromUtf8("predný") : QString::fromUtf8("zadný"));
 	case 2:
-		return QString::fromUtf8("Manuál: klik = vrchol (nesleduje sa), <b>↓</b> = vráť vrchol, <b>A</b> / <b>K</b> = späť na sledovanie");
+		return QString::fromUtf8("<b>Manuál</b>: každý klik pridá bod, nič sa nesleduje.");
 	case 3:
-		return m_sel < 0 ? QString::fromUtf8("Úpravy: klik na vrchol = vyber ho (<b>←</b> <b>→</b> susedný, <b>N</b> = ďalší neistý úsek)")
-		                 : QString::fromUtf8("Úpravy – vybraný vrchol %1: klik = presuň sem, <b>Delete</b> = zmaž, <b>S</b> = rozdeľ, <b>X</b> = zmaž kus, "
-		                                     "%2<b>Esc</b> = zruš výber")
-		                       .arg(m_sel + 1)
-		                       .arg(m_cur.wire ? QString::fromUtf8("<b>P</b> = podpera tu / nie, ") : QString());
+		return m_sel < 0 ? QString::fromUtf8("<b>Úpravy</b>: klikni na vrchol, ktorý chceš zmeniť.")
+		                 : QString::fromUtf8("<b>Úpravy</b>, vrchol %1: klik do mračna = presunúť ho tam.").arg(m_sel + 1);
 	default:
-		return QString::fromUtf8("Auto: klik za koncom = pokračovať, klik na zlé miesto = oprava, <b>↑</b> = sleduj ďalej");
+		return QString::fromUtf8("<b>Auto</b>: klik za koncom = pokračovať, klik na správne miesto = oprava.");
 	}
 }
 
@@ -1460,7 +1611,8 @@ void TraceV2Tool::setEditMode(int m)
 		m_sel = -1;
 	if (m_modeGroup && m_modeGroup->button(m_editMode))
 		m_modeGroup->button(m_editMode)->setChecked(true);
-	setInfo((m_cur.active ? summary() + "<br>" : QString()) + modeHint());
+	m_stepRow->setVisible(m_editMode == 1);
+	setInfo((m_cur.active ? summary() : startHint()) + "<br>" + modeHint());
 }
 
 void TraceV2Tool::addManualVertex(const Vertex& P)
@@ -1905,7 +2057,7 @@ std::vector<Vertex> TraceV2Tool::wireDrawnOf(const std::vector<v2::Station>& st)
 			L.push_back(s.pos);
 		return L;
 	}
-	return v2::wireDrawn(st, wireShapeCur(st), m_wOut->currentIndex(), 0.01, m_wSpacing->value());
+	return v2::wireDrawn(st, wireShapeCur(st), m_wOut->currentIndex(), m_wTol->value(), m_wSpacing->value());
 }
 
 void TraceV2Tool::zoomAt(const Vertex& P, double m)
@@ -2009,22 +2161,9 @@ void TraceV2Tool::showFork(bool atFront)
 	}
 	m_forkOn = true;
 	showPreview();
-	QString list;
-	auto turn = [](double d) {
-		return std::fabs(d) < 1.0 ? QString::fromUtf8("rovno") : QString::fromUtf8("%1 %2°").arg(d > 0 ? QString::fromUtf8("vľavo") : QString::fromUtf8("vpravo")).arg(std::fabs(d), 0, 'f', 1);
-	};
-	static const char* colName[] = {"zelená", "modrá", "fialová"};
-	for (size_t i = 0; i < m_fork.branches.size() && i < 3; ++i)
-		list += QString::fromUtf8("<br><b>%1</b> = vetva %1 (%2, %3, výška %4%5 cm)")
-		            .arg(i + 1)
-		            .arg(QString::fromUtf8(colName[i]))
-		            .arg(turn(m_fork.branches[i].turnDeg))
-		            .arg(m_fork.branches[i].rise >= 0 ? "+" : "")
-		            .arg(100.0 * m_fork.branches[i].rise, 0, 'f', 0);
-	if (m_fork.branches.size() >= 2)
-		list += QString::fromUtf8("<br><b>4</b> = obe (vetva 2 ako odbočka)<br><b>5</b> = stredom, kým idú spolu, potom vetvou 1");
-	setInfo(summary() + QString::fromUtf8("<br><b>%1</b>%2:").arg(kind).arg(m_fork.branches.size() >= 2 ? QString::fromUtf8(" pod uhlom %1°").arg(m_fork.angleDeg, 0, 'f', 1) : QString()) +
-	        list + QString::fromUtf8("<br>Esc = zastaviť tu."));
+	setInfo(summary() + QString::fromUtf8("<br><b>%1</b>%2. <b>Kadiaľ ďalej?</b>")
+	                        .arg(kind)
+	                        .arg(m_fork.branches.size() >= 2 ? QString::fromUtf8(" pod uhlom %1°").arg(m_fork.angleDeg, 0, 'f', 1) : QString()));
 }
 
 void TraceV2Tool::takeFork(int i)
@@ -2109,6 +2248,9 @@ void TraceV2Tool::findAllWires()
 	const bool smooth = m_smooth->isChecked();
 	v2::WireNet found;
 	QString error;
+	if (m_busy)
+		return;
+	m_busy = true;
 	const bool ok = slamkit::runWithProgress(
 	    m_app ? m_app->getMainWindow() : nullptr, QString::fromUtf8("Hľadanie všetkých vodičov"),
 	    [&](const slamkit::Progress& progress) {
@@ -2119,6 +2261,7 @@ void TraceV2Tool::findAllWires()
 				    v2::smoothStations(w.st);
 	    },
 	    error);
+	m_busy = false;
 	if (!ok)
 	{
 		setInfo(error.isEmpty() ? QString::fromUtf8("Hľadanie zrušené.") : QString::fromUtf8("<font color='#c03030'>%1</font>").arg(error));
@@ -2126,7 +2269,7 @@ void TraceV2Tool::findAllWires()
 	}
 	if (found.wires.empty())
 	{
-		setInfo(QString::fromUtf8("<b>Nenašiel sa žiadny vodič</b> dlhší ako %1 m vo výške nad %2 m. Skús kratšiu dĺžku alebo klikni na vodič.")
+		setInfo(QString::fromUtf8("<b>Nenašiel sa žiadny vodič</b> dlhší ako %1 m vo výške nad %2 m. Zmeň to v Nastaveniach alebo klikni na vodič.")
 		            .arg(np.minLength, 0, 'f', 0)
 		            .arg(np.minHeight, 0, 'f', 1));
 		return;
@@ -2336,7 +2479,7 @@ bool TraceV2Tool::netKey(int key)
 			m_net = Net();
 			m_netUndo.clear();
 			showPreview();
-			setInfo(QString::fromUtf8("Zahodené. Klikni na <b>vodič</b>."));
+			setInfo(QString::fromUtf8("Zahodené. ") + startHint());
 		}
 		return true;
 	}
@@ -2426,18 +2569,16 @@ void TraceV2Tool::netChanged(const QString& msg)
 	if (m_netSel >= 0)
 	{
 		const v2::NetWire& w = m_net.wires[size_t(m_netSel)];
-		html += QString::fromUtf8("<br>Vybraný: <b>%1</b>, %2 m%3%4<br><b>X</b> = %5, <b>T</b> = iný druh, <b>S</b> = rozdeliť v mieste kliku, <b>J</b> = spojiť s iným")
+		html += QString::fromUtf8("<br>Vybraný: <b>%1</b>, %2 m%3%4")
 		            .arg(netKindName(w.kind))
 		            .arg(w.length, 0, 'f', 1)
 		            .arg(w.droppers.empty() ? QString() : QString::fromUtf8(", vešiakov %1").arg(w.droppers.size()))
-		            .arg(m_net.on[size_t(m_netSel)] ? QString() : QString::fromUtf8(" (vynechaný)"))
-		            .arg(m_net.on[size_t(m_netSel)] ? QString::fromUtf8("vynechať") : QString::fromUtf8("vrátiť"));
+		            .arg(m_net.on[size_t(m_netSel)] ? QString() : QString::fromUtf8(" (vynechaný)"));
 	}
 	else
-		html += QString::fromUtf8("<br>Klik na vodič = vybrať (vynechať, zmeniť druh, rozdeliť, spojiť), klik na nenájdený vodič = pridať.");
+		html += QString::fromUtf8("<br>Klik na vodič = vybrať a upraviť, klik na nenájdený vodič = pridať.");
 	if (!msg.isEmpty())
 		html += "<br>" + msg;
-	html += QString::fromUtf8("<br><b>Enter</b> = uložiť všetky, <b>Esc</b> = zahodiť, <b>Backspace</b> = späť.");
 	setInfo(html);
 }
 
@@ -2498,6 +2639,7 @@ void TraceV2Tool::netSave()
 		access.n = m_cloud->size();
 		const double reach = m_wReach->value();
 		QString error;
+		m_busy = true;
 		const bool ok = slamkit::runWithProgress(
 		    m_app ? m_app->getMainWindow() : nullptr, QString::fromUtf8("Stĺpy a brány vodičov"),
 		    [&](const slamkit::Progress& progress) {
@@ -2537,6 +2679,7 @@ void TraceV2Tool::netSave()
 				    throw slamkit::Cancelled{};
 		    },
 		    error);
+		m_busy = false;
 		if (!ok)
 		{
 			netChanged(error.isEmpty() ? QString::fromUtf8("Ukladanie zrušené, nič sa neuložilo.")
@@ -2553,6 +2696,7 @@ void TraceV2Tool::netSave()
 	all.poles = m_polesDone.size();
 	all.rows = int(m_wireRows.size());
 	const size_t before = m_done.size();
+	int vertices = 0;
 	setInfo(report + QString::fromUtf8("<br>Ukladám…"));
 	m_info->repaint();
 	for (size_t w : todo)
@@ -2575,13 +2719,14 @@ void TraceV2Tool::netSave()
 		m_cur = C;
 		m_stage = 2;
 		commit();
+		vertices += m_outVerts;
 	}
 	for (size_t i = before; i < m_done.size(); ++i)
 		all.ids.insert(all.ids.end(), m_done[i].ids.begin(), m_done[i].ids.end());
 	m_done.resize(before);
 	if (!all.ids.empty())
 		m_done.push_back(all);
-	setInfo(report + QString::fromUtf8("<br><b>Uložené.</b> Backspace = odstrániť všetky naraz. Merania: „Merania do CSV…“."));
+	setInfo(report + QString::fromUtf8("<br><b>Uložené</b>, spolu %1 vrcholov. Tabuľka a CSV sú dole v časti Merania.").arg(vertices));
 }
 
 ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
@@ -2693,7 +2838,7 @@ ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
 					pl->setMetaData(it.key(), it.value());
 				parent->addChild(pl);
 			}
-			if (m_wOut->currentIndex() != 2)
+			if (m_wOut->currentIndex() != 2 && m_keepSt->isChecked())
 				if (ccPolyline* pl = makePolyline(raw, false, QString::fromUtf8("%1 – stanice (%2) – skryté, neexportujú sa").arg(base).arg(raw.size()),
 				                                  ccColor::Rgba(150, 150, 150, 255), "STANICE", *m_cloud))
 				{
@@ -2996,7 +3141,7 @@ ccHObject* TraceV2Tool::commitWire(QString& layer, QString& report)
 	if (!m_cur.extraTxt.isEmpty())
 		txt << m_cur.extraTxt;
 	QApplication::restoreOverrideCursor();
-	report = txt.join(", ") + QString::fromUtf8(" (tabuľka nižšie, merania: „Merania do CSV…“)");
+	report = txt.join(", ") + QString::fromUtf8("");
 	return holder;
 }
 
@@ -3260,23 +3405,11 @@ void TraceV2Tool::showCorners()
 	if (m_corners.empty())
 	{
 		setInfo(summary() + QString::fromUtf8("<br><font color='#c03030'>Za rohom sa pri %1 konci pokračovanie nenašlo</font> – klikni za roh na líniu, "
-		                                      "alebo M = vrcholy ručne.")
+		                                      "alebo pokračuj ručne (Manuál).")
 		                        .arg(m_activeFront ? QString::fromUtf8("prednom") : QString::fromUtf8("zadnom")));
 		return;
 	}
-	QString list;
-	const char* col[] = {"#20a020", "#2090d0", "#c040c0"};
-	for (size_t i = 0; i < m_corners.size(); ++i)
-	{
-		const auto& o = m_corners[i];
-		list += QString::fromUtf8("<br><span style='color:%1'><b>%2</b></span> – %3 %4°, zhoda %5")
-		            .arg(col[i])
-		            .arg(i + 1)
-		            .arg(o.turnDeg > 0 ? QString::fromUtf8("vľavo") : QString::fromUtf8("vpravo"))
-		            .arg(std::fabs(o.turnDeg), 0, 'f', 0)
-		            .arg(double(o.conf), 0, 'f', 2);
-	}
-	setInfo(summary() + QString::fromUtf8("<br><b>Za rohom</b> (šípky v náhľade):") + list + QString::fromUtf8("<br>Kláves <b>1</b>–<b>%1</b> = pokračuj tým smerom, Esc = nič.").arg(m_corners.size()));
+	setInfo(summary() + QString::fromUtf8("<br><b>Za rohom.</b> Ktorým smerom ďalej?"));
 }
 
 void TraceV2Tool::takeCornerOption(int i)
@@ -3739,7 +3872,7 @@ bool TraceV2Tool::undo()
 	if (m_cur.active || m_stage == 1)
 	{
 		discard();
-		setInfo(m_kind == K_WIRE ? QString::fromUtf8("Zahodené. Klikni na <b>vodič</b>.") : QString::fromUtf8("Zahodené. Klikni <b>prvý bod</b> na línii."));
+		setInfo(QString::fromUtf8("Zahodené. ") + startHint());
 		return true;
 	}
 	// the last stored result
@@ -3956,7 +4089,7 @@ void TraceV2Tool::commit()
 			}
 		}
 		// the stations as they were measured: hidden, not exported (DXF takes only what is shown)
-		if (m_align->currentIndex() > 0 && R.st.size() >= 2)
+		if (m_align->currentIndex() > 0 && m_keepSt->isChecked() && R.st.size() >= 2)
 		{
 			std::vector<Vertex> all;
 			for (const auto& st : R.st)
@@ -4461,23 +4594,161 @@ QString TraceV2Tool::summary() const
 	{
 		const size_t nd = doubts().size();
 		if (nd)
-			html += QString::fromUtf8("<br><font color='#c03030'><b>Neisté úseky: %1</b></font> (červené) – <b>N</b> = prejsť, <b>V</b> = v poriadku").arg(nd);
-		const std::string& se = m_activeFront ? sf : sb;
-		if (se == "end")
-			html += QString::fromUtf8("<br>%1 skončil%2 – <b>R</b> = hľadaj pokračovanie za rohom")
-			            .arg(m_cur.profile ? QString::fromUtf8("Objekt") : QString::fromUtf8("Línia"), m_cur.profile ? QString() : QString::fromUtf8("a"));
+			html += QString::fromUtf8("<br><font color='#c03030'><b>Neisté úseky: %1</b></font> (červené)").arg(nd);
 	}
 	if (m_cur.fromSection)
 		html += QString::fromUtf8("<br>Body z rezu sa sledujú spolu – <b>Uložiť profil do knižnice</b> = nabudúce len 2 kliky.");
-	html += QString::fromUtf8("<br><b>Enter</b> = uložiť, <b>Esc</b> = zahodiť, klik za koncom = pokračovať, <b>Backspace</b> = späť.");
 	return html;
 }
 
 void TraceV2Tool::setInfo(const QString& html)
 {
 	m_info->setText(html);
-	m_result->clear();
+	updateActions();
 	fitPanel();
+	// buttons shown for the first time get their final size only once they are on the screen
+	QTimer::singleShot(0, this, [this] { fitPanel(); });
+}
+
+void TraceV2Tool::updateActions()
+{
+	// the buttons under the text: only what can be done right now, each with its key
+	struct Act
+	{
+		int key;
+		QString text, tip;
+		bool enabled;
+		QColor color; //!< the colour of the branch in the view
+	};
+	std::vector<Act> acts;
+	auto add = [&acts](int key, const char* text, const char* tip = "", bool enabled = true) {
+		acts.push_back({key, QString::fromUtf8(text), QString::fromUtf8(tip), enabled, QColor()});
+	};
+	static const QColor kBranch[] = {QColor(32, 160, 32), QColor(32, 144, 208), QColor(192, 64, 192)};
+	static const char* kBranchName[] = {"zelená", "modrá", "fialová"};
+	auto turn = [](double d, int dec) {
+		return std::fabs(d) < 1.0 ? QString::fromUtf8("rovno") : QString::fromUtf8("%1 %2°").arg(d > 0 ? QString::fromUtf8("vľavo") : QString::fromUtf8("vpravo")).arg(std::fabs(d), 0, 'f', dec);
+	};
+	int columns = 3;
+	const bool net = m_net.active;
+	if (m_paused)
+		add(Qt::Key_Space, "Pokračovať (medzerník)");
+	else if (net)
+	{
+		const bool sel = m_netSel >= 0 && size_t(m_netSel) < m_net.on.size();
+		columns = 2;
+		if (m_netJoin)
+			add(Qt::Key_Escape, "Nespájať (Esc)");
+		else
+		{
+			add(Qt::Key_X, sel && !m_net.on[size_t(m_netSel)] ? "Vrátiť (X)" : "Vynechať (X)", "Vynechaný vodič je sivý a neuloží sa.", sel);
+			add(Qt::Key_T, "Zmeniť druh (T)", "Trolej – nosné lano – pomocné lano – vodič", sel);
+			add(Qt::Key_S, "Rozdeliť (S)", "V mieste, kde si na vodič klikol.", sel);
+			add(Qt::Key_J, "Spojiť s iným (J)", "Potom klikni na druhý vodič; spoja sa najbližšie konce.", sel);
+		}
+	}
+	else if (m_forkOn && m_cur.active)
+	{
+		columns = 1;
+		for (size_t i = 0; i < m_fork.branches.size() && i < 3; ++i)
+			acts.push_back({int(Qt::Key_1) + int(i),
+			                QString::fromUtf8("%1 – %2: %3, výška %4%5 cm")
+			                    .arg(i + 1)
+			                    .arg(QString::fromUtf8(kBranchName[i]))
+			                    .arg(turn(m_fork.branches[i].turnDeg, 1))
+			                    .arg(m_fork.branches[i].rise >= 0 ? "+" : "")
+			                    .arg(100.0 * m_fork.branches[i].rise, 0, 'f', 0),
+			                QString(), true, kBranch[i]});
+		if (m_fork.branches.size() >= 2)
+		{
+			add(Qt::Key_4, "4 – obe, druhá ako odbočka");
+			add(Qt::Key_5, "5 – stredom, kým idú spolu, potom prvou");
+		}
+		add(Qt::Key_Escape, "Zastaviť tu (Esc)");
+	}
+	else if (!m_corners.empty() && m_cur.active)
+	{
+		columns = 1;
+		for (size_t i = 0; i < m_corners.size() && i < 3; ++i)
+			acts.push_back({int(Qt::Key_1) + int(i),
+			                QString::fromUtf8("%1 – %2: %3, zhoda %4").arg(i + 1).arg(QString::fromUtf8(kBranchName[i])).arg(turn(m_corners[i].turnDeg, 0)).arg(double(m_corners[i].conf), 0, 'f', 2),
+			                QString(), true, kBranch[i]});
+		add(Qt::Key_Escape, "Zastaviť tu (Esc)");
+	}
+	else if (m_pickUp)
+		add(Qt::Key_Escape, "Nevyberať lano (Esc)");
+	else if (m_cur.active)
+	{
+		const bool sel = m_sel >= 0;
+		const bool doubt = !doubts().empty();
+		if (m_editMode == 3)
+		{
+			add(Qt::Key_Left, "← Vrchol", "Predchádzajúci vrchol");
+			add(Qt::Key_Right, "Vrchol →", "Ďalší vrchol");
+			add(Qt::Key_Delete, "Zmazať (Del)", "Zmaže vybraný vrchol.", sel);
+			add(Qt::Key_S, "Rozdeliť (S)", "Rozdelí líniu vo vybranom vrchole.", sel);
+			add(Qt::Key_X, "Zmazať kus (X)", "Zmaže celý kus línie s vybraným vrcholom.", sel);
+			if (m_cur.wire)
+				add(Qt::Key_P, "Podpera (P)", "Vo vybranom vrchole je / nie je podpera.", sel);
+		}
+		else
+		{
+			add(Qt::Key_Up, m_editMode == 0 ? "↑ Sledovať ďalej" : m_editMode == 1 ? "↑ Krok ďalej" : "↑ Sledovať");
+			add(Qt::Key_Down, m_editMode == 1 ? "↓ Krok späť" : "↓ Ubrať bod", "Ubrať posledný bod na aktívnom konci.");
+			add(Qt::Key_Tab, "Druhý koniec (Tab)", "Šípky a ručné body pracujú na druhom konci línie.");
+			const std::string& stop = m_cur.profile ? (m_activeFront ? m_cur.prof.stopFront : m_cur.prof.stopBack) : (m_activeFront ? m_cur.line.stopFront : m_cur.line.stopBack);
+			if (stop == "end")
+				add(Qt::Key_R, "Za rohom (R)", "Hľadať pokračovanie za ostrým rohom.");
+			if (m_cur.wire)
+				add(Qt::Key_L, "Nosné lano (L)", "Ukázať klikom, ktoré lano nesie tento trolej (inak sa nájde samo).");
+		}
+		if (doubt)
+		{
+			add(Qt::Key_N, "Neistý úsek (N)", "Prejsť na ďalší neistý úsek.");
+			add(Qt::Key_V, "V poriadku (V)", "Vybraný neistý úsek je v poriadku.", sel);
+		}
+	}
+	while (m_actBtn.size() < acts.size())
+	{
+		auto* b = new QPushButton(m_actBox);
+		b->setFocusPolicy(Qt::NoFocus);
+		connect(b, &QPushButton::clicked, this, [this, b] { onShortcut(b->property("toolKey").toInt()); });
+		m_actBtn.push_back(b);
+	}
+	for (size_t i = 0; i < m_actBtn.size(); ++i)
+	{
+		QPushButton* b = m_actBtn[i];
+		m_actGrid->removeWidget(b);
+		b->setVisible(i < acts.size());
+		if (i >= acts.size())
+			continue;
+		const Act& a = acts[i];
+		b->setProperty("toolKey", a.key);
+		b->setText(a.text);
+		b->setToolTip(a.tip);
+		b->setEnabled(a.enabled);
+		b->setStyleSheet(columns == 1 ? "text-align: left; padding: 4px 8px;" : "");
+		QIcon icon;
+		if (a.color.isValid())
+		{
+			QPixmap px(14, 14);
+			px.fill(a.color);
+			icon = QIcon(px);
+		}
+		b->setIcon(icon);
+		b->ensurePolished();
+		m_actGrid->addWidget(b, int(i) / columns, int(i) % columns);
+	}
+	for (int c = 0; c < 3; ++c)
+		m_actGrid->setColumnStretch(c, c < columns ? 1 : 0);
+	m_actBox->setVisible(!acts.empty());
+
+	m_traceBox->setVisible(!net);
+	m_bSave->setText(net ? QString::fromUtf8("Uložiť všetky (Enter)") : QString::fromUtf8("Uložiť (Enter)"));
+	m_bSave->setEnabled(!m_paused && (net || (m_cur.active && stations().size() >= 2)));
+	m_bDrop->setEnabled(!m_paused && (net || m_cur.active || m_stage == 1));
+	m_bUndo->setEnabled(!m_paused);
+	m_bPause->setVisible(!m_paused);
 }
 
 // ------------------------------------------------------------------------------------------- GUI test
@@ -4513,7 +4784,7 @@ void TraceV2Tool::runTestScript()
 	if (const char* po = std::getenv("SLAMKIT_TRACEV2_TEST_PROFILE_OUT"))
 		m_profileOut->setCurrentIndex(atoi(po));
 	// steps: "x,y,z" = a click, "key:Up|Down|Tab|Enter|Esc|Backspace|Left|Right|Delete|S|X|N|V|R|1|2|3" = a key,
-	// "mode:0|1|2|3" = auto / stepping / manual / editing, "net" = all the wires, "cross:0|1|2" = at a
+	// "mode:0|1|2|3" = auto / stepping / manual / editing, "net" = all the wires, "settings:N" = the settings dialog (page N), "cross:0|1|2" = at a
 	// crossing, "wait:MS" = a pause, "save:NAME" = the profile into the library
 	int delay = 800;
 	if (const char* c = std::getenv("SLAMKIT_TRACEV2_TEST_CLICKS"))
@@ -4539,6 +4810,13 @@ void TraceV2Tool::runTestScript()
 			}
 			else if (part == "net")
 				QTimer::singleShot(delay, this, [this]() { findAllWires(); });
+			else if (part.startsWith("settings"))
+			{
+				// "settings:N" = on its page N
+				if (auto* t = m_settings->findChild<QTabWidget*>())
+					t->setCurrentIndex(part.mid(9).toInt());
+				QTimer::singleShot(delay, this, [this]() { openSettings(); });
+			}
 			else if (part.startsWith("cross:"))
 			{
 				const int m = part.mid(6).toInt();

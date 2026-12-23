@@ -3695,15 +3695,48 @@ WireShape wireShape(const std::vector<Station>& st, double minSpan)
 	// a support: the direction in plan breaks (zigzag of a contact wire, an angle) and / or the slope
 	// jumps up (the wire hangs from it on both sides); measured over +-5 m (+-a quarter span at most)
 	const double w = std::clamp(0.25 * minSpan, 2.0, 5.0);
+	// the direction in plan and the slope of one side: the median over pairs of stations far enough apart, so
+	// that a few stations off the wire make no support
+	auto side = [&](size_t k, bool ahead, double& dir, double& slope) {
+		std::vector<size_t> id{k};
+		if (ahead)
+			for (size_t j = k + 1; j < n && cum[j] <= cum[k] + w + 1e-9; ++j)
+				id.push_back(j);
+		else
+			for (size_t j = k; j-- > 0 && cum[j] >= cum[k] - w - 1e-9;)
+				id.insert(id.begin(), j);
+		const Vertex A = atPlan(st, cum, ahead ? cum[k] : cum[k] - w), B = atPlan(st, cum, ahead ? cum[k] + w : cum[k]);
+		const double base = std::atan2(B[1] - A[1], B[0] - A[0]);
+		std::vector<double> d, g;
+		for (size_t i = 0; i < id.size(); ++i)
+			for (size_t j = i + 1; j < id.size(); ++j)
+			{
+				const double len = cum[id[j]] - cum[id[i]];
+				if (len < 0.45 * w)
+					continue;
+				const Vertex &P = st[id[i]].pos, &Q = st[id[j]].pos;
+				d.push_back(std::remainder(std::atan2(Q[1] - P[1], Q[0] - P[0]) - base, 2 * kPi));
+				g.push_back((Q[2] - P[2]) / len);
+			}
+		if (d.size() < 3)
+		{
+			dir = base, slope = (B[2] - A[2]) / w;
+			return;
+		}
+		const auto mid = std::ptrdiff_t(d.size() / 2);
+		std::nth_element(d.begin(), d.begin() + mid, d.end());
+		std::nth_element(g.begin(), g.begin() + mid, g.end());
+		dir = base + d[size_t(mid)], slope = g[size_t(mid)];
+	};
 	std::vector<double> score(n, 0);
 	for (size_t k = 0; k < n; ++k)
 	{
 		if (cum[k] < w || cum[k] > L - w)
 			continue;
-		const Vertex A = atPlan(st, cum, cum[k] - w), C = atPlan(st, cum, cum[k] + w), Bp = st[k].pos;
-		const double t0 = std::atan2(Bp[1] - A[1], Bp[0] - A[0]), t1 = std::atan2(C[1] - Bp[1], C[0] - Bp[0]);
+		double t0 = 0, g0 = 0, t1 = 0, g1 = 0;
+		side(k, false, t0, g0);
+		side(k, true, t1, g1);
 		const double kinkPlan = std::fabs(std::remainder(t1 - t0, 2 * kPi)) * 180.0 / kPi;
-		const double g0 = (Bp[2] - A[2]) / w, g1 = (C[2] - Bp[2]) / w;
 		const double kinkZ = std::max(0.0, g0 - g1); // up then down
 		score[k] = kinkPlan / 0.5 + kinkZ / 0.006;
 	}
@@ -3865,150 +3898,438 @@ std::vector<size_t> simplify3(const std::vector<Vertex>& L, double tolH, double 
 	return out;
 }
 
+namespace
+{
+//! banded (3 off-diagonals) symmetric positive definite system, solved in place (LDL^T)
+bool solveBanded(std::vector<std::array<double, 4>>& M, std::vector<double>& y)
+{
+	const size_t n = M.size();
+	for (size_t i = 0; i < n; ++i)
+	{
+		// M[i][k] = the element (i, i - k)
+		for (size_t k = std::min<size_t>(3, i); k >= 1; --k)
+		{
+			double v = M[i][k];
+			for (size_t q = k + 1; q <= std::min<size_t>(3, i); ++q)
+				if (q - k <= 3)
+					v -= M[i][q] * M[i - q][0] * M[i - k][q - k];
+			M[i][k] = v / M[i - k][0];
+		}
+		double d = M[i][0];
+		for (size_t k = 1; k <= std::min<size_t>(3, i); ++k)
+			d -= M[i][k] * M[i][k] * M[i - k][0];
+		if (!(d > 0))
+			return false;
+		M[i][0] = d;
+	}
+	for (size_t i = 0; i < n; ++i)
+		for (size_t k = 1; k <= std::min<size_t>(3, i); ++k)
+			y[i] -= M[i][k] * y[i - k];
+	for (size_t i = 0; i < n; ++i)
+		y[i] /= M[i][0];
+	for (size_t i = n; i-- > 0;)
+		for (size_t k = 1; k <= 3 && i + k < n; ++k)
+			y[i] -= M[i + k][k] * y[i + k];
+	return true;
+}
+
+//! the smoothest curve through noisy values: a polynomial of degree order - 1 (a straight line in plan, a
+//! parabola in height) where it explains them, else as little bent as they ask for. x ascending; w = 0 a node
+//! only (a gap), w > 1 held (ends, vertices by hand). A value counts as followed when no stretch of 3 m is
+//! off by more than half the tolerance and what its noise explains, and no three stations in a row are clearly off;
+//! one or two stations off (a clamp, another wire) are ignored.
+std::vector<double> smoothCurve(const std::vector<double>& x, const std::vector<double>& y, const std::vector<double>& w, int order, double tol)
+{
+	const size_t n = x.size();
+	std::vector<double> f = y;
+	std::vector<size_t> meas;
+	for (size_t i = 0; i < n; ++i)
+		if (w[i] > 0)
+			meas.push_back(i);
+	if (n < size_t(order) + 1 || meas.size() < size_t(order) + 2)
+	{
+		// too few: straight between the measured ones
+		size_t q = 0;
+		for (size_t i = 0; i < n && !meas.empty(); ++i)
+		{
+			while (q + 1 < meas.size() && x[meas[q + 1]] < x[i])
+				++q;
+			const size_t a = meas[q], b = meas[std::min(q + 1, meas.size() - 1)];
+			const double t = x[b] > x[a] ? std::clamp((x[i] - x[a]) / (x[b] - x[a]), 0.0, 1.0) : 0.0;
+			f[i] = y[a] + t * (y[b] - y[a]);
+		}
+		return f;
+	}
+	auto median = [](std::vector<double> v) {
+		std::nth_element(v.begin(), v.begin() + std::ptrdiff_t(v.size() / 2), v.end());
+		return v[v.size() / 2];
+	};
+	// the noise of one station: how it stands out of its two neighbours
+	std::vector<double> d2;
+	for (size_t k = 1; k + 1 < meas.size(); ++k)
+	{
+		const size_t a = meas[k - 1], i = meas[k], b = meas[k + 1];
+		const double t = (x[i] - x[a]) / std::max(1e-9, x[b] - x[a]);
+		d2.push_back(std::fabs(y[i] - y[a] - t * (y[b] - y[a])));
+	}
+	const double noise = std::max(0.001, 1.4826 / 1.22 * median(d2));
+
+	std::vector<double> rob(n, 1.0);
+	// lambda < 0: the polynomial itself
+	auto fit = [&](double lambda) -> bool {
+		std::fill(rob.begin(), rob.end(), 1.0);
+		for (int it = 0; it < 5; ++it)
+		{
+			if (lambda < 0)
+			{
+				const double xm = 0.5 * (x.front() + x.back()), xs = std::max(1e-6, 0.5 * (x.back() - x.front()));
+				double A[3][4] = {};
+				for (size_t i : meas)
+				{
+					const double u = (x[i] - xm) / xs, ww = w[i] * rob[i], b[3] = {1, u, u * u};
+					for (int r = 0; r < order; ++r)
+					{
+						for (int c = 0; c < order; ++c)
+							A[r][c] += ww * b[r] * b[c];
+						A[r][3] += ww * b[r] * y[i];
+					}
+				}
+				for (int p = 0; p < order; ++p)
+				{
+					int piv = p;
+					for (int r = p + 1; r < order; ++r)
+						if (std::fabs(A[r][p]) > std::fabs(A[piv][p]))
+							piv = r;
+					std::swap(A[p], A[piv]);
+					if (std::fabs(A[p][p]) < 1e-12)
+						return false;
+					for (int r = 0; r < order; ++r)
+						if (r != p)
+						{
+							const double m = A[r][p] / A[p][p];
+							for (int c = p; c < 4; ++c)
+								A[r][c] -= m * A[p][c];
+						}
+				}
+				for (size_t i = 0; i < n; ++i)
+				{
+					const double u = (x[i] - xm) / xs;
+					double v = 0, up = 1;
+					for (int r = 0; r < order; ++r)
+						v += up * A[r][3] / A[r][r], up *= u;
+					f[i] = v;
+				}
+			}
+			else
+			{
+				std::vector<std::array<double, 4>> M(n, std::array<double, 4>{0, 0, 0, 0});
+				std::vector<double> b(n, 0.0);
+				for (size_t i : meas)
+					M[i][0] += w[i] * rob[i], b[i] += w[i] * rob[i] * y[i];
+				const size_t o = size_t(order);
+				for (size_t i = 0; i + o < n; ++i)
+				{
+					// the divided difference of this order over the nodes i .. i + order
+					double c[4] = {0, 0, 0, 0};
+					for (size_t j = 0; j <= o; ++j)
+					{
+						double p = 1;
+						for (size_t q = 0; q <= o; ++q)
+							if (q != j)
+								p *= x[i + j] - x[i + q];
+						c[j] = 1.0 / p;
+					}
+					const double ww = lambda * (x[i + o] - x[i]) / double(o);
+					for (size_t j = 0; j <= o; ++j)
+						for (size_t q = 0; q <= j; ++q)
+							M[i + j][j - q] += ww * c[j] * c[q];
+				}
+				if (!solveBanded(M, b))
+					return false;
+				f = b;
+			}
+			// stations off the curve lose their weight; never the held ones, nor three and more in a row on one
+			// side (that is where the wire goes)
+			std::vector<double> r;
+			for (size_t i : meas)
+				r.push_back(std::fabs(y[i] - f[i]));
+			const double s = 4.0 * std::max(noise, 1.4826 * median(r));
+			for (size_t i : meas)
+			{
+				const double q = std::fabs(y[i] - f[i]) / s;
+				rob[i] = w[i] > 1 ? 1.0 : q < 1 ? (1 - q * q) * (1 - q * q) + 1e-6 : 1e-6;
+			}
+			for (size_t a = 0, b; a < meas.size(); a = b)
+			{
+				const double ra = y[meas[a]] - f[meas[a]];
+				for (b = a + 1; b < meas.size() && std::fabs(ra) > 0.5 * s && std::fabs(y[meas[b]] - f[meas[b]]) > 0.5 * s && (y[meas[b]] > f[meas[b]]) == (ra > 0);)
+					++b;
+				if (b - a >= 3)
+					for (size_t j = a; j < b; ++j)
+						rob[meas[j]] = 1.0;
+			}
+		}
+		return true;
+	};
+	auto follows = [&]() {
+		size_t a = 0;
+		std::vector<double> r;
+		const double off = std::max(1.5 * tol, 3.0 * noise);
+		int row = 0;
+		double sign = 0;
+		for (size_t i : meas)
+		{
+			const double d = y[i] - f[i];
+			row = std::fabs(d) <= off ? 0 : d * sign > 0 ? row + 1 : 1;
+			sign = d;
+			if (row >= 3)
+				return false;
+		}
+		for (size_t k = 0; k < meas.size(); ++k)
+		{
+			while (x[meas[k]] - x[meas[a]] > 3.0)
+				++a;
+			if (k + 1 - a < 5)
+				continue;
+			r.clear();
+			for (size_t j = a; j <= k; ++j)
+				r.push_back(y[meas[j]] - f[meas[j]]);
+			if (std::fabs(median(r)) > 0.5 * tol + 3.0 * noise / std::sqrt(double(r.size())))
+				return false;
+		}
+		return true;
+	};
+	if (fit(-1) && follows())
+		return f;
+	std::vector<double> last = f;
+	for (double lambda = 1e6; lambda > 1e-3; lambda /= 5)
+		if (fit(lambda))
+		{
+			last = f;
+			if (follows())
+				return f;
+		}
+	return last;
+}
+//! the station within 1.2 m of k where two straight stretches (5 m each side) meet best: a support a station or
+//! two beside the real bend would cut its corner
+size_t sharpestAt(const std::vector<Station>& st, size_t k, size_t lo, size_t hi)
+{
+	if (st[k].manual)
+		return k;
+	// how far the stations of one side are from their own line (each at most 3 cm: a few are off anyway)
+	auto cost = [&](size_t j, bool ahead) {
+		std::vector<size_t> id;
+		for (size_t q = j;; ahead ? ++q : --q)
+		{
+			if (sideStep(st[j].pos, st[q].pos) > 5.0)
+				break;
+			if (!st[q].bridged)
+				id.push_back(q);
+			if (q == (ahead ? hi : lo))
+				break;
+		}
+		if (id.size() < 5)
+			return -1.0;
+		Vertex u = sub(st[id.back()].pos, st[id.front()].pos);
+		u[2] = 0;
+		const double len = norm(u);
+		if (len < 1.5)
+			return -1.0;
+		u = mul(u, 1.0 / len);
+		double sum = 0;
+		for (int c = 0; c < 2; ++c)
+		{
+			std::vector<double> x, y, g, r;
+			for (size_t q : id)
+			{
+				const Vertex d = sub(st[q].pos, st[id.front()].pos);
+				x.push_back(d[0] * u[0] + d[1] * u[1]);
+				y.push_back(c == 0 ? d[1] * u[0] - d[0] * u[1] : d[2]);
+			}
+			for (size_t a = 0; a < x.size(); ++a)
+				for (size_t b = a + 1; b < x.size(); ++b)
+					if (std::fabs(x[b] - x[a]) > 0.4 * len)
+						g.push_back((y[b] - y[a]) / (x[b] - x[a]));
+			if (g.empty())
+				return -1.0;
+			auto median = [](std::vector<double> v) {
+				std::nth_element(v.begin(), v.begin() + std::ptrdiff_t(v.size() / 2), v.end());
+				return v[v.size() / 2];
+			};
+			const double m = median(g);
+			for (size_t a = 0; a < x.size(); ++a)
+				r.push_back(y[a] - m * x[a]);
+			const double o = median(r);
+			for (double q : r)
+				sum += std::min(std::fabs(q - o), 0.03);
+		}
+		return sum / double(id.size());
+	};
+	size_t best = k;
+	double bc = 1e300;
+	for (size_t j = lo + 1; j < hi; ++j)
+	{
+		if (sideStep(st[j].pos, st[k].pos) > 1.2)
+			continue;
+		const double a = cost(j, false), b = cost(j, true);
+		if (a >= 0 && b >= 0 && a + b < bc - (j == k ? 0 : 1e-9))
+			bc = a + b, best = j;
+	}
+	return best;
+}
+} // namespace
+
 std::vector<Vertex> wireDrawn(const std::vector<Station>& st, const WireShape& W, int mode, double tol, double spacing)
 {
 	std::vector<Vertex> out;
-	if (st.size() < 2 || W.supports.size() < 2)
+	if (st.size() < 3 || W.supports.size() < 2)
 	{
 		for (const auto& s : st)
 			out.push_back(s.pos);
 		return out;
 	}
-	std::vector<double> cum(st.size(), 0);
-	for (size_t k = 1; k < st.size(); ++k)
-		cum[k] = cum[k - 1] + sideStep(st[k - 1].pos, st[k].pos);
-	std::vector<Vertex> dense;
-	std::vector<char> fixed;
-	for (size_t i = 0; i + 1 < W.supports.size(); ++i)
+	tol = std::max(tol, 0.001);
+	// the curve may break at the supports and where the wire was seen to break its direction (a registration
+	// arm between two supports): not rounded off there
+	std::vector<size_t> brk;
+	std::vector<char> isSup;
+	for (size_t i = 0; i < W.supports.size(); ++i)
 	{
-		const size_t a = W.supports[i], b = W.supports[i + 1];
-		const double s0 = cum[a], Ls = cum[b] - cum[a];
-		const Vertex A = st[a].pos, B = st[b].pos;
-		// the real shape: a parabola in height and a straight line in plan, where they fit within 1 cm
-		double Sx[5] = {0, 0, 0, 0, 0}, Y[3] = {0, 0, 0};
-		int m = 0;
+		if (i)
+			for (size_t k = W.supports[i - 1] + 1; k < W.supports[i]; ++k)
+				if (st[k].kink && sideStep(st[brk.back()].pos, st[k].pos) >= 2.5 && sideStep(st[k].pos, st[W.supports[i]].pos) >= 2.5)
+					brk.push_back(k), isSup.push_back(0);
+		brk.push_back(W.supports[i]), isSup.push_back(1);
+	}
+	for (size_t i = 1; i + 1 < brk.size(); ++i)
+		brk[i] = sharpestAt(st, brk[i], brk[i - 1], brk[i + 1]);
+	// per span: its nodes along it - the stations, and further ones every 0.5 m over the gaps
+	struct Span
+	{
+		std::vector<double> x, w;
+		std::array<std::vector<double>, 3> v, f; //!< along the chord, across it, height
+		std::vector<char> hand;
+		Vertex A{0, 0, 0};
+		double ux = 1, uy = 0;
+		Vertex at(size_t i) const { return {A[0] + ux * f[0][i] - uy * f[1][i], A[1] + uy * f[0][i] + ux * f[1][i], f[2][i]}; }
+	};
+	std::vector<Span> spans;
+	for (size_t i = 0; i + 1 < brk.size(); ++i)
+	{
+		const size_t a = brk[i], b = brk[i + 1];
+		Span S;
+		S.A = st[a].pos;
+		const double dx = st[b].pos[0] - S.A[0], dy = st[b].pos[1] - S.A[1], L = std::hypot(dx, dy);
+		if (L > 1e-9)
+			S.ux = dx / L, S.uy = dy / L;
 		for (size_t k = a; k <= b; ++k)
 		{
-			if (st[k].bridged && k != a && k != b)
-				continue;
-			const double x = cum[k] - s0, z = st[k].pos[2];
-			double xp = 1;
-			for (int e = 0; e < 5; ++e)
-				Sx[e] += xp, xp *= x;
-			Y[0] += z, Y[1] += z * x, Y[2] += z * x * x;
-			++m;
-		}
-		double c[3] = {A[2], Ls > 1e-9 ? (B[2] - A[2]) / Ls : 0.0, 0};
-		bool model = false;
-		if (m >= 5 && Ls > 2.0)
-		{
-			const double M3[3][3] = {{Sx[0], Sx[1], Sx[2]}, {Sx[1], Sx[2], Sx[3]}, {Sx[2], Sx[3], Sx[4]}};
-			auto det3 = [](const double M[3][3]) {
-				return M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
-			};
-			const double D = det3(M3);
-			if (std::fabs(D) > 1e-12)
+			const double px = st[k].pos[0] - S.A[0], py = st[k].pos[1] - S.A[1];
+			const Vertex q = {S.ux * px + S.uy * py, -S.uy * px + S.ux * py, st[k].pos[2]};
+			const double step = S.x.empty() ? 1.0 : q[0] - S.v[0].back();
+			if (!S.x.empty() && step < 0.02 && k != b)
+				continue; // on the spot or back: noise along the wire
+			if (!S.x.empty())
 			{
-				for (int q = 0; q < 3; ++q)
+				// nodes over a gap
+				const int fill = int(std::ceil(std::max(step, 0.0) / 0.75)) - 1;
+				const double x0 = S.x.back();
+				const Vertex p0 = {S.v[0].back(), S.v[1].back(), S.v[2].back()};
+				for (int j = 1; j <= fill; ++j)
 				{
-					double M2[3][3];
-					for (int r = 0; r < 3; ++r)
-						for (int t = 0; t < 3; ++t)
-							M2[r][t] = t == q ? Y[r] : M3[r][t];
-					c[q] = det3(M2) / D;
+					const double t = double(j) / (fill + 1);
+					S.x.push_back(x0 + t * step);
+					S.w.push_back(0);
+					S.hand.push_back(0);
+					for (size_t c = 0; c < 3; ++c)
+						S.v[c].push_back(p0[c] + t * (q[c] - p0[c]));
 				}
-				// residuals: height to the parabola, plan to the chord of the supports
-				double rz = 0, rh = 0;
-				const double dx = B[0] - A[0], dy = B[1] - A[1], L2 = dx * dx + dy * dy;
-				for (size_t k = a; k <= b; ++k)
-				{
-					const double x = cum[k] - s0;
-					rz = std::max(rz, std::fabs(st[k].pos[2] - (c[0] + c[1] * x + c[2] * x * x)));
-					const double t = L2 > 1e-12 ? ((st[k].pos[0] - A[0]) * dx + (st[k].pos[1] - A[1]) * dy) / L2 : 0.0;
-					rh = std::max(rh, std::hypot(st[k].pos[0] - A[0] - t * dx, st[k].pos[1] - A[1] - t * dy));
-				}
-				model = rz <= 0.01 && rh <= 0.01;
 			}
+			S.x.push_back(S.x.empty() ? 0.0 : std::max(q[0], S.x.back() + 0.01));
+			S.w.push_back(st[k].bridged && !st[k].manual ? 0.0 : st[k].manual ? 1e3 : 1.0);
+			S.hand.push_back(st[k].manual);
+			for (size_t c = 0; c < 3; ++c)
+				S.v[c].push_back(q[c]);
 		}
+		spans.push_back(std::move(S));
+	}
+	auto run = [&](Span& S) {
+		S.f[0] = S.v[0];
+		S.f[1] = smoothCurve(S.x, S.v[1], S.w, 2, tol);
+		S.f[2] = smoothCurve(S.x, S.v[2], S.w, 3, tol);
+	};
+	for (Span& S : spans)
+		run(S);
+	// a break: where the curves of both sides come to it, then both held there
+	std::vector<Vertex> sup(spans.size() + 1);
+	for (size_t i = 0; i <= spans.size(); ++i)
+	{
+		Vertex q{0, 0, 0};
+		int m = 0;
+		auto take = [&](const Vertex& p) { q = add(q, p), ++m; };
+		if (i > 0)
+			take(spans[i - 1].at(spans[i - 1].x.size() - 1));
+		if (i < spans.size())
+			take(spans[i].at(0));
+		sup[i] = st[brk[i]].manual ? st[brk[i]].pos : mul(q, 1.0 / m);
+	}
+	std::vector<Vertex> dense;
+	std::vector<char> fixed;
+	size_t from = 0; // the last support in `dense`
+	for (size_t i = 0; i < spans.size(); ++i)
+	{
+		Span& S = spans[i];
+		const size_t n = S.x.size();
+		for (size_t e : {size_t(0), n - 1})
+		{
+			const Vertex& p = e ? sup[i + 1] : sup[i];
+			const double px = p[0] - S.A[0], py = p[1] - S.A[1];
+			S.v[0][e] = S.ux * px + S.uy * py;
+			S.v[1][e] = -S.uy * px + S.ux * py;
+			S.v[2][e] = p[2];
+			S.w[e] = 1e4;
+		}
+		run(S);
 		std::vector<Vertex> span;
 		std::vector<char> spanFixed;
-		if (model)
+		for (size_t k = 0; k < n; ++k)
 		{
-			// the parabola every 0.25 m (its ends and the lowest point exactly)
-			const int nS = std::max(2, int(std::ceil(Ls / 0.25)));
-			double xLow = -1;
-			if (c[2] > 1e-9)
-			{
-				const double xm = -c[1] / (2 * c[2]);
-				if (xm > 0 && xm < Ls)
-					xLow = xm;
-			}
-			for (int j = 0; j <= nS; ++j)
-			{
-				double x = Ls * j / nS;
-				const bool atLow = xLow > 0 && j < nS && Ls * (j + 1) / nS > xLow && x <= xLow;
-				auto put = [&](double xx, bool fix) {
-					const double t = Ls > 1e-9 ? xx / Ls : 0;
-					span.push_back({A[0] + t * (B[0] - A[0]), A[1] + t * (B[1] - A[1]), c[0] + c[1] * xx + c[2] * xx * xx});
-					spanFixed.push_back(fix);
-				};
-				put(x, j == 0 || j == nS);
-				if (atLow && std::fabs(xLow - x) > 1e-6)
-					put(xLow, true);
-			}
-			span.front() = A, span.back() = B;
-		}
-		else
-		{
-			// the stations, their noise (a few mm, more by a crossing / where branches were taken) evened out over
-			// +-2 stations so that the 1 cm tolerance follows the wire, not the noise; the ends stay
-			size_t low = a;
-			for (size_t k = a; k <= b; ++k)
-			{
-				if (st[k].pos[2] < st[low].pos[2])
-					low = k;
-			}
-			for (size_t k = a; k <= b; ++k)
-			{
-				Vertex q = st[k].pos;
-				if (k > a && k < b)
-				{
-					// plan: the mean; height: the median (a station jumped onto a fitting does not lift its neighbours)
-					const size_t r = std::min<size_t>({2, k - a, b - k});
-					double mx = 0, my = 0;
-					std::vector<double> zs;
-					for (size_t j = k - r; j <= k + r; ++j)
-						mx += st[j].pos[0], my += st[j].pos[1], zs.push_back(st[j].pos[2]);
-					std::nth_element(zs.begin(), zs.begin() + std::ptrdiff_t(r), zs.end());
-					q = {mx / double(2 * r + 1), my / double(2 * r + 1), zs[r]};
-				}
-				span.push_back(q);
-				spanFixed.push_back(k == a || k == b || k == low);
-			}
+			span.push_back(k == 0 ? sup[i] : k + 1 == n ? sup[i + 1] : S.at(k));
+			spanFixed.push_back((k == 0 && isSup[i]) || (k + 1 == n && isSup[i + 1]) || S.hand[k]);
 		}
 		if (mode == 1 && spacing > 0)
 		{
 			// about every `spacing` metres along the span, plus the fixed points
-			std::vector<double> sc(span.size(), 0);
-			for (size_t k = 1; k < span.size(); ++k)
-				sc[k] = sc[k - 1] + std::hypot(span[k][0] - span[k - 1][0], span[k][1] - span[k - 1][1]);
-			const int nP = std::max(1, int(std::lround(sc.back() / spacing)));
-			std::vector<char> fx = spanFixed;
+			const double L = S.x.back() - S.x.front();
+			const int nP = std::max(1, int(std::lround(L / spacing)));
 			int next = 1;
-			for (size_t k = 1; k + 1 < span.size() && next < nP; ++k)
-				if (sc[k] >= sc.back() * next / nP)
-					fx[k] = 1, ++next;
-			for (size_t k = 0; k < span.size(); ++k)
-				if (fx[k] && (dense.empty() || k > 0))
-					dense.push_back(span[k]), fixed.push_back(1);
+			for (size_t k = 1; k + 1 < n && next < nP; ++k)
+				if (S.x[k] - S.x.front() >= L * next / nP)
+					spanFixed[k] = 1, ++next;
 		}
-		else
-			for (size_t k = 0; k < span.size(); ++k)
-				if (dense.empty() || k > 0)
-					dense.push_back(span[k]), fixed.push_back(spanFixed[k]);
+		for (size_t k = 0; k < n; ++k)
+			if (dense.empty() || k > 0)
+				dense.push_back(span[k]), fixed.push_back(spanFixed[k]);
+		if (isSup[i + 1])
+		{
+			// from support to support: the lowest point, where the wire really hangs below both
+			size_t low = from;
+			for (size_t k = from; k < dense.size(); ++k)
+				if (dense[k][2] < dense[low][2])
+					low = k;
+			if (sideStep(dense[from], dense[low]) > 2.0 && sideStep(dense[low], dense.back()) > 2.0 && std::min(dense[from][2], dense.back()[2]) - dense[low][2] > tol)
+				fixed[low] = 1;
+			from = dense.size() - 1;
+		}
 	}
 	if (mode == 1)
-		return dense;
+	{
+		for (size_t k = 0; k < dense.size(); ++k)
+			if (fixed[k])
+				out.push_back(dense[k]);
+		return out;
+	}
 	for (size_t i : simplify3(dense, tol, tol, fixed))
 		out.push_back(dense[i]);
 	return out;

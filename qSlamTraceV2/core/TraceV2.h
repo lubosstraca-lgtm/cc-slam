@@ -341,10 +341,11 @@ WireShape wireShape(const std::vector<Station>& st, double minSpan = 15.0);
 //! spans for given supports (station indices, sorted, the ends included)
 WireShape wireShapeWith(const std::vector<Station>& st, std::vector<size_t> supports);
 
-//! the drawn line of a wire (one piece): per span its real shape - a parabola in height and a straight
-//! line in plan where they fit the stations within 1 cm, the stations themselves elsewhere - then
-//! simplified (mode 0: tolerance; mode 1: about every `spacing` metres); supports and the lowest point
-//! of each span always stay
+//! the drawn line of a wire (one piece): per span its real shape without the noise of the stations - a straight
+//! line in plan and a parabola in height where they explain the stations, else a curve bent only as much as they
+//! ask for (half of `tol` over 3 m) - then simplified (mode 0: a vertex only where the line would leave it by
+//! more than `tol`; mode 1: about every `spacing` metres). Supports, vertices placed by hand and the lowest
+//! point of a hanging span always stay
 std::vector<Vertex> wireDrawn(const std::vector<Station>& st, const WireShape& W, int mode, double tol, double spacing);
 
 //! 3D simplification: a vertex stays where the line leaves the chord by more than tolH in plan or tolV in

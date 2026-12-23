@@ -52,8 +52,61 @@ struct Cloud
 	}
 };
 
+//! a sparse power line: noisy stations, some clearly off; few vertices, the true wire kept
+static void noisyWire()
+{
+	printf("the drawn line of a noisy wire\n");
+	unsigned seed = 7;
+	auto rnd = [&seed]() {
+		seed = seed * 1103515245u + 12345u;
+		return double((seed >> 16) & 0x7fff) / 32767.0;
+	};
+	auto gauss = [&rnd]() {
+		double g = 0;
+		for (int i = 0; i < 12; ++i)
+			g += rnd();
+		return g - 6.0;
+	};
+	// two spans of 60 m, 1.2 m of sag, a bend of 6 deg at the support between them
+	const double bend = 6.0 * 3.14159265358979 / 180;
+	auto truth = [&](double x) -> Vertex {
+		const double u = x < 60 ? x : x - 60, z = 12 - 1.2 * (1 - std::pow((u - 30) / 30, 2));
+		return x < 60 ? Vertex{x, 0, z} : Vertex{60 + u * std::cos(bend), u * std::sin(bend), z};
+	};
+	std::vector<v2::Station> st;
+	for (double x = 0; x <= 120.001; x += 0.5)
+	{
+		if (x > 85 && x < 91)
+			continue; // a gap
+		v2::Station s;
+		s.pos = truth(x);
+		const bool off = st.size() % 23 == 11;
+		for (int c = 1; c < 3; ++c)
+			s.pos[size_t(c)] += 0.006 * gauss() + (off ? 0.06 : 0.0);
+		st.push_back(s);
+	}
+	for (double tol : {0.01, 0.03})
+	{
+		const auto D = v2::wireDrawn(st, v2::wireShape(st), 0, tol, 5.0);
+		double worst = 0, nearest = 1e9;
+		for (double x = 0; x <= 120; x += 0.1)
+		{
+			double bd = 1e9;
+			for (size_t k = 0; k + 1 < D.size(); ++k)
+				bd = std::min(bd, segDist(truth(x), D[k], D[k + 1]));
+			worst = std::max(worst, bd);
+		}
+		for (size_t k = 1; k < D.size(); ++k)
+			nearest = std::min(nearest, std::hypot(D[k][0] - D[k - 1][0], D[k][1] - D[k - 1][1]));
+		printf("   tolerance %.3f: %zu stations -> %zu vertices, off the true wire %.3f, the shortest piece %.2f m\n", tol, st.size(), D.size(), worst, nearest);
+		check(D.size() <= (tol < 0.02 ? 30u : 20u) && nearest > 1.0, "a noisy wire: few vertices");
+		check(worst < tol + 0.006, "a noisy wire: its true shape within the tolerance");
+	}
+}
+
 int main()
 {
+	noisyWire();
 	const double PI = 3.14159265358979;
 	// ------------------------------------------------------------ catenary along x, supports every 30 m
 	{

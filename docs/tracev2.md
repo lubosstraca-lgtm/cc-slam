@@ -31,6 +31,31 @@ druhý medzerník pokračuje tam, kde si skončil. V textovom poli (napr. čísl
 konci posunie bod len čiastočne. Pri profile sa porovnáva napasovaný profil s tým istým profilom posunutým do
 strany, takže znížený obrubník pri vjazde sa sleduje ďalej, ale rovina za koncom obrubníka už nie.
 
+## Nové okno a menej vrcholov vodiča (23. 12.)
+
+**Okno** (všetky tri nástroje V2 rovnako): hore je len to, čo treba pri práci – pri vedení *Nájsť všetky vodiče*,
+režim **Auto / Poloauto / Manuál / Úpravy** (Poloauto = doterajšie *Krokovanie* šípkami, klávesy A / K / M / U ostali)
+a *Pri krížení*. Pod textom s aktuálnym stavom sú tlačidlá len na to, čo sa práve dá urobiť, každé aj so svojím
+klávesom: krok ďalej / späť, druhý koniec, vetvy pri krížení (s farbou ako v náhľade), úpravy vrcholu, úpravy vodiča pri
+hľadaní všetkých. Všetko ostatné je v okne **Nastavenia…** (Sledovanie, Hľadanie všetkých, Čo sa uloží, Vlastnosti
+mračna; *Predvolené hodnoty*). Tabuľka a CSV vodičov sú v časti *Merania*, ktorá sa rozbalí kliknutím.
+
+**Uložený vodič** (`wireDrawn`): zo staníc sa najprv odstráni šum – medzi podperami (a zlomami) priamka v pôdoryse
+a parabola vo výške; kde nestačia, hladká krivka (vážené vyhladenie s trestom za ohyb), ktorá sa ohne len toľko, koľko si
+stanice žiadajú: medián 3 m úseku do ½ tolerancie + šum, žiadne tri stanice za sebou zreteľne bokom. Jedna-dve stanice
+mimo (svorka, iné lano) sa neberú. Potom sa krivka zjednoduší: vrchol ostane, len kde by čiara ušla o viac ako
+*Tolerancia čiary* (1 cm). Podpery sa hľadajú z mediánu smerov, takže ich nespraví jedna zlá stanica, a zlom sa posunie na stanicu, kde sa obe strany naozaj stretnú.
+
+| vrcholy uložených vodičov, tolerancia 1 cm | predtým | teraz |
+|---|---|---|
+| elektrické vedenie (LMRK, 1 398 m, 2 424 staníc) | 992 (0,71 na m) | 272 (0,19 na m) |
+| trakcia (D1d4, 3 628 m, 7 235 staníc) | 684 | 650 |
+
+Najväčšia odchýlka stanice od čiary klesla na LMRK zo 156 na 60 mm (podpery už nesedia na zlých staniciach), na D1d4
+stúpla zo 41 na 102 mm (jednotlivé stanice na svorkách a skoky na vedľajšie lano; 95 % staníc do 12,5 mm). Pri
+tolerancii 2 cm: 212 a 436 vrcholov. Skrytý
+objekt so všetkými stanicami sa už neukladá, dá sa zapnúť v Nastaveniach.
+
 ## Vedenie V2 – všetky vodiče naraz a sledovanie s dlhšou pamäťou (23. 12.)
 
 **Nájsť všetky vodiče** (tlačidlo v paneli): v celom mračne sa nájdu všetky vodiče a rozlíšia sa farbou: trolej
@@ -48,13 +73,13 @@ strany, takže znížený obrubník pri vjazde sa sleduje ďalej, ale rovina za 
 | **Enter** | uloží všetky (TROLEJ, NOSNE_LANO, POMOCNE_LANO, VEDENIE + vešiaky, stĺpy, merania troleja a vodičov) |
 | **Esc** | zruší výber, potom dvakrát = zahodí všetky |
 
-*Od dĺžky* (10 m) vynechá krátke kusy, *a výšky* (3,5 m) je výška nad terénom, od ktorej sa hľadá.
+V Nastaveniach: *Najkratší vodič* (10 m) vynechá krátke kusy, *Od výšky nad terénom* (3,5 m) je výška, od ktorej sa hľadá.
 
 **Pri krížení** (výber v paneli):
-- **Prejsť samo (nové)** – smer sa určuje z posledných 8 m vodiča (priamka v pôdoryse, parabola vo výške), preto ho
+- **Prejsť samo, opýtať sa pri neistote (nové)** – smer sa určuje z posledných 8 m vodiča (priamka v pôdoryse, parabola vo výške), preto ho
   vodič, ktorý ho križuje alebo ide vedľa, neodtiahne. V zlome pri podpere sa pamäť začne odznova. Opýta sa len tam, kde
   sú dve pokračovania zlomu približne rovnako dobré.
-- **Vždy zastaviť (doterajšie)**, **Nezastavovať (doterajšie)** – sledovanie z 8. 12. bez zmeny. *Krok (max)* a
+- **Vždy zastaviť a dať na výber (doterajšie)**, **Nikdy nezastavovať (doterajšie)** – sledovanie z 8. 12. bez zmeny. *Krok (max)* a
   *Min. zhoda* platia len preň.
 
 Keď sa doterajšie sledovanie zastaví „pri inom vodiči“, ale žiadna vetva odtiaľ nepokračuje, je to koniec vodiča (okraj
