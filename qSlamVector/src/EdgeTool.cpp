@@ -1494,7 +1494,7 @@ void EdgeTool::fillToolCombo(int preferTool)
 	};
 	static const Item all[] = {
 	    {T_EDGE, "Hrana z 2 rovín", "Klik na prvú a druhú rovinu → ich priesečník (priamka alebo lomená čiara); v exteriéri aj stena + terén = päta steny"},
-	    {T_SHAPE, "Útvar z viacerých rovín", "Bočné roviny jedného alebo viacerých objektov, podľa potreby aj podlaha / terén a strop, Enter → uzavreté obrysy / hranoly (aj tvar L, U, T)"},
+	    {T_SHAPE, "Útvar z viacerých rovín", "Bočné roviny jedného alebo viacerých objektov, podľa potreby aj podlaha / terén a strop (inak spodok a vrch tam, kde končia body stien), Enter → uzavreté obrysy / hranoly (aj tvar L, U, T)"},
 	    {T_ROOM, "Miestnosť jedným klikom", "Klik na podlahu vnútri miestnosti → steny, ktoré ju ohraničujú, sa nájdu samy → obrys (so stropom hranol); steny sa dajú pridať / odobrať"},
 	    {T_OPEN, "Otvory v stene", "Klik na stenu → dvere a okná ako obdĺžniky v rovine steny"},
 	    {T_PLAN, "Pôdorys podlažia jedným klikom", "Klik na podlahu → všetky steny podlažia v reze nad podlahou, spojené v rohoch"},
@@ -3331,7 +3331,7 @@ void EdgeTool::updateShapeInfo(const QString& extra)
 	else if (ns < 3)
 		t = QString("Klikni bočné roviny objektu (ešte aspoň %1).").arg(3 - ns);
 	else
-		t = QString("Pridaj ďalšie roviny alebo <b>Enter</b> = uzavrieť%1.").arg(nh ? "" : " (aj bez podlahy)");
+		t = QString("Pridaj ďalšie roviny alebo <b>Enter</b> = uzavrieť%1.").arg(nh ? "" : " (aj bez podlahy a stropu)");
 	if (!extra.isEmpty())
 		t += "<br>" + extra;
 	setInfo(t);
@@ -3562,6 +3562,16 @@ bool EdgeTool::makeShape(const std::vector<int>& sideIdx, QString& summary, QStr
 		}
 		base = &own;
 	}
+	// no ceiling picked: the corners go up to where the points of the walls end; until then any level above the walls
+	const bool ownTop = !top;
+	edgecore::Plane above;
+	if (ownTop)
+	{
+		above.ok = true;
+		above.n[0] = 0, above.n[1] = 0, above.n[2] = -1;
+		above.c[0] = cx, above.c[1] = cy, above.c[2] = std::max(zmax, base->c[2]) + 1.0;
+		top = &above;
+	}
 	edgecore::Shape S;
 	if (base->terrain)
 	{
@@ -3595,11 +3605,26 @@ bool EdgeTool::makeShape(const std::vector<int>& sideIdx, QString& summary, QStr
 		return false;
 	}
 
+	if (ownTop)
+	{
+		edgecore::topFromSides(*m_index, sides, S);
+		top = nullptr;
+	}
 	if (!emitShape(S, *base, top, base->terrain ? "Objekt na teréne" : "Útvar", summary))
 		return false;
 	if (base == &own)
 		summary += base->terrain ? QString::fromUtf8(", spodok na teréne pri stenách")
 		                         : QString::fromUtf8(", bez podlahy: spodok tam, kde končia body stien (výška %1 m)").arg(own.c[2], 0, 'f', 2);
+	if (ownTop && !S.top.empty())
+	{
+		double lo = 1e300, hi = -1e300;
+		for (const auto& v : S.top)
+			lo = std::min(lo, v[2]), hi = std::max(hi, v[2]);
+		summary += hi - lo < 0.005 ? QString::fromUtf8(", bez stropu: vrch tam, kde pri rohoch končia body stien (výška %1 m)").arg(hi, 0, 'f', 2)
+		                           : QString::fromUtf8(", bez stropu: vrch tam, kde pri rohoch končia body stien (výška %1 až %2 m)").arg(lo, 0, 'f', 2).arg(hi, 0, 'f', 2);
+	}
+	else if (ownTop)
+		summary += QString::fromUtf8(", vrch sa zo stien nedal určiť (klikni aj strop)");
 	return true;
 }
 
@@ -3614,20 +3639,21 @@ bool EdgeTool::emitShape(const edgecore::Shape& S, const edgecore::Plane& baseRe
 		lens += QString("%1 × ").arg(L, 0, 'f', 3);
 	lens.chop(3);
 	double height = 0;
-	if (top && base->terrain)
+	const bool hasTop = !S.top.empty();
+	if (hasTop && (!top || base->terrain))
 	{
-		// on the terrain: mean height of the vertical corner edges
+		// on the terrain or without a ceiling plane: mean height of the vertical corner edges
 		for (size_t i = 0; i < S.corners.size() && i < S.top.size(); ++i)
 			height += (S.top[i][2] - S.bottom[size_t(S.corners[i])][2]) / double(S.corners.size());
 	}
 	else if (top)
 		height = std::fabs((top->c[0] - base->c[0]) * base->n[0] + (top->c[1] - base->c[1]) * base->n[1] + (top->c[2] - base->c[2]) * base->n[2]);
-	auto* shape = new ccHObject(top ? QString("%1 %2 (%3 m, výška %4 m)").arg(kindName).arg(m_shapeCounter).arg(lens).arg(height, 0, 'f', 3)
+	auto* shape = new ccHObject(hasTop ? QString("%1 %2 (%3 m, výška %4 m)").arg(kindName).arg(m_shapeCounter).arg(lens).arg(height, 0, 'f', 3)
 	                                : QString("%1 %2 (%3 m)").arg(kindName).arg(m_shapeCounter).arg(lens));
 	const ccColor::Rgba col(255, 60, 200, 255);
 	if (ccPolyline* b = makePolyline(S.bottom, true, base->terrain ? "Obrys dole (na teréne)" : "Obrys dole", col, "OBRYS_DOLE", *m_cloud))
 		shape->addChild(b);
-	if (top)
+	if (hasTop)
 	{
 		if (ccPolyline* t = makePolyline(S.top, true, "Obrys hore", col, "OBRYS_HORE", *m_cloud))
 			shape->addChild(t);
@@ -3649,7 +3675,7 @@ bool EdgeTool::emitShape(const edgecore::Shape& S, const edgecore::Plane& baseRe
 	              .arg(lens, angles)
 	              .arg(S.perimeter, 0, 'f', 3)
 	              .arg(S.area, 0, 'f', 3)
-	              .arg(top ? QString(", výška %1 m").arg(height, 0, 'f', 3) : QString());
+	              .arg(hasTop ? QString(", výška %1 m").arg(height, 0, 'f', 3) : QString());
 	return true;
 }
 

@@ -231,6 +231,12 @@ Shape closedShapeOnTerrain(const Index& idx, const std::vector<const Plane*>& si
 //! may run on down a stairwell).
 Plane baseFromSides(const Index& idx, const std::vector<const Plane*>& sides, bool onTerrain);
 
+//! top of a closed outline when no ceiling was picked: every vertical corner ends where the points of the walls end
+//! beside it (under a gable that is the height of the eaves, under a sloping roof every corner has its own height).
+//! The outline has to come with a top already (from any level plane): its vertices only slide along their corner lines.
+//! Returns false, and clears the top, when no height is found or the walls end at the bottom outline already.
+bool topFromSides(const Index& idx, const std::vector<const Plane*>& sides, Shape& S);
+
 //! joining edges at corners: neighbouring ends are extended / trimmed to the intersection of
 //! their end segments, then (optionally) chained into continuous polylines
 struct JoinParams

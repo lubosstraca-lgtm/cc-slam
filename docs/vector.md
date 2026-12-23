@@ -125,15 +125,18 @@ Klikni aspoň 3 bočné roviny (steny) objektu, potom **Enter**. Podlaha, terén
 - **bez podlahy v exteriéri** s klasifikovaným terénom stojí obrys na teréne pri stenách,
 - **bez podlahy inak** je spodok vodorovný, tam, kde končia body stien. Rozhoduje najnižšia výška, na ktorej sa
   zhodnú aspoň dve steny, takže stena zakrytá skriňou ani stena klesajúca do suterénu výšku nepokazí,
-- **so stropom** vznikne hranol.
+- **bez stropu** idú zvislé rohy až tam, kde pri nich končia body stien, a vrch ich spojí. Pod sedlovou strechou je
+  to výška odkvapu (štít sa nekreslí), pod pultovou má každý roh vlastnú výšku. Rohy, ktoré sa líšia o menej ako
+  15 cm, dostanú spoločnú výšku. Ak je jedna zo stien pri rohu hore zakrytá, platí výška bližšia ostatným rohom,
+- **so stropom** je vrch v rovine stropu.
 
 *Priamka / Lomená* pri obryse na teréne: *Lomená* kopíruje terén pozdĺž stien, *Priamka* spojí len rohy vo výške
 terénu. Steny, ktoré sa pri rohu nedotýkajú (zvod, krík), sa spoja do jedného objektu, ak sa inak žiadny neuzavrie.
 
 Bočné roviny sa zoskupia do objektov automaticky (ktoré sa dotýkajú) alebo ručne (*Ďalší objekt*). Strany sa zoradia podľa toho, ktoré
 susedia – funguje aj **tvar L, U, T** a uskočené steny (dve rovnobežné susedné steny dostanú medzi sebou
-krátky spoj). Ak automatické poradie zlyhá, zapni *Poradie strán podľa klikania*. Vznikne uzavretý obrys,
-so stropom hranol (OBRYS_DOLE, OBRYS_HORE, ZVISLE_HRANY). V konzole sú dĺžky strán, uhly, obvod, plocha a výška.
+krátky spoj). Ak automatické poradie zlyhá, zapni *Poradie strán podľa klikania*. Vznikne uzavretý
+obrys dole, obrys hore a zvislé hrany (OBRYS_DOLE, OBRYS_HORE, ZVISLE_HRANY). V konzole sú dĺžky strán, uhly, obvod, plocha a výška.
 
 ### Miestnosť jedným klikom
 

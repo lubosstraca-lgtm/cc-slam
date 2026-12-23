@@ -218,6 +218,21 @@ int main()
 		printf("outline without a terrain click: ok %d, %zu vertices, worst |dz| %.4f m, area %.3f\n", S1.ok, S1.bottom.size(), worst1, S1.area);
 		if (!S1.ok || S1.corners.size() != 4 || worst1 > 0.03 || std::fabs(S1.area - 60.0) > 0.1)
 			++fails;
+		// and without a ceiling: the corners go from the terrain up to the end of the walls
+		edgecore::Plane above;
+		above.ok = true;
+		above.n[2] = -1, above.c[2] = 20;
+		edgecore::Shape S2 = edgecore::closedShapeOnTerrain(idx, sides, own, &above, true, trc);
+		const bool top = edgecore::topFromSides(idx, sides, S2) && S2.top.size() == 4;
+		double worst2 = 0;
+		for (size_t i = 0; top && i < 4; ++i)
+		{
+			const auto &a = S2.bottom[size_t(S2.corners[i])], &b = S2.top[i];
+			worst2 = std::max({worst2, std::fabs(b[2] - roof), std::hypot(a[0] - b[0], a[1] - b[1])});
+		}
+		printf("outline without a ceiling: top %d, off by %.4f m\n", top, worst2);
+		if (!top || worst2 > 0.03)
+			++fails;
 	}
 	// ---- terrain on two levels: a terrace behind a 1.2 m retaining wall, a planter box, a car
 	{

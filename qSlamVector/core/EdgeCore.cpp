@@ -1594,6 +1594,149 @@ Plane baseFromSides(const Index& idx, const std::vector<const Plane*>& sides, bo
 	return base;
 }
 
+namespace
+{
+//! height where the points of a wall end beside the corner at `sc` (along the wall); false without points there
+bool wallTopAt(const float* X, const Plane& P, const WallFrame& F, double sc, double& zTop)
+{
+	const double bin = 0.10;
+	const int nb = 15; // looks at the wall up to 1.5 m from the corner
+	// both directions from the corner: the wall lies in one of them, a wall that runs on past the corner in both
+	std::vector<std::array<float, 3>> high(size_t(2 * nb), {-1e30f, -1e30f, -1e30f}); // three highest points of a bin
+	std::vector<int> count(size_t(2 * nb), 0);
+	for (uint32_t j : P.members)
+	{
+		const float* Q = X + 3 * size_t(j);
+		const double q[3] = {Q[0], Q[1], Q[2]};
+		const double d = (F.along(q) - sc) / bin;
+		if (!(std::fabs(d) < nb))
+			continue;
+		const size_t b = size_t(int(std::floor(d)) + nb);
+		++count[b];
+		auto& H = high[b];
+		if (Q[2] > H[2])
+		{
+			H[2] = Q[2];
+			if (H[2] > H[1])
+				std::swap(H[1], H[2]);
+			if (H[1] > H[0])
+				std::swap(H[0], H[1]);
+		}
+	}
+	int right = 0, left = 0;
+	for (int b = 0; b < nb; ++b)
+		left += count[size_t(b)], right += count[size_t(nb + b)];
+	std::vector<std::array<double, 2>> top; // distance from the corner, height
+	for (int b = 0; b < nb; ++b)
+	{
+		const size_t i = size_t(right >= left ? nb + b : nb - 1 - b);
+		if (count[i] >= 5)
+			top.push_back({(b + 0.5) * bin, high[i][2]});
+	}
+	if (top.size() < 3)
+		return false;
+	auto median = [](std::vector<double> v) {
+		std::nth_element(v.begin(), v.begin() + std::ptrdiff_t(v.size() / 2), v.end());
+		return v[v.size() / 2];
+	};
+	// a gable rises from the corner: a line through the tops, taken at the corner
+	std::vector<double> v;
+	for (size_t i = 0; i < top.size(); ++i)
+		for (size_t j = i + 1; j < top.size(); ++j)
+			v.push_back((top[j][1] - top[i][1]) / (top[j][0] - top[i][0]));
+	const double slope = median(v);
+	v.clear();
+	for (const auto& t : top)
+		v.push_back(t[1] - slope * t[0]);
+	const double at0 = median(v);
+	for (double& r : v)
+		r = std::fabs(r - at0);
+	if (std::fabs(slope) > 0.1 && top.size() >= 5 && median(v) < 0.04)
+	{
+		zTop = at0;
+		return true;
+	}
+	// level, perhaps partly hidden (a shrub, a gutter): most of the higher tops
+	v.clear();
+	for (const auto& t : top)
+		v.push_back(t[1]);
+	std::sort(v.begin(), v.end());
+	zTop = v[(v.size() - 1) * 3 / 4];
+	return true;
+}
+} // namespace
+
+bool topFromSides(const Index& idx, const std::vector<const Plane*>& sides, Shape& S)
+{
+	const size_t k = S.corners.size();
+	auto fail = [&S]() {
+		S.top.clear();
+		return false;
+	};
+	if (!S.ok || k == 0 || S.top.size() != k)
+		return fail();
+	auto distance = [](const Plane& P, const Vertex& v) { return std::fabs((v[0] - P.c[0]) * P.n[0] + (v[1] - P.c[1]) * P.n[1] + (v[2] - P.c[2]) * P.n[2]); };
+	// heights seen beside every corner, on each of the walls that meet there
+	std::vector<std::vector<double>> seen(k);
+	std::vector<double> agreed, all;
+	for (size_t i = 0; i < k; ++i)
+	{
+		for (const Plane* P : sides)
+		{
+			if (!P || distance(*P, S.top[i]) > 0.002 || distance(*P, S.bottom[size_t(S.corners[i])]) > 0.002)
+				continue;
+			const WallFrame F(*P);
+			double z = 0;
+			if (F.ok && wallTopAt(idx.xyz(), *P, F, F.along(S.top[i].data()), z))
+				seen[i].push_back(z), all.push_back(z);
+		}
+		std::sort(seen[i].begin(), seen[i].end());
+		if (seen[i].size() >= 2 && seen[i].back() - seen[i].front() < 0.15)
+			agreed.push_back(0.5 * (seen[i].front() + seen[i].back()));
+	}
+	if (all.empty())
+		return fail();
+	std::vector<double>& ref = agreed.empty() ? all : agreed;
+	std::sort(ref.begin(), ref.end());
+	const double usual = ref[ref.size() / 2];
+	std::vector<double> z(k, usual); // a corner with no points beside it gets the usual height
+	for (size_t i = 0; i < k; ++i)
+	{
+		if (seen[i].empty())
+			continue;
+		if (seen[i].back() - seen[i].front() < 0.15)
+			z[i] = 0.5 * (seen[i].front() + seen[i].back());
+		else // one of the walls is hidden or runs on above the other: the height closer to the other corners
+			z[i] = *std::min_element(seen[i].begin(), seen[i].end(), [&](double a, double b) { return std::fabs(a - usual) < std::fabs(b - usual); });
+	}
+	// corners that differ only by the measurement get one level
+	std::vector<size_t> by(k);
+	for (size_t i = 0; i < k; ++i)
+		by[i] = i;
+	std::sort(by.begin(), by.end(), [&](size_t a, size_t b) { return z[a] < z[b]; });
+	for (size_t a = 0; a < k;)
+	{
+		size_t b = a;
+		double sum = 0;
+		const double z0 = z[by[a]];
+		while (b < k && z[by[b]] - z0 < 0.15)
+			sum += z[by[b++]];
+		const double mean = sum / double(b - a);
+		for (; a < b; ++a)
+			z[by[a]] = mean;
+	}
+	for (size_t i = 0; i < k; ++i)
+	{
+		const Vertex &B = S.bottom[size_t(S.corners[i])], T = S.top[i];
+		const double dz = T[2] - B[2];
+		if (z[i] - B[2] < 0.10 || std::fabs(dz) < 1e-6)
+			return fail();
+		const double t = (z[i] - B[2]) / dz;
+		S.top[i] = Vertex{B[0] + (T[0] - B[0]) * t, B[1] + (T[1] - B[1]) * t, z[i]};
+	}
+	return true;
+}
+
 // ===================================================================================== closed shapes
 Shape closedShape(const std::vector<const Plane*>& sides, const Plane& base, const Plane* top, bool autoOrder, double minAngleDeg, const Index* idx)
 {
