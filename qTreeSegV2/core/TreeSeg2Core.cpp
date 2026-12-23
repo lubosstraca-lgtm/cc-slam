@@ -1,6 +1,6 @@
 #include "TreeSeg2Core.h"
 
-#include "GroundCore.h"
+#include "TreeTerrain.h"
 #include "TreeGrow.h"
 #include "SymEigen3.h"
 
@@ -320,7 +320,7 @@ void lineFit(const std::vector<double>& h, const std::vector<double>& v, const s
 }
 
 //! stem from a chain of arcs
-bool stemFromArcs(std::vector<Arc> arcs, const groundcore::Raster& dtm, Stem& s)
+bool stemFromArcs(std::vector<Arc> arcs, const treeterrain::Raster& dtm, Stem& s)
 {
 	for (int pass = 0; pass < 2; ++pass)
 	{
@@ -488,27 +488,27 @@ Result detect(const float* xyz, size_t n, const Params& p, const Progress& progr
 		}
 		// ------------------------------------------------------------------ 1. terrain
 		report("Terén", 0);
-		groundcore::Params gp;
+		treeterrain::Params gp;
 		gp.threads = p.threads;
 		gp.useNormals = false;
-		groundcore::Result G;
+		treeterrain::Result G;
 		if (p.ground)
 		{
 			std::vector<float> gxyz;
 			for (size_t i = 0; i < n; ++i)
 				if (p.ground[i])
 					gxyz.insert(gxyz.end(), xyz + 3 * i, xyz + 3 * i + 3);
-			groundcore::External ext;
+			treeterrain::External ext;
 			ext.xyz = gxyz.data();
 			ext.n = gxyz.size() / 3;
 			ext.alignHeight = false;
-			G = groundcore::classify(xyz, n, {}, gp, ext.n > 100 ? &ext : nullptr, [&](const char*, double f) {
+			G = treeterrain::classify(xyz, n, {}, gp, ext.n > 100 ? &ext : nullptr, [&](const char*, double f) {
 				report("Terén", f);
 				return true;
 			});
 		}
 		else
-			G = groundcore::classify(xyz, n, {}, gp, nullptr, [&](const char*, double f) {
+			G = treeterrain::classify(xyz, n, {}, gp, nullptr, [&](const char*, double f) {
 				report("Terén", f);
 				return true;
 			});

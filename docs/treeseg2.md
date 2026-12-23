@@ -6,7 +6,7 @@ Samostatná DLL (`QTREESEGV2_PLUGIN`) vedľa TreeSeg (V1); V1 ostáva bez zmeny.
 **SLAM → Stromy V2 (náhľad) → Stromy V2 – náhľad** (vybrané jedno mračno).
 
 ## Postup
-1. **Terén** – motor pluginu SLAM terén; ak mračno má terén z neho (`Classification` = 2), použije sa priamo.
+1. **Terén** – výpočet, na ktorom sú stromy odladené (pôvodný motor pluginu SLAM terén); ak mračno má terén z neho (`Classification` = 2), použije sa priamo.
 2. **Rovné plochy** (steny, strechy, plné ploty) sa vyradia skôr, než sa začnú hľadať stromy.
 3. **Cesty k zemi** – z každého bodu vegetácie sa hľadá najkratšia cesta po konároch k zemi (prudké zmeny smeru stoja viac).
    Kde sa cesty z vysokého objektu zbiehajú do jedného miesta pri zemi, tam je **kmeň**.

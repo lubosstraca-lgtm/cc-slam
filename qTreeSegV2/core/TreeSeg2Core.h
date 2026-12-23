@@ -2,7 +2,7 @@
 // TreeSeg V2 – engine (pure C++17, no CloudCompare / Qt)
 //
 // Step 2 of the V2 design (project doc treeseg-v2-navrh.md):
-//   1. terrain: the SLAM terrain engine (qSlamGround/core), or the cloud's own terrain class
+//   1. terrain: TreeTerrain, or the cloud's own terrain class
 //   2. stems from below: circles in horizontal slices 0.6–4.5 m above the terrain (above the shrubs
 //      too), linked into
 //      stem axes (tilt, taper, DBH at 1.3 m, base at the terrain, ± precision)

@@ -15,11 +15,11 @@ if( PLUGIN_STANDARD_QTREESEGV2 )
 			${CMAKE_CURRENT_SOURCE_DIR}/core/TreeSeg2Core.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/core/TreeGrow.h
 			${CMAKE_CURRENT_SOURCE_DIR}/core/TreeGrow.cpp
-			# terrain = the SLAM terrain engine (shared source)
-			${CMAKE_CURRENT_SOURCE_DIR}/../qSlamGround/core/GroundCore.h
-			${CMAKE_CURRENT_SOURCE_DIR}/../qSlamGround/core/GroundCore.cpp
+			# own copy of the terrain engine the trees were tuned on (see the header)
+			${CMAKE_CURRENT_SOURCE_DIR}/core/TreeTerrain.h
+			${CMAKE_CURRENT_SOURCE_DIR}/core/TreeTerrain.cpp
 	)
-	target_include_directories( ${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/core ${CMAKE_CURRENT_SOURCE_DIR}/../qSlamGround/core )
+	target_include_directories( ${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/core )
 
 	include( ${CMAKE_CURRENT_SOURCE_DIR}/../slamkit/slamkit.cmake )
 	slamkit_setup( ${PROJECT_NAME} CC CORE )

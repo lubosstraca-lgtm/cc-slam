@@ -1,5 +1,5 @@
 // treegrow_cli in.f32 out_prefix [key=value]: terrain + TreeGrow; writes _id/_cls/_hag.bin and _trees.csv (as treeseg_cli)
-#include "GroundCore.h"
+#include "TreeTerrain.h"
 #include "TreeGrow.h"
 #include <chrono>
 #include <fstream>
@@ -26,8 +26,8 @@ int main(int argc, char** argv)
 		if (c) { c.read(reinterpret_cast<char*>(g.data()), std::streamsize(n)); c.read(reinterpret_cast<char*>(h.data()), std::streamsize(n * 4)); }
 		else
 		{
-			groundcore::Params gp; gp.useNormals = false;
-			auto G = groundcore::classify(x.data(), n, {}, gp);
+			treeterrain::Params gp; gp.useNormals = false;
+			auto G = treeterrain::classify(x.data(), n, {}, gp);
 			if (!G.ok) { std::cerr << G.error << "\n"; return 1; }
 			g = G.ground; h = G.hag;
 			std::ofstream w(std::string(argv[1]) + ".gnd", std::ios::binary);
