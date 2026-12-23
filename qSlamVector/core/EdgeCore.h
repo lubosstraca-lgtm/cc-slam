@@ -225,6 +225,12 @@ Edge terrainEdge(const Index& idx, const Plane& wall, const Plane& terrain, cons
 Shape closedShapeOnTerrain(const Index& idx, const std::vector<const Plane*>& sides, const Plane& terrain, const Plane* top, bool autoOrder,
                            const TraceParams& trace, const TerrainParams& tr = TerrainParams{}, double minAngleDeg = 10.0);
 
+//! base of a closed outline when no floor was picked, from its sides alone. With `onTerrain` a terrain pick beside
+//! one of the sides (ok = false when there is no terrain in front of any of them); otherwise a level plane where the
+//! points of the sides end: the lowest height two of them agree on (a side may be hidden at the bottom, and one alone
+//! may run on down a stairwell).
+Plane baseFromSides(const Index& idx, const std::vector<const Plane*>& sides, bool onTerrain);
+
 //! joining edges at corners: neighbouring ends are extended / trimmed to the intersection of
 //! their end segments, then (optionally) chained into continuous polylines
 struct JoinParams

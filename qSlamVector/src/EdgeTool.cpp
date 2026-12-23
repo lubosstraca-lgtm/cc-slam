@@ -1494,7 +1494,7 @@ void EdgeTool::fillToolCombo(int preferTool)
 	};
 	static const Item all[] = {
 	    {T_EDGE, "Hrana z 2 rovín", "Klik na prvú a druhú rovinu → ich priesečník (priamka alebo lomená čiara); v exteriéri aj stena + terén = päta steny"},
-	    {T_SHAPE, "Útvar z viacerých rovín", "Podlaha / terén (a strop) + bočné roviny jedného alebo viacerých objektov, Enter → uzavreté obrysy / hranoly (aj tvar L, U, T)"},
+	    {T_SHAPE, "Útvar z viacerých rovín", "Bočné roviny jedného alebo viacerých objektov, podľa potreby aj podlaha / terén a strop, Enter → uzavreté obrysy / hranoly (aj tvar L, U, T)"},
 	    {T_ROOM, "Miestnosť jedným klikom", "Klik na podlahu vnútri miestnosti → steny, ktoré ju ohraničujú, sa nájdu samy → obrys (so stropom hranol); steny sa dajú pridať / odobrať"},
 	    {T_OPEN, "Otvory v stene", "Klik na stenu → dvere a okná ako obdĺžniky v rovine steny"},
 	    {T_PLAN, "Pôdorys podlažia jedným klikom", "Klik na podlahu → všetky steny podlažia v reze nad podlahou, spojené v rohoch"},
@@ -1642,7 +1642,9 @@ bool EdgeTool::devMode() const
 void EdgeTool::updatePanels()
 {
 	const int t = currentTool();
-	m_edgePanel->setVisible(t == T_EDGE);
+	// straight / traced also decides whether the bottom of an outline follows the terrain or only joins its corners
+	m_edgePanel->setVisible(t == T_EDGE || (t == T_SHAPE && exterior()));
+	m_cornerNew->setVisible(t == T_EDGE);
 	m_shapePanel->setVisible(t == T_SHAPE);
 	m_framePanel->setVisible(t == T_FRAME);
 	// the buttons of the panel must not jump under the cursor when the text gets a line longer
@@ -2356,7 +2358,7 @@ void EdgeTool::onToolChanged()
 	{
 	case T_SHAPE:
 		updateShapeInfo();
-		msg3d = "Útvar: klikaj podlahu/strop a bočné roviny, Enter = uzavrieť";
+		msg3d = "Útvar: klikaj steny (podlaha a strop nepovinne), Enter = uzavrieť";
 		break;
 	case T_FRAME:
 		setInfo(frameHint());
@@ -3324,12 +3326,12 @@ void EdgeTool::updateShapeInfo(const QString& extra)
 	for (const auto& P : m_planes)
 		(std::fabs(P.plane.n[2]) > kHorizontalNz ? nh : ns)++;
 	QString t;
-	if (nh == 0)
-		t = "Klikni na <b>podlahu alebo terén</b> (prípadne aj strop) a na bočné roviny objektov.";
+	if (nh + ns == 0)
+		t = "Klikni na <b>steny</b> (bočné roviny) objektu, aspoň 3. Podlaha, terén alebo strop sú nepovinné.";
 	else if (ns < 3)
 		t = QString("Klikni bočné roviny objektu (ešte aspoň %1).").arg(3 - ns);
 	else
-		t = "Pridaj ďalšie roviny alebo <b>Enter</b> = uzavrieť.";
+		t = QString("Pridaj ďalšie roviny alebo <b>Enter</b> = uzavrieť%1.").arg(nh ? "" : " (aj bez podlahy)");
 	if (!extra.isEmpty())
 		t += "<br>" + extra;
 	setInfo(t);
@@ -3423,6 +3425,9 @@ void EdgeTool::closeShape()
 			comp[find(int(a))].push_back(sides[a]);
 		for (auto& c : comp)
 			objects.push_back(c.second);
+		// corners hidden by a drain pipe or a shrub: walls that do not touch are still one object when none closes alone
+		if (std::none_of(objects.begin(), objects.end(), [](const std::vector<int>& o) { return o.size() >= 3; }))
+			objects = {sides};
 	}
 
 	QStringList done, failed;
@@ -3524,6 +3529,13 @@ bool EdgeTool::makeShape(const std::vector<int>& sideIdx, QString& summary, QStr
 	}
 	if (terrain)
 		base = terrain;
+	if (!top && !base)
+	{
+		// only a ceiling was picked, lower than the walls (they run on above it): it is the top, not the base
+		for (const auto& SP : m_planes)
+			if (SP.plane.n[2] < -kHorizontalNz && zmax - heightAt(SP.plane) < heightAt(SP.plane) - zmin)
+				top = &SP.plane;
+	}
 	if (!base)
 	{
 		// no floor below: any horizontal plane closest to the bottom of the object
@@ -3532,14 +3544,24 @@ bool EdgeTool::makeShape(const std::vector<int>& sideIdx, QString& summary, QStr
 			if (std::fabs(SP.plane.n[2]) > kHorizontalNz && !SP.plane.terrain && &SP.plane != top && std::fabs(heightAt(SP.plane) - zmin) < best)
 				best = std::fabs(heightAt(SP.plane) - zmin), base = &SP.plane;
 	}
-	if (!base)
-	{
-		error = "chýba podlaha (vodorovná rovina)";
-		return false;
-	}
 	std::vector<const edgecore::Plane*> sides;
 	for (int i : sideIdx)
 		sides.push_back(&m_planes[size_t(i)].plane);
+	// no floor picked: the outline stands on the terrain beside the walls, or where the points of the walls end
+	edgecore::Plane own;
+	if (!base)
+	{
+		if (terrainActive())
+			own = edgecore::baseFromSides(*m_index, sides, true);
+		if (!own.ok)
+			own = edgecore::baseFromSides(*m_index, sides, false);
+		if (!own.ok)
+		{
+			error = "steny nemajú body";
+			return false;
+		}
+		base = &own;
+	}
 	edgecore::Shape S;
 	if (base->terrain)
 	{
@@ -3550,8 +3572,10 @@ bool EdgeTool::makeShape(const std::vector<int>& sideIdx, QString& summary, QStr
 		QApplication::setOverrideCursor(Qt::WaitCursor);
 		S = edgecore::closedShapeOnTerrain(*m_index, sides, *base, top, !m_clickOrder->isChecked(), tp);
 		QApplication::restoreOverrideCursor();
+		if (!S.ok && base == &own)
+			own = edgecore::baseFromSides(*m_index, sides, false); // the terrain was not picked by hand: a level outline instead
 	}
-	else
+	if (!base->terrain)
 		S = edgecore::closedShape(sides, *base, top, !m_clickOrder->isChecked(), 10.0, m_index.get());
 	if (!S.ok)
 	{
@@ -3571,7 +3595,12 @@ bool EdgeTool::makeShape(const std::vector<int>& sideIdx, QString& summary, QStr
 		return false;
 	}
 
-	return emitShape(S, *base, top, base->terrain ? "Objekt na teréne" : "Útvar", summary);
+	if (!emitShape(S, *base, top, base->terrain ? "Objekt na teréne" : "Útvar", summary))
+		return false;
+	if (base == &own)
+		summary += base->terrain ? QString::fromUtf8(", spodok na teréne pri stenách")
+		                         : QString::fromUtf8(", bez podlahy: spodok tam, kde končia body stien (výška %1 m)").arg(own.c[2], 0, 'f', 2);
+	return true;
 }
 
 bool EdgeTool::emitShape(const edgecore::Shape& S, const edgecore::Plane& baseRef, const edgecore::Plane* top, const QString& kindName, QString& summary)

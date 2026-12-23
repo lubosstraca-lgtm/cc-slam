@@ -94,10 +94,11 @@ sú prerušované vo vrstve HRANY_ODHAD. Pri iných hranách (podlaha a stena, s
 
 ### Kostra budovy
 
-Zvislé rohy, horné hrany a päta celej budovy z označených stien, naraz.
+Zvislé rohy, horné hrany a päta celej budovy z označených stien, naraz. Rohy sa hľadajú len medzi stenami v zozname
+**Vybrané**, nič iné z mračna sa nekreslí. Päta na teréne terén vždy kopíruje (zlom do 3 cm).
 
 1. **Označím steny sám**: klikni na steny. Kusy tej istej steny (medzi oknami, za balkónom) sa pridajú samy, zvyšok
-   pridá Shift + klik. Alebo **Navrhnúť celý dom z jedného kliknutia**: klikni na jednu stenu a ostatné sa okolo
+   pridá Shift + klik. Alebo (voliteľne) **Navrhnúť celý dom z jedného kliknutia**: klikni na jednu stenu a ostatné sa okolo
    domu nájdu samy.
 2. Steny v zozname **Vybrané** sú vo farbách aj v 3D okne. Skontroluj ich, chýbajúcu doklikni, zlú odober (Delete).
    *Nájsť susedné steny* skúsi pokračovať od označenej steny.
@@ -119,8 +120,17 @@ Hrane z 2 rovín (asi 3 mm na skúšobných mračnách), rozdiel je v tom, koľk
 
 ### Útvar z viacerých rovín
 
-Klikni podlahu (prípadne aj strop) a bočné roviny objektu, potom **Enter**. Bočné roviny sa zoskupia do
-objektov automaticky (ktoré sa dotýkajú) alebo ručne (*Ďalší objekt*). Strany sa zoradia podľa toho, ktoré
+Klikni aspoň 3 bočné roviny (steny) objektu, potom **Enter**. Podlaha, terén aj strop sú nepovinné:
+
+- **bez podlahy v exteriéri** s klasifikovaným terénom stojí obrys na teréne pri stenách,
+- **bez podlahy inak** je spodok vodorovný, tam, kde končia body stien. Rozhoduje najnižšia výška, na ktorej sa
+  zhodnú aspoň dve steny, takže stena zakrytá skriňou ani stena klesajúca do suterénu výšku nepokazí,
+- **so stropom** vznikne hranol.
+
+*Priamka / Lomená* pri obryse na teréne: *Lomená* kopíruje terén pozdĺž stien, *Priamka* spojí len rohy vo výške
+terénu. Steny, ktoré sa pri rohu nedotýkajú (zvod, krík), sa spoja do jedného objektu, ak sa inak žiadny neuzavrie.
+
+Bočné roviny sa zoskupia do objektov automaticky (ktoré sa dotýkajú) alebo ručne (*Ďalší objekt*). Strany sa zoradia podľa toho, ktoré
 susedia – funguje aj **tvar L, U, T** a uskočené steny (dve rovnobežné susedné steny dostanú medzi sebou
 krátky spoj). Ak automatické poradie zlyhá, zapni *Poradie strán podľa klikania*. Vznikne uzavretý obrys,
 so stropom hranol (OBRYS_DOLE, OBRYS_HORE, ZVISLE_HRANY). V konzole sú dĺžky strán, uhly, obvod, plocha a výška.

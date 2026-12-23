@@ -73,6 +73,28 @@ int main()
 	}
 	const double trueArea = 6 * 4 + 4 * 3.7 + 5 * 5; // [0..6]x[0..4] + [6..10]x[0.3..4] + [0..5]x[4..9]
 	printf("worst vertex error %.4f m, area error %.4f\n", worst, S.area - trueArea);
+	// the same outline without a floor: level, where the points of the walls end
+	bool noFloor = false;
+	{
+		// one wall is hidden up to 1.2 m: it does not decide the height
+		std::vector<edgecore::Plane> w2 = walls;
+		std::vector<uint32_t> kept;
+		for (uint32_t j : w2[2].members)
+			if (idx.xyz()[3 * size_t(j) + 2] > 1.2f)
+				kept.push_back(j);
+		w2[2].members = kept;
+		std::vector<const edgecore::Plane*> s2;
+		for (int i : {3, 0, 5, 1, 6, 2, 4})
+			s2.push_back(&w2[size_t(i)]);
+		const edgecore::Plane own = edgecore::baseFromSides(idx, s2, false);
+		const edgecore::Shape S2 = edgecore::closedShape(s2, own, nullptr, true, 10.0, &idx);
+		double diff = 0;
+		for (size_t i = 0; i < S2.bottom.size() && i < S.bottom.size(); ++i)
+			diff = std::max(diff, std::hypot(S2.bottom[i][0] - S.bottom[i][0], S2.bottom[i][1] - S.bottom[i][1]));
+		printf("without a floor: ok %d, height %.3f, %zu vertices, corners moved %.4f m\n", S2.ok, own.c[2], S2.bottom.size(), diff);
+		noFloor = S2.ok && S2.bottom.size() == S.bottom.size() && std::fabs(own.c[2]) < 0.05 && diff < 0.005;
+		noFloor = noFloor && !edgecore::baseFromSides(idx, s2, true).ok; // no terrain classification here
+	}
 	// floor plan of the "storey": cut 1 m above the clicked ground
 	edgecore::Segmentation seg;
 	edgecore::segment(idx, gp, seg);
@@ -82,7 +104,7 @@ int main()
 		nv += L.size();
 	printf("floor plan: ok %d %s, %zu segments, %zu polylines, %zu vertices, %zu corners joined\n", FP.ok, FP.error.c_str(), FP.segments, FP.lines.size(), nv,
 	       FP.corners);
-	const bool ok = S.bottom.size() == 8 && worst < 0.02 && std::fabs(S.area - trueArea) < 0.1 && FP.ok && FP.lines.size() <= 2 && FP.corners >= 5;
+	const bool ok = noFloor && S.bottom.size() == 8 && worst < 0.02 && std::fabs(S.area - trueArea) < 0.1 && FP.ok && FP.lines.size() <= 2 && FP.corners >= 5;
 	printf(ok ? "OK\n" : "FAILED\n");
 	return ok ? 0 : 1;
 }

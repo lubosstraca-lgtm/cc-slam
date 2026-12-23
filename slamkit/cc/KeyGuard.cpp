@@ -66,6 +66,12 @@ bool KeyCatcher::eventFilter(QObject* obj, QEvent* e)
 	if (!m_keys.contains(k->key()) || (k->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)))
 		return QObject::eventFilter(obj, e);
 	if (QApplication::activeModalWidget() || QApplication::activePopupWidget())
+	{
+		m_popupKey = quint64(k->timestamp());
+		return QObject::eventFilter(obj, e);
+	}
+	// Enter in an open list (combo box) closes it and then travels on to its parents: still the same key press
+	if (m_popupKey && quint64(k->timestamp()) == m_popupKey)
 		return QObject::eventFilter(obj, e);
 	if (m_when && !m_when())
 		return QObject::eventFilter(obj, e);

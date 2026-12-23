@@ -1526,6 +1526,74 @@ Shape closedShapeOnTerrain(const Index& idx, const std::vector<const Plane*>& si
 	return S;
 }
 
+Plane baseFromSides(const Index& idx, const std::vector<const Plane*>& sides, bool onTerrain)
+{
+	Plane base;
+	base.n[0] = 0, base.n[1] = 0, base.n[2] = 1;
+	const float* X = idx.xyz();
+	std::vector<double> low; // where the points of every side end
+	for (const Plane* P : sides)
+	{
+		if (!P || P->members.empty())
+			continue;
+		std::vector<float> z;
+		z.reserve(P->members.size());
+		for (uint32_t j : P->members)
+			z.push_back(X[3 * size_t(j) + 2]);
+		const size_t q = z.size() / 200; // 0.5 %: single stray points do not count
+		std::nth_element(z.begin(), z.begin() + std::ptrdiff_t(q), z.end());
+		const double zl = z[q];
+		low.push_back(zl);
+		if (!onTerrain)
+			continue;
+		// terrain in front of the wall (its normal faces the scanner), beside the lowest part of it
+		const double nh = std::hypot(P->n[0], P->n[1]);
+		if (!(nh > 0.5))
+			continue;
+		const float c[3] = {float(P->c[0] + 0.8 * P->n[0] / nh), float(P->c[1] + 0.8 * P->n[1] / nh), float(zl)};
+		std::vector<uint32_t> near;
+		idx.radius(c, 2.0f, near);
+		double best = 1e300;
+		uint32_t pick = 0;
+		for (uint32_t j : near)
+		{
+			const float* Q = X + 3 * size_t(j);
+			const double front = ((Q[0] - P->c[0]) * P->n[0] + (Q[1] - P->c[1]) * P->n[1]) / nh;
+			if (!idx.isGround(j) || front < 0.1)
+				continue;
+			const double d = std::hypot(double(Q[0]) - c[0], double(Q[1]) - c[1]);
+			if (d < best)
+				best = d, pick = j;
+		}
+		if (best < 1e300)
+		{
+			const Plane T = terrainPick(idx, X + 3 * size_t(pick));
+			if (T.ok)
+				return T;
+		}
+	}
+	if (onTerrain || low.empty())
+	{
+		base.error = onTerrain ? "no terrain beside the sides" : "sides without points";
+		return base;
+	}
+	std::sort(low.begin(), low.end());
+	double z = low.front();
+	for (size_t i = 0; i + 1 < low.size(); ++i)
+		if (low[i + 1] - low[i] < 0.10)
+		{
+			z = low[i];
+			break;
+		}
+	for (const Plane* P : sides)
+		if (P)
+			for (int d = 0; d < 2; ++d)
+				base.c[d] += P->c[d] / double(sides.size());
+	base.c[2] = z;
+	base.ok = true;
+	return base;
+}
+
 // ===================================================================================== closed shapes
 Shape closedShape(const std::vector<const Plane*>& sides, const Plane& base, const Plane* top, bool autoOrder, double minAngleDeg, const Index* idx)
 {

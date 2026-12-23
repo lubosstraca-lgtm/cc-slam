@@ -57,5 +57,6 @@ private:
 	std::function<void(int)> m_onKey;
 	std::function<bool()> m_when;
 	bool m_on = false;
+	quint64 m_popupKey = 0; //!< time stamp of the last key press that went to an open popup
 };
 } // namespace slamkit

@@ -207,6 +207,18 @@ int main()
 	printf("\n  worst |dz| %.4f m, area %.3f, perimeter %.3f\n", worstS, S.area, S.perimeter);
 	if (S.corners.size() != 4 || worstS > 0.03 || std::fabs(S.area - 60.0) > 0.1)
 		++fails;
+	// the same without a terrain click: found in front of the walls
+	{
+		const std::vector<const edgecore::Plane*> sides = {&W, &We, &Wn, &Ww};
+		const edgecore::Plane own = edgecore::baseFromSides(idx, sides, true);
+		const edgecore::Shape S1 = own.ok ? edgecore::closedShapeOnTerrain(idx, sides, own, nullptr, true, trc) : edgecore::Shape{};
+		double worst1 = 0;
+		for (const auto& v : S1.bottom)
+			worst1 = std::max(worst1, std::fabs(v[2] - terrainZ(v[0], v[1])));
+		printf("outline without a terrain click: ok %d, %zu vertices, worst |dz| %.4f m, area %.3f\n", S1.ok, S1.bottom.size(), worst1, S1.area);
+		if (!S1.ok || S1.corners.size() != 4 || worst1 > 0.03 || std::fabs(S1.area - 60.0) > 0.1)
+			++fails;
+	}
 	// ---- terrain on two levels: a terrace behind a 1.2 m retaining wall, a planter box, a car
 	{
 		std::vector<float> X2, N2;
