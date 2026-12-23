@@ -37,8 +37,8 @@ public:
 	//! optional: the first item is "bez trajektórie"
 	TrajectoryCombo(ccMainAppInterface* app, bool optional);
 	//! fills it with the other clouds of the DB tree and keeps the choice; without one: the cloud
-	//! named `last`, else one with "traj" in its name, else (small) a much smaller cloud with GPS time
-	void refresh(const std::vector<ccPointCloud*>& own, const QString& last, bool needFields, bool small);
+	//! named `last`, else one with "traj" in its name, else (guessBySize) a much smaller cloud with GPS time
+	void refresh(const std::vector<ccPointCloud*>& own, const QString& last, bool needFields, bool guessBySize);
 	//! other clouds: guess again
 	void forget() { m_byHand = false; }
 	ccPointCloud* cloud() const;

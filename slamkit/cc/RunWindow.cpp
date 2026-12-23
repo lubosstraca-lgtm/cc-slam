@@ -67,7 +67,7 @@ TrajectoryCombo::TrajectoryCombo(ccMainAppInterface* app, bool optional)
 	QObject::connect(this, QOverload<int>::of(&QComboBox::activated), this, [this](int) { m_byHand = true; });
 }
 
-void TrajectoryCombo::refresh(const std::vector<ccPointCloud*>& own, const QString& last, bool needFields, bool small)
+void TrajectoryCombo::refresh(const std::vector<ccPointCloud*>& own, const QString& last, bool needFields, bool guessBySize)
 {
 	const unsigned keep = currentData().toUInt();
 	size_t total = 0;
@@ -102,7 +102,7 @@ void TrajectoryCombo::refresh(const std::vector<ccPointCloud*>& own, const QStri
 			byLast = i;
 		if (byName < 0 && t->getName().contains("traj", Qt::CaseInsensitive))
 			byName = i;
-		if (bySize < 0 && small && size_t(t->size()) * 5 < total && !guessTimeField(t).isEmpty())
+		if (bySize < 0 && guessBySize && size_t(t->size()) * 5 < total && !guessTimeField(t).isEmpty())
 			bySize = i;
 		addItem(QString::fromUtf8("%1 (%2 bodov)").arg(t->getName()).arg(t->size()), t->getUniqueID());
 	}
