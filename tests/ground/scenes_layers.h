@@ -1,6 +1,7 @@
 #pragma once
 // More synthetic scenes, for the terrain from layers: raised garden with reflections under it, steep cut, stairs
-// and ramp, parked cars and a hedge, underpass with a bridge, mounds around trees, a room with a ceiling.
+// and ramp, parked cars and a hedge, underpass with a bridge, mounds around trees, a room with a ceiling,
+// small dense shrubs on a terrace.
 #include "scenes.h"
 
 #include <algorithm>
@@ -233,6 +234,61 @@ inline Scene bridge()
 	}
 	walk(s, 1, 7, 23, 7, s.terrain);
 	walk(s, 12, 1, 12, 13, [](double, double) { return 5.2; });
+	return s;
+}
+
+// ------------------------------------------------------------------ terrace with small dense shrubs (20-35 cm): the
+// leaves hide the ground, so the lowest points there are the shrub. Two steps beside them are terrain
+inline Scene smallShrubs()
+{
+	Scene s;
+	s.name = "small shrubs";
+	s.terrain = [](double x, double y) {
+		if (y < 6)
+			return 0.0;
+		if (x > 14 && x < 15 && y < 6.8)
+			return y < 6.4 ? 0.4 : 0.8; // steps up to the terrace
+		return 1.2 + 0.04 * (y - 6);
+	};
+	Builder b(s, 47, 0.003f);
+	struct Bush
+	{
+		double x, y, r, height;
+	};
+	std::vector<Bush> bushes;
+	for (int i = 0; i < 12; ++i)
+		bushes.push_back({1.2 + 1.5 * i + (i > 7 ? 1.0 : 0.0), 7.0 + 1.3 * (i % 3), 0.28 + 0.03 * (i % 5), 0.20 + 0.03 * (i % 6)});
+	auto covered = [&bushes](double x, double y) {
+		for (const Bush& q : bushes)
+			if (std::hypot(x - q.x, y - q.y) < 0.92 * q.r)
+				return true;
+		return false;
+	};
+	for (double x = 0; x <= 20; x += 0.035)
+		for (double y = 0; y <= 12; y += 0.035)
+			if (!covered(x, y))
+				b.ground(x, y);
+	for (double x = 0; x <= 20; x += 0.035) // the wall under the terrace
+		for (double z = 0.05; z < 1.2; z += 0.035)
+			if (!(x > 14 && x < 15))
+				b.add(x, 6, z, 0, -1, 0, C_OBJECT);
+	for (const Bush& q : bushes)
+	{
+		// a dome of leaves with steep sides, 8 cm thick
+		const int m = int(6000 * q.r * q.r * 3);
+		for (int i = 0; i < m; ++i)
+		{
+			const double a = b.U(0, 6.2831853), t = std::sqrt(b.U(0, 1)), r = q.r * t;
+			const double x = q.x + r * std::cos(a), y = q.y + r * std::sin(a);
+			const double up = q.height * std::sqrt(std::max(0.0, 1 - std::pow(t, 6))), z = std::max(0.02, up - b.U(0, 0.08));
+			double nx, ny, nz;
+			b.randomDir(nx, ny, nz);
+			nx = 0.5 * nx + t * std::cos(a), ny = 0.5 * ny + t * std::sin(a), nz = 0.5 * nz + 1.2 * (1 - 0.6 * t);
+			const double l = std::sqrt(nx * nx + ny * ny + nz * nz);
+			b.add(x, y, s.terrain(x, y) + z, nx / l, ny / l, nz / l, C_OBJECT);
+		}
+	}
+	walk(s, 1, 3, 19, 3, s.terrain);
 	return s;
 }
 

@@ -119,20 +119,24 @@ Doterajšia metóda pozná v bunke jedinú výšku. Keď je pod záhradou pár o
 3. O každej ploche rozhodne ako o celku: chodilo sa po nej, ako vysoko je nad okolím, aká je veľká, bola videná zhora či zdola.
 4. Riedky povrch pod pevným je pravdepodobne odraz – sám o teréne nerozhodne, môže ho len potvrdiť.
 5. Mäkké povrchy (tráva, kríky) sledujú spodnú obálku; hladké hrbole okolo koreňov stromov ostanú terénom.
+6. Malá vyvýšená plocha (do 1,3 m², 12 až 70 cm nad okolím) so schodom na okraji, ktorá nie je hladká ako dlažba, je vrch
+   hustého kríka alebo kvetináč, pod ktorým zem nevidno. Terénom nie je. Schody, obrubníky a okraje terás ostanú.
 
 Porovnanie na kontrolných plochách (podiel nájdeného terénu):
 
 | | doterajšia pred 23. 12. 2026 | doterajšia po zjednotení | Vrstvy |
 |---|---|---|---|
 | záhrada za múrom, Záhorská | 68 % | 80 % | **98 %** |
-| terasy, Záhorská | 87 % | 88 % | **97 %** |
+| terasy, Záhorská | 87 % | 88 % | **96 %** |
 | umelý zárez 1:1 | 65 % | 100 % | 100 % |
 
-Slabé miesta novej metódy: kríky (o niečo viac bodov spodku kríka označí ako terén), päta múru niekoľko centimetrov, les s
+Terasy mali pred vynechaním nízkych kríkov 97 %; v kontrolnej ploche boli aj vrchy kríkov a kvetináča.
+
+Slabé miesta novej metódy: body do tolerancie nad zemou na spodku kríka, hladké oblé kríky do 20 cm, päta múru niekoľko centimetrov, les s
 hustým podrastom. Letecké mračná neboli skúšané.
 
 ## Testy
 
 `tests/ground/` – umelé scény so známym terénom: `run_scenes` (doterajšia metóda), `run_layers` (Vrstvy: aj záhrada za múrom,
-zárezy, schody, podjazd, hrbole pod stromami, strop videný zdola), `run_export` (DXF, LandXML, ASCII grid), `run_ramp`, `run_ground`.
+zárezy, schody, podjazd, hrbole pod stromami, nízke husté kríky, strop videný zdola), `run_export` (DXF, LandXML, ASCII grid), `run_ramp`, `run_ground`.
 Zhodu metódy Les s TreeSeg kontroluje `tests/treeseg/run_ground.cpp`.

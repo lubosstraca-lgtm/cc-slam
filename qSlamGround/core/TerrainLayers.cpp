@@ -206,6 +206,7 @@ struct Layer
 	bool firm = false;              //!< hard ground (road, floor, mown lawn)
 	bool walked = false;            //!< right under the trajectory
 	bool terrain = false;
+	bool refused = false;           //!< top of a small shrub, never terrain
 };
 
 //! smooth connected surface
@@ -267,7 +268,7 @@ private:
 	std::vector<int> source;          //!< layer the model of an empty cell comes from
 	std::vector<uint8_t> fromExternal;
 
-	size_t nSparse = 0, nAccepted = 0, nSoft = 0, nConfirmed = 0;
+	size_t nSparse = 0, nAccepted = 0, nSoft = 0, nTufts = 0, nConfirmed = 0;
 
 	void makeGrid();
 	void makeVoxels();
@@ -280,6 +281,8 @@ private:
 	void chooseSegments();
 	bool acceptSegment(int index, int pass, bool& undecided) const;
 	void filterSoft();
+	void dropTufts();
+	void levelPatches();
 	void keepMounds(std::vector<uint8_t>& kill) const;
 	void cleanUp();
 	void fillModel();
@@ -1317,6 +1320,167 @@ void Engine::filterSoft()
 	}
 }
 
+//! tops of small dense shrubs: they hide the ground under them, so their top is the lowest surface there and
+//! looks like ground. A small patch that stands above the terrain around it with a step and is not as smooth
+//! as paving is no terrain. Mounds at a trunk have no step
+void Engine::dropTufts()
+{
+	constexpr double kRadius = 1.0, kMaxArea = 1.3; // (m), (m2)
+	constexpr float kRise = 0.08f, kStep = 0.10f;   // (m)
+	constexpr double kSmooth = 0.007;               // (m) scatter of paving and concrete
+	constexpr double kMinRise = 0.12, kMaxRise = 0.7; // (m) lower: ballast, clods; higher: strips of the next terrace
+	const int r = int(kRadius / h + 0.5);
+	std::vector<std::pair<int, int>> disc;
+	for (int j = -r; j <= r; ++j)
+		for (int i = -r; i <= r; ++i)
+			if (i * i + j * j <= r * r)
+				disc.push_back({i, j});
+	std::vector<float> top(cells), low(cells), base(cells);
+	std::vector<uint8_t> seen(cells);
+	std::vector<int> stack, blob;
+	for (int it = 0; it < 3; ++it)
+	{
+		// the terrain without patches narrower than the disc (morphological opening; slopes stay as they are)
+		for (size_t c = 0; c < cells; ++c)
+			top[c] = terrain[c] >= 0 ? layers[size_t(terrain[c])].z : kNaN;
+		auto extreme = [&](const std::vector<float>& in, std::vector<float>& out, float sign) {
+			parallelFor(cells, threads, [&](size_t a, size_t b) {
+				for (size_t c = a; c < b; ++c)
+				{
+					out[c] = in[c];
+					if (std::isnan(in[c]))
+						continue;
+					const int x = int(c % size_t(nx)), y = int(c / size_t(nx));
+					for (const auto& d : disc)
+					{
+						const int X = x + d.first, Y = y + d.second;
+						if (X < 0 || Y < 0 || X >= nx || Y >= ny)
+							continue;
+						const float v = in[size_t(Y) * size_t(nx) + size_t(X)];
+						if (sign * v > sign * out[c]) // false for NaN
+							out[c] = v;
+					}
+				}
+			});
+		};
+		extreme(top, low, -1);
+		extreme(low, base, 1);
+		auto raised = [&](int c) { return terrain[size_t(c)] >= 0 && top[size_t(c)] - base[size_t(c)] > kRise; };
+
+		std::vector<int> drop;
+		std::fill(seen.begin(), seen.end(), uint8_t(0));
+		for (size_t c0 = 0; c0 < cells; ++c0)
+		{
+			if (seen[c0] || !raised(int(c0)))
+				continue;
+			blob.clear();
+			stack.assign(1, int(c0));
+			seen[c0] = 1;
+			int edges = 0, steps = 0, lower = 0, gaps = 0, firm = 0, wall = 0, rough = 0, near = 0;
+			double rise = 0, scatter = 0;
+			while (!stack.empty())
+			{
+				const int c = stack.back();
+				stack.pop_back();
+				blob.push_back(c);
+				const Layer& L = layers[size_t(terrain[size_t(c)])];
+				firm += L.firm;
+				wall += L.wall;
+				rise += top[size_t(c)] - base[size_t(c)];
+				scatter += L.rough;
+				for (uint32_t k = voxelStart[size_t(c)]; k < voxelStart[size_t(c) + 1]; ++k)
+				{
+					const Voxel& v = voxels[k];
+					const double d = v.z - L.z - L.gx * (v.x - centreX(c)) - L.gy * (v.y - centreY(c));
+					if (std::fabs(d) < 0.06)
+					{
+						++near;
+						rough += v.kind == V_ROUGH;
+					}
+				}
+				around(c, 1, [&](int cell, int dx, int dy) {
+					if (raised(cell))
+					{
+						if (!seen[size_t(cell)])
+						{
+							seen[size_t(cell)] = 1;
+							stack.push_back(cell);
+						}
+						return;
+					}
+					const int t = terrain[size_t(cell)];
+					if (t < 0)
+					{
+						++gaps;
+						return;
+					}
+					const double down = L.z - layers[size_t(t)].z;
+					++edges;
+					steps += gap(L, layers[size_t(t)], dx, dy) > kStep;
+					lower += down > 0.02 && down < kMaxRise;
+				});
+			}
+			const double size = double(blob.size());
+			// lower ground on all sides: leaves may be dense enough to look firm. The top of a garden wall has
+			// a deep drop on one side
+			const bool island = lower > 0.9 * edges && edges > gaps;
+			if (size * h * h > kMaxArea || wall > 0.3 * size || rise < kMinRise * size || rise > kMaxRise * size || steps <= 0.25 * edges)
+				continue;
+			const bool smooth = rough < 0.3 * near && scatter < kSmooth * size; // a step, a kerb, a lid
+			if (smooth || (rough < 0.4 * near && firm > 0.7 * size && !island))
+				continue;
+			drop.insert(drop.end(), blob.begin(), blob.end());
+		}
+		for (int c : drop)
+		{
+			layers[size_t(terrain[size_t(c)])].refused = true;
+			for (uint32_t k = layerStart[size_t(c)]; k < layerStart[size_t(c) + 1]; ++k)
+				layers[k].terrain = false;
+			terrain[size_t(c)] = -1;
+		}
+		nTufts += drop.size();
+		if (drop.empty())
+			break;
+	}
+}
+
+//! the side of a shrub: a steep patch in terrain that is not steep there. Its slope would carry the terrain up
+//! into the shrub, so the cell takes the slope of its surroundings
+void Engine::levelPatches()
+{
+	std::vector<std::pair<int, std::array<float, 2>>> flatter;
+	for (size_t c = 0; c < cells; ++c)
+	{
+		if (terrain[c] < 0)
+			continue;
+		const Layer& L = layers[size_t(terrain[c])];
+		if (std::hypot(L.gx, L.gy) < 0.6f)
+			continue;
+		double A[12] = {0};
+		int m = 0;
+		around(int(c), 2, [&](int cell, int dx, int dy) {
+			const int t = terrain[size_t(cell)];
+			if (t < 0)
+				return;
+			const double v[4] = {1, dx * h, dy * h, double(layers[size_t(t)].z - L.z)};
+			++m;
+			for (int r = 0; r < 3; ++r)
+				for (int q = 0; q < 4; ++q)
+					A[r * 4 + q] += v[r] * v[q];
+		});
+		A[0] += 1e-6;
+		A[5] += 1e-4;
+		A[10] += 1e-4;
+		if (m >= 9 && solve(A, 3) && std::hypot(L.gx - A[7], L.gy - A[11]) > 0.5)
+			flatter.push_back({terrain[c], {float(A[7]), float(A[11])}});
+	}
+	for (const auto& q : flatter)
+	{
+		layers[size_t(q.first)].gx = q.second[0];
+		layers[size_t(q.first)].gy = q.second[1];
+	}
+}
+
 void Engine::cleanUp()
 {
 	// a narrow groove (flangeway of a level crossing): the model follows the surface that more neighbours continue
@@ -1355,7 +1519,8 @@ void Engine::cleanUp()
 		terrain[q.first] = q.second;
 
 	// an upper level in the same cell counts only as a firm surface with head room under it (bridge) or
-	// when it continues in a neighbouring cell (terrace edge)
+	// when it continues in a neighbouring cell (terrace edge). Low ones (kerb, top of a small shrub) have to
+	// continue level, not only along their own slope
 	std::vector<uint32_t> off;
 	for (size_t c = 0; c < cells; ++c)
 		for (uint32_t k = layerStart[c]; k < layerStart[c + 1]; ++k)
@@ -1365,10 +1530,16 @@ void Engine::cleanUp()
 				continue;
 			bool ok = L.firm && terrain[c] >= 0 && L.z - layers[size_t(terrain[c])].z > 1.8f;
 			if (!ok && (L.firm || L.flat))
+			{
+				const bool low = terrain[c] < 0 || L.z - layers[size_t(terrain[c])].z < 0.7f;
+				int links = 0;
 				around(int(c), 1, [&](int cell, int dx, int dy) {
 					const int t = terrain[size_t(cell)];
-					ok |= (dx || dy) && t >= 0 && gap(L, layers[size_t(t)], dx, dy) < 1.5 * p.smooth;
+					links += (dx || dy) && t >= 0 && gap(L, layers[size_t(t)], dx, dy) < 1.5 * p.smooth &&
+					         (!low || std::fabs(L.z - layers[size_t(t)].z) < 1.5 * p.smooth);
 				});
+				ok = links > (low ? 1 : 0);
+			}
 			if (!ok)
 				off.push_back(k);
 		}
@@ -1438,7 +1609,7 @@ void Engine::confirmAndRefine()
 	for (size_t c = 0; c < cells; ++c)
 		if (terrain[c] < 0 && distance[c] * h < 6)
 			for (uint32_t k = layerStart[c]; k < layerStart[c + 1]; ++k)
-				if (std::fabs(layers[k].z - model[c]) < 0.10f + 0.02f * float(distance[c]))
+				if (!layers[k].refused && std::fabs(layers[k].z - model[c]) < 0.10f + 0.02f * float(distance[c]))
 				{
 					if (!layers[k].terrain)
 					{
@@ -1448,6 +1619,7 @@ void Engine::confirmAndRefine()
 					}
 					break;
 				}
+	levelPatches();
 	parallelFor(cells, threads, [&](size_t a, size_t b) {
 		for (size_t c = a; c < b; ++c)
 		{
@@ -1660,7 +1832,9 @@ groundcore::Result Engine::run()
 	if (!stage("Terén: tráva a kríky", 0.70))
 		return R;
 	filterSoft();
+	dropTufts();
 	cleanUp();
+	levelPatches();
 	size_t observed = 0;
 	for (int t : terrain)
 		observed += t >= 0;
@@ -1694,7 +1868,7 @@ groundcore::Result Engine::run()
 	}
 	log << "Terrain layers: " << layers.size() << " in " << nx << " x " << ny << " cells of " << h << " m, " << nSparse << " likely reflections; "
 	    << nAccepted << " of " << segments.size() << " surfaces are terrain\n";
-	log << "Soft surfaces: " << nSoft << " cells removed; " << nConfirmed << " cells confirmed by sparse points; terrain seen in " << observed << " cells\n";
+	log << "Soft surfaces: " << nSoft << " cells removed; tops of small shrubs: " << nTufts << " cells; " << nConfirmed << " cells confirmed by sparse points; terrain seen in " << observed << " cells\n";
 	if (external && external->xyz && external->n > 0)
 	{
 		if (!stage("Terén: externý terén", 0.86))

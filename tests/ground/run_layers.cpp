@@ -93,6 +93,7 @@ int main(int argc, char** argv)
 	add(yard(), ext, 0.99, 0.002, 0.003, 0.03, 0);
 	add(bridge(), ext, 0.99, 0.002, 0.02, 0.02, 0);
 	add(mounds(), ext, 0.99, 0.002, 0.002, 0.03, 0);
+	add(smallShrubs(), ext, 0.99, 0.08, 0.11, 0.03, 0); // before 26 and 34 %
 
 	for (const Case& c : cases)
 	{
