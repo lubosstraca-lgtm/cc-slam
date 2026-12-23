@@ -655,8 +655,9 @@ ccXRayFilter::ccXRayFilter()
 
 ccXRayFilter::~ccXRayFilter()
 {
-	// GL objects go with the context when it is not current any more
-	if (m_glOk && m_win && QOpenGLContext::currentContext() == m_win->getOpenGLContext())
+	// GL objects go with the context when it is not current any more. Do not ask m_win here: CloudCompare deletes
+	// the filter in ~ccGLWindowInterface, when getOpenGLContext() is already pure virtual (crash on closing)
+	if (m_glOk && m_ctx && QOpenGLContext::currentContext() == m_ctx)
 	{
 		for (auto& kv : m_vbos)
 			if (kv.second.vbo)
@@ -708,6 +709,7 @@ bool ccXRayFilter::initImpl(unsigned width, unsigned height, QString& error, boo
 			return false;
 		}
 		m_glOk = true;
+		m_ctx = QOpenGLContext::currentContext();
 	}
 	m_w = std::max(1u, width);
 	m_h = std::max(1u, height);

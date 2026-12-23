@@ -4,7 +4,9 @@
 #include <ccGlFilter.h>
 
 // Qt
+#include <QOpenGLContext>
 #include <QOpenGLFunctions_2_1>
+#include <QPointer>
 #include <QString>
 #include <QStringList>
 
@@ -99,6 +101,7 @@ private:
 
 	QOpenGLFunctions_2_1 m_gl;
 	bool m_glOk = false;
+	QPointer<QOpenGLContext> m_ctx; //!< the context the GL objects were made in
 	unsigned m_w = 0, m_h = 0;
 	std::unique_ptr<ccFrameBufferObject> m_acc, m_red, m_out;
 	std::unique_ptr<ccFrameBufferObject> m_level[3], m_shade[3];
