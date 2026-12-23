@@ -59,7 +59,7 @@ Po výpočte sa do metadát mračna zapíše `SlamNormals.Revision`. SLAM vektor
    susedia sa nehľadajú.
 2. **Rovina** každého voxelu z okolia 3 × 3 × 3 vo všetkých veľkostiach.
 3. **Veľkosť podľa miesta** – najväčšia, v ktorej povrch ešte nehrubne: na stene a ceste veľká (šum sa spriemeruje),
-   pri hrane malá.
+   pri hrane malá. Kde je bodov málo (ďaleko od skenera, preriedené mračno), použijú sa voxely až do 64 cm.
 4. **Stĺpy a rúry** – kde sa normály otáčajú okolo jednej osi, preloží sa valec (polomer 1 až 28 cm). Musí byť naozaj
    okrúhly a pokračovať po osi, inak sa nepoužije (drážky, zeleň).
 5. **Hrany** – bod, ktorým rovina jeho voxelu neprechádza, prevezme rovinu alebo valec z okolia, ktorá ním prechádza.
@@ -71,8 +71,8 @@ Presnosť proti robustnej rovine z okolia 15 cm na rovných plochách, 4 jadrá:
 
 | Mračno | Metóda | Čas | Medián | Nad 10° |
 |---|---|---|---|---|
-| Záhorská, 26 mil. bodov | pôvodná | 84 s | 1,47° | 7,3 % |
-| | **nová, Bežné** | **14 s** | **0,31°** | **1,2 %** |
+| Záhorská, 26 mil. bodov | pôvodná | 54 s | 1,47° | 7,3 % |
+| | **nová, Bežné** | **10 s** | **0,31°** | **1,2 %** |
 
 Umelé dáta so šumom 4 až 5 mm, body mimo o viac ako 15°:
 

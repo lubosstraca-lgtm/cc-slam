@@ -163,7 +163,7 @@ struct Level
 	uint64_t mask = 0;
 	// plane of the 3 x 3 x 3 neighbourhood
 	std::vector<float> nrm, ctr, sig, curv;
-	std::vector<uint8_t> ok;
+	std::vector<uint8_t> ok, few; //!< enough points spread over a plane; too few to tell
 
 	size_t size() const { return key.size(); }
 	static uint64_t hash(Key k)
@@ -214,7 +214,7 @@ struct Level
 	void planes(const double org[3], int threads, const Progress& progress)
 	{
 		const size_t N = size();
-		nrm.resize(3 * N), ctr.resize(3 * N), sig.resize(N), curv.resize(N), ok.assign(N, 0);
+		nrm.resize(3 * N), ctr.resize(3 * N), sig.resize(N), curv.resize(N), ok.assign(N, 0), few.assign(N, 1);
 		parallelFor(N, threads, "roviny voxelov", progress, [&](size_t b, size_t e) {
 			for (size_t i = b; i < e; ++i)
 			{
@@ -250,6 +250,7 @@ struct Level
 				const double sum = w[0] + w[1] + w[2];
 				curv[i] = sum > 0 ? float(w[0] / sum) : 1.f / 3.f;
 				ok[i] = s.n >= 8 && w[1] > 0.1 * w[2] ? 1 : 0;
+				few[i] = s.n < 12 ? 1 : 0;
 			}
 		});
 	}
@@ -603,8 +604,12 @@ bool computePyramid(const Input& in, const Params& p, Traj& tr, Output& out, Rep
 	while (ext / cell > 2.0e6) // 21 bits per axis
 		cell *= 2;
 	const double h0 = cell;
-	size_t nLevels = 1;
+	size_t nSizes = 1; // sizes the plane is chosen from
 	for (double h = cell * 2; h <= double(p.maxCell) * 1.001; h *= 2)
+		++nSizes;
+	// and larger ones, only for places with too few points: far from the scanner, thinned clouds
+	size_t nLevels = nSizes;
+	for (double h = cell * double(size_t(1) << nSizes); h <= 0.65; h *= 2)
 		++nLevels;
 	double org[3];
 	for (int d = 0; d < 3; ++d)
@@ -706,25 +711,29 @@ bool computePyramid(const Input& in, const Params& p, Traj& tr, Output& out, Rep
 	// a plane counts as settled from a size well above the noise (4 cm for 1 cm); a point in a voxel with only a
 	// smaller one looks for a better one that far around
 	int settled = 1;
-	while (size_t(settled) + 1 < nLevels && L[size_t(settled)].h < 3.9f * noise)
+	while (size_t(settled) + 1 < nSizes && L[size_t(settled)].h < 3.9f * noise)
 		++settled;
 	const int sizeOk = F.h >= 3.9f * noise ? 0 : settled; // the size a reliable plane has at least
 	const float far1 = 0.5f * std::min(1.f, F.h / (2 * noise)); // cost of the distance, per voxel
 	const int reach = std::min(5, std::max(2, int(std::lround(4 * noise / F.h))));
 	// records a point can take its normal from: planes of the voxels, cylinders
 	std::vector<float> G(3 * m), S(m), D(m);
-	std::vector<int8_t> lev(m, -1);
+	std::vector<int8_t> lev(m, -1), sparse(m, 0); // chosen size; the larger one of a place with few points
 	parallelFor(m, threads, "výber veľkosti", progress, [&](size_t b, size_t e) {
 		for (size_t i = b; i < e; ++i)
 		{
 			size_t j = i, bestJ = i;
 			int best = -1;
 			float prev = 0;
+			bool few = true;
 			for (size_t l = 0; l < nLevels; ++l)
 			{
+				if (l >= nSizes && (best >= 0 || !few))
+					break;
 				if (l > 0)
 					j = L[l - 1].parent[j];
 				const Level& v = L[l];
+				few = v.few[j] != 0;
 				if (!v.ok[j])
 				{
 					if (best < 0)
@@ -758,7 +767,8 @@ bool computePyramid(const Input& in, const Params& p, Traj& tr, Output& out, Rep
 				d += double(v.nrm[3 * bestJ + size_t(r)]) * v.ctr[3 * bestJ + size_t(r)];
 			}
 			D[i] = float(d), S[i] = v.sig[bestJ];
-			lev[i] = best < 0 ? int8_t(-1) : int8_t(best);
+			lev[i] = best < 0 ? int8_t(-1) : int8_t(std::min(best, int(nSizes) - 1));
+			sparse[i] = best >= int(nSizes) ? int8_t(best) : int8_t(0);
 		}
 	});
 	stageDone("size");
@@ -836,10 +846,10 @@ bool computePyramid(const Input& in, const Params& p, Traj& tr, Output& out, Rep
 	if (p.cylinders)
 	{
 		size_t l = 0;
-		while (l + 1 < nLevels && L[l].h < 0.035f)
+		while (l + 1 < nSizes && L[l].h < 0.035f)
 			++l;
 		grids.push_back({l, {}, {}});
-		if (l + 1 < nLevels)
+		if (l + 1 < nSizes)
 			grids.push_back({l + 1, {}, {}});
 	}
 	for (CylGrid& g : grids)
@@ -1148,12 +1158,25 @@ bool computePyramid(const Input& in, const Params& p, Traj& tr, Output& out, Rep
 		{
 			const float* g = &G[3 * i];
 			double v = vote[i];
-			if (p.consensus)
-				F.around(i, 1, [&](uint32_t j, int, int, int) {
-					const float d = g[0] * G[3 * size_t(j)] + g[1] * G[3 * size_t(j) + 1] + g[2] * G[3 * size_t(j) + 2];
-					if (std::fabs(d) > 0.85f)
-						v += d > 0 ? vote[j] : -vote[j];
-				});
+			const auto ballot = [&](uint32_t j) {
+				const float d = g[0] * G[3 * size_t(j)] + g[1] * G[3 * size_t(j) + 1] + g[2] * G[3 * size_t(j) + 2];
+				if (std::fabs(d) > 0.85f)
+					v += d > 0 ? vote[j] : -vote[j];
+			};
+			if (p.consensus && !sparse[i])
+				F.around(i, 1, [&](uint32_t j, int, int, int) { ballot(j); });
+			else if (p.consensus)
+			{
+				// few points: all of the large voxel the plane comes from
+				size_t j0 = i;
+				for (int l = 0; l < sparse[i]; ++l)
+					j0 = L[size_t(l)].parent[j0];
+				size_t j1 = j0 + 1;
+				for (int l = sparse[i]; l > 0; --l)
+					j0 = L[size_t(l)].child[j0], j1 = L[size_t(l)].child[j1];
+				for (size_t j = j0; j < j1; ++j)
+					ballot(uint32_t(j));
+			}
 			sign[i] = v < 0 ? -1 : 1;
 			f += double(vote[i]) * v < 0;
 		}

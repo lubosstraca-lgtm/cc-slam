@@ -146,6 +146,22 @@ int main()
 		}
 	}
 
+	// ---- the same room with a point every 5 and 10 cm: thinned clouds, far from the scanner
+	for (double step : {0.05, 0.10})
+	{
+		Cloud c;
+		rect(c, {-3, 0, 0}, {3, 0, 0}, {0, 3, 0}, {0, 0, 1}, 0.0045, 1 / step / step);
+		rect(c, {0, 0, 0}, {0, 3, 0}, {0, 0, 2.5}, {-1, 0, 0}, 0.0045, 1 / step / step);
+		times(c, 1.0);
+		Output o;
+		Report r;
+		compute(input(c, &T), p, o, r);
+		const Score s = score(c, o, [&](const float* q) { return std::max(-q[0], q[2]) > 4 * step; });
+		char b[60];
+		std::snprintf(b, sizeof b, "a point every %.0f cm: planes off", step * 100);
+		check(s.off < 0.03 && s.sign < 0.005, pct(b, s.off));
+	}
+
 	// ---- poles of several radii
 	for (double r : {0.03, 0.06, 0.10, 0.15})
 	{
