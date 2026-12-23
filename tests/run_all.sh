@@ -22,8 +22,9 @@ build() {
 run() { build "$@"; "$OUT/$1" > "$OUT/$1.log" 2>&1 || { tail -20 "$OUT/$1.log"; exit 1; }; tail -1 "$OUT/$1.log"; }
 
 # SLAM normals
-build normals_core -I$N tests/normals/run_core.cpp $N/SlamNormalsCore.cpp $SK/Voxel.cpp
-run normals_merged -I$N tests/normals/run_merged.cpp $N/SlamNormalsCore.cpp $SK/Voxel.cpp
+build normals_core -I$N tests/normals/run_core.cpp $N/SlamNormalsCore.cpp $N/PyramidNormals.cpp $N/ScannerPath.cpp $SK/Voxel.cpp
+run normals_merged -I$N tests/normals/run_merged.cpp $N/SlamNormalsCore.cpp $N/PyramidNormals.cpp $N/ScannerPath.cpp $SK/Voxel.cpp
+run normals_pyramid -I$N tests/normals/run_pyramid.cpp $N/SlamNormalsCore.cpp $N/PyramidNormals.cpp $N/ScannerPath.cpp $SK/Voxel.cpp
 # SLAM vectorization
 build vector_edge -I$V tests/vector/run_edge.cpp $V/EdgeCore.cpp
 build vector_shape -I$V tests/vector/run_shape.cpp $V/EdgeCore.cpp

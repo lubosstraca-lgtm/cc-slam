@@ -15,6 +15,10 @@ if( PLUGIN_STANDARD_QSLAMNORMALS )
 			${CMAKE_CURRENT_SOURCE_DIR}/src/SlamNormalsDialog.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/core/SlamNormalsCore.h
 			${CMAKE_CURRENT_SOURCE_DIR}/core/SlamNormalsCore.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/core/PyramidNormals.h
+			${CMAKE_CURRENT_SOURCE_DIR}/core/PyramidNormals.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/core/ScannerPath.h
+			${CMAKE_CURRENT_SOURCE_DIR}/core/ScannerPath.cpp
 	)
 	target_include_directories( ${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/core )
 

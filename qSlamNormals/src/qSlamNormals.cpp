@@ -30,6 +30,7 @@
 #include <QGroupBox>
 #include <QLabel>
 #include <QSettings>
+#include <QStringList>
 #include <QVBoxLayout>
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -43,6 +44,7 @@
 // std
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <string>
@@ -111,7 +113,51 @@ int setSF(ccPointCloud* pc, const char* name, const std::vector<float>& values)
 	return cccompat::setScalarField(pc, name, values);
 }
 
-//! runs `job` in a worker thread behind a modal progress dialog; false if cancelled
+//! noise by the Classification field: class 7 (low noise) and 18 (high noise, reflections from the Ghosty plugin)
+std::function<bool(size_t)> noiseOf(ccPointCloud* pc)
+{
+	CCCoreLib::ScalarField* cls = sfByName(pc, "Classification");
+	if (!cls)
+		return {};
+	return [cls](size_t i) {
+		const int c = int(std::lround(cls->getValue(i)));
+		return c == 7 || c == 18;
+	};
+}
+
+//! the loaded clouds that may be tiles next to `pc`: enabled, not the trajectory, their box within `strip` of its box
+struct Tile
+{
+	ccPointCloud* cloud;
+	CCVector3d shift; // from the frame of the tile to the frame of pc
+	std::function<bool(size_t)> skip; // its noise points
+};
+std::vector<Tile> tilesAround(ccMainAppInterface* app, ccPointCloud* pc, const ccPointCloud* traj, double strip)
+{
+	std::vector<Tile> out;
+	ccHObject* root = app ? app->dbRootObject() : nullptr;
+	if (!root)
+		return out;
+	ccHObject::Container all;
+	root->filterChildren(all, true, CC_TYPES::POINT_CLOUD, true);
+	CCVector3 a0, a1;
+	pc->getBoundingBox(a0, a1);
+	for (ccHObject* e : all)
+	{
+		ccPointCloud* c = ccHObjectCaster::ToPointCloud(e);
+		if (!c || c == pc || c == traj || !c->isEnabled() || c->size() < 1000 || c->getGlobalScale() != pc->getGlobalScale())
+			continue;
+		const CCVector3d shift = pc->toLocal3d(c->toGlobal3d(CCVector3d(0, 0, 0)));
+		CCVector3 b0, b1;
+		c->getBoundingBox(b0, b1);
+		bool close = true;
+		for (unsigned d = 0; d < 3; ++d)
+			close = close && b0.u[d] + shift.u[d] < a1.u[d] + strip && b1.u[d] + shift.u[d] > a0.u[d] - strip;
+		if (close)
+			out.push_back({c, shift, {}});
+	}
+	return out;
+}
 
 QString errorText(const slamnrm::Report& r)
 {
@@ -140,7 +186,7 @@ QString errorText(const slamnrm::Report& r)
 	case ErrorCode::Cancelled:
 		return "Prerušené.";
 	case ErrorCode::OutOfMemory:
-		return "Nedostatok pamäte (skús väčší pracovný voxel).";
+		return "Nedostatok pamäte (skús kvalitu Rýchle alebo väčší voxel).";
 	default:
 		return QString::fromStdString(r.error);
 	}
@@ -218,13 +264,48 @@ void qSlamNormals::doCompute()
 			continue;
 		}
 
+		if (dlg.skipNoise())
+			in.skip = noiseOf(pc);
+		constexpr float kStrip = 0.25f;
+		std::vector<Tile> tiles = dlg.useNeighbourTiles() ? tilesAround(m_app, pc, traj, kStrip) : std::vector<Tile>{};
+		if (dlg.skipNoise())
+			for (Tile& t : tiles)
+				t.skip = noiseOf(t.cloud);
+		std::vector<float> context;
+		QStringList joined, overlapping;
+
 		slamnrm::Output out;
 		slamnrm::Report rep;
 		QString error;
 		QElapsedTimer timer;
 		timer.start();
 		bool ok = runWithProgress(m_app->getMainWindow(), QString("Normály '%1' (%2 bodov)").arg(pc->getName()).arg(pc->size()),
-		                          [&](const slamnrm::Progress& pf) { slamnrm::compute(in, params, out, rep, pf); }, error, "SLAM normály");
+		                          [&](const slamnrm::Progress& pf) {
+			                          for (size_t k = 0; k < tiles.size(); ++k)
+			                          {
+				                          if (pf && !pf("okraje susedných dlaždíc", double(k) / double(tiles.size())))
+				                          {
+					                          rep.code = slamnrm::ErrorCode::Cancelled;
+					                          return;
+				                          }
+				                          const ccPointCloud* c = tiles[k].cloud;
+				                          double overlap = 0;
+				                          const std::vector<float> s = slamnrm::borderPoints(in.xyz, in.n, reinterpret_cast<const float*>(c->getPoint(0)), c->size(),
+				                                                                             tiles[k].shift.u, kStrip,
+				                                                                             tiles[k].skip, &overlap);
+				                          if (!s.empty())
+				                          {
+					                          context.insert(context.end(), s.begin(), s.end());
+					                          joined << c->getName();
+				                          }
+				                          else if (overlap > 0)
+					                          overlapping << c->getName();
+			                          }
+			                          in.context = context.empty() ? nullptr : context.data();
+			                          in.nContext = context.size() / 3;
+			                          slamnrm::compute(in, params, out, rep, pf);
+		                          },
+		                          error, "SLAM normály");
 		if (!ok || !rep.ok || out.normals.size() != 3 * size_t(pc->size()))
 		{
 			const QString why = !error.isEmpty() ? error : errorText(rep);
@@ -264,6 +345,12 @@ void qSlamNormals::doCompute()
 		int shown = -1;
 		if (dlg.saveCurvature())
 			shown = setSF(pc, "SN Curvature", out.curvature);
+		if (dlg.saveReliability() && out.reliability.size() == n)
+		{
+			const int r = setSF(pc, "SN Reliability", out.reliability);
+			if (shown < 0)
+				shown = r;
+		}
 		if (dlg.saveViewCos() && traj)
 		{
 			int c = setSF(pc, "SN View Cos", out.viewCos);
@@ -277,15 +364,32 @@ void qSlamNormals::doCompute()
 		}
 		pc->prepareDisplayForRefresh();
 
-		m_app->dispToConsole(QString("%1'%2': hotovo za %3 s – %4 bodov, pracovné mračno %5 bodov, hranových %6 (%7 %), "
-		                             "opravených znamienok %8")
-		                         .arg(kTag(), pc->getName())
-		                         .arg(timer.elapsed() / 1000.0, 0, 'f', 1)
-		                         .arg(rep.nInput)
-		                         .arg(rep.nWork)
-		                         .arg(rep.nSuspect)
-		                         .arg(rep.nWork ? 100.0 * double(rep.nSuspect) / double(rep.nWork) : 0.0, 0, 'f', 1)
-		                         .arg(rep.nConsensusFlips));
+		const auto share = [&](size_t k) { return QString::number(rep.nInput ? 100.0 * double(k) / double(rep.nInput) : 0.0, 'f', 1); };
+		if (params.method == slamnrm::Method::Pyramid)
+		{
+			m_app->dispToConsole(QString("%1'%2': hotovo za %3 s – %4 bodov, voxel %5 cm, na stĺpoch a rúrach %6 % bodov, nespoľahlivých normál %7 %")
+			                         .arg(kTag(), pc->getName())
+			                         .arg(timer.elapsed() / 1000.0, 0, 'f', 1)
+			                         .arg(rep.nInput)
+			                         .arg(double(params.cell) * 100.0, 0, 'g', 3)
+			                         .arg(share(rep.nCylinder), share(rep.nUnreliable)));
+			if (rep.nSkipped)
+				m_app->dispToConsole(QString("%1  vynechaný šum (triedy 7 a 18): %2 bodov").arg(kTag()).arg(rep.nSkipped));
+			if (!joined.isEmpty())
+				m_app->dispToConsole(QString("%1  na okraji použitých %2 bodov z: %3").arg(kTag()).arg(in.nContext).arg(joined.join(", ")));
+			if (!overlapping.isEmpty())
+				m_app->dispToConsole(QString("%1  prekrýva sa, na okraji nepoužité: %2").arg(kTag(), overlapping.join(", ")));
+		}
+		else
+			m_app->dispToConsole(QString("%1'%2': hotovo za %3 s – %4 bodov, pracovné mračno %5 bodov, hranových %6 (%7 %), "
+			                             "opravených znamienok %8")
+			                         .arg(kTag(), pc->getName())
+			                         .arg(timer.elapsed() / 1000.0, 0, 'f', 1)
+			                         .arg(rep.nInput)
+			                         .arg(rep.nWork)
+			                         .arg(rep.nSuspect)
+			                         .arg(rep.nWork ? 100.0 * double(rep.nSuspect) / double(rep.nWork) : 0.0, 0, 'f', 1)
+			                         .arg(rep.nConsensusFlips));
 		if (traj)
 			m_app->dispToConsole(QString("%1  časová báza OK: %2 % bodov v rozsahu trajektórie, vzdialenosť bod–skener medián %3 m / 99 % %4 m, "
 			                             "krok trajektórie %5 (jednotky GPS času)%6")
