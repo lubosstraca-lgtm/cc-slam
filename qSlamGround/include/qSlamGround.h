@@ -2,8 +2,8 @@
 
 #include "ccStdPluginInterface.h"
 
-//! SLAM ground: terrain classification of SLAM clouds (Classification = 2, HeightAboveGround), the
-//! common terrain of all SLAM plugins (TreeSeg, SLAM vectorization...)
+//! SLAM ground: terrain classification of SLAM point clouds (ASPRS class 2 in the field
+//! Classification + HeightAboveGround), terrain model (mesh, DXF contours, LandXML TIN, ASCII grid)
 class qSlamGround : public QObject, public ccStdPluginInterface
 {
 	Q_OBJECT
@@ -16,9 +16,12 @@ public:
 
 	void onNewSelection(const ccHObject::Container& selectedEntities) override;
 	QList<QAction*> getActions() override;
+	void registerCommands(ccCommandLineInterface* cmd) override;
 
 private:
-	void doGround();
+	void doClassify();
+	void doModel();
 
-	QAction* m_action = nullptr;
+	QAction* m_classifyAction = nullptr;
+	QAction* m_modelAction = nullptr;
 };

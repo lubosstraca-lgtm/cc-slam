@@ -1,64 +1,138 @@
 # SLAM terén – plugin pre CloudCompare
 
-Klasifikácia terénu SLAM mračien – spoločný terén všetkých SLAM pluginov. Do 30. 11. 2026 bola
-súčasťou pluginu SLAM normály (polia `SN Ground` / `SN HAG`).
+Klasifikácia terénu SLAM mračien (spoločný terén všetkých SLAM pluginov) a model terénu na export.
 
 ## Inštalácia
 
 Plugin je súčasťou balíka SLAM pluginov – návod na inštaláciu je v [README](../README.md).
 
+## Klasifikácia terénu
+
+Menu *SLAM → Terén → Klasifikácia terénu*. Dá sa vybrať aj viac mračien naraz, spracujú sa po jednom.
+
+### Metóda
+
+| metóda | kedy |
+|---|---|
+| **Najnižší povrch (doterajšia)** | predvolená; bežné ulice, dvory, cesty |
+| **Vrstvy (nová, na vyskúšanie)** | vyvýšené záhrady za múrom, terasy, podjazd s mostom, strmé zárezy, strechy a stropy; zatiaľ porovnaj s doterajšou |
+| **Les – terén ako TreeSeg** | presne ten istý algoritmus a výsledok ako terén segmentácie TreeSeg |
+
+Všetky tri zapisujú rovnaké polia a dávajú model terénu na export. Parametre, ktoré zvolená metóda nepoužíva, sú v okne sivé.
+
+### Územie
+
+| | bunka | okno | max. schod | tolerancia nad / pod | max. sklon |
+|---|---|---|---|---|---|
+| Zástavba – exteriér | 0,25 m | 6 m | 0,30 m | 0,08 / 0,20 m | 60° |
+| Interiér budovy | 0,25 m | 6 m | 0,25 m | 0,06 / 0,15 m | 40° |
+| Les / vegetácia | 0,25 m | 4 m | 0,50 m | 0,15 / 0,30 m | 60° |
+| Les (ako TreeSeg) | 0,50 m | 3,5 m | 0,50 m | 0,15 m / – | – |
+
+*Profil zákazky* nastaví územie sám (Interiér → Interiér budovy, Exteriér a Záhrada → Zástavba, Les → Les ako TreeSeg).
+Zmena ktoréhokoľvek parametra prepne územie na *Vlastné*. Limit sklonu bol do 23. 12. 2026 40° (strmé zárezy vypadávali).
+
+### Vstupy
+
+- **Normály** (ak ich mračno má, napr. zo [SLAM normál](normals.md)): strmé plochy (steny, čelá obrubníkov a schodov) nie sú
+  terén. Bez normál sa päta steny do výšky tolerancie nedá odlíšiť. Nová metóda ich nutne nepotrebuje, pomáhajú jej pri pätách múrov.
+- **Trajektória**: po čom sa chodilo, je terén vždy (aj malé terasy a schody). Nová metóda z trajektórie a GPS času navyše zistí,
+  či bol povrch videný zhora alebo zdola – strop a spodok balkóna tak vypadnú. Mračno aj trajektória musia mať ten istý čas.
+  Pri spojených skenoch s prekrytými hodinami sa to pozná (skoky polohy) a strana pohľadu sa nepoužije.
+- **Šum**: body tried 7 a 18 (odrazy z Ghostov) netvoria model terénu, nikdy nie sú terén a ich trieda sa nemení. Triedy sa dajú zmeniť.
+- **Terén z iného mračna** (napr. letecký lidar, pole `Classification` = 2): predvolene len **doplní** miesta, kde SLAM terén
+  nevidí, voliteľne terén zo SLAM **nahradí**. Výškový posun sa odhadne z miest, kde terén vidia obe mračná.
+
 ## Výstup (kontrakt pre ostatné pluginy)
 
 - **`Classification`** (štandard ASPRS, uloží sa do LAS/LAZ):
-  - nový terén → **2**,
-  - bod, ktorý mal 2 a už nie je terén → **1**,
-  - všetky ostatné triedy ostanú (vegetácia 3–5 z TreeSeg, budovy 6, šum 7 / 18 z Ghostov…),
+  - terén → **2**, bod, ktorý mal 2 a už nie je terén → **1**,
+  - triedy **6 a vyššie** (budovy, šum, voda…) a vynechané body sa **nikdy nemenia**,
+  - triedy 3–5 (vegetácia z TreeSeg) ostanú, ak bod nie je terén,
   - ak pole chýba, vytvorí sa (ostatné body 1).
 - **`HeightAboveGround`** – výška nad modelom terénu (m), rovnaký názov ako v TreeSeg.
 - Voliteľne aj staré polia `SN Ground` / `SN HAG` (pre staršie buildy SLAM normál).
-- Metadáta mračna `Ground.Source = qSlamGround`, `Ground.Build`, `Ground.Date`, `Ground.Params`
+- Metadáta mračna `Ground.Source = qSlamGround`, `Ground.Build`, `Ground.Date`, `Ground.Method`, `Ground.Preset`, `Ground.Params`
   (uložia sa do BIN). Podľa `Ground.Source` TreeSeg spozná, že terén je z tohto pluginu.
+
+Klasifikované mračno sa dá rovno uložiť (LAS / LAZ / BIN).
 
 Kto terén používa:
 - **TreeSeg**: pri mračne s terénom z tohto pluginu sa v dialógu predvolí terén „z klasifikovaného mračna“
   (to isté mračno, bez dorovnania výšky). Body triedy 2 ostanú terénom, TreeSeg nové body triedy 2 nevytvára.
-- **SLAM vektorizácia**: hrana stena + terén, útvar s terénom, výškové kóty (pole `Classification` = 2 má
+- **SLAM vektorizácia**: hrana stena + terén (päta steny), útvar s terénom, výškové kóty (`Classification` = 2 má
   prednosť pred `SN Ground`).
 - **Ghosty**: odrazy zapísané ako šum (7 / 18) sa pri klasifikácii terénu vynechajú, poradie spúšťania nehrá rolu.
 
-## Postup
+## Model terénu (DTM)
 
-V menu *Plugins → SLAM terén → Klasifikácia terénu*. **Predvoľba** nastaví parametre:
-*Zástavba / exteriér* a *Interiér* ako doteraz v SLAM normálach, *Les* ako terén v TreeSeg (bunka 0,5 m,
-okno 3,5 m, schod 0,5 m, +0,15 m, bez malých úrovní). **Metóda**: *SLAM* (úrovne, trajektória, normály) alebo *Les – terén ako TreeSeg* – presne ten istý algoritmus
-a výsledok ako terén segmentácie TreeSeg (zdieľaný kód; test v `tests/treeseg/run_ground.cpp`). **Profil zákazky**
-predvoľbu nastaví sám. **Vynechať šum** (predvolene zapnuté): body tried 7 a 18
-netvoria model terénu a nikdy nie sú terén.
+Pri klasifikácii alebo samostatne príkazom **Model terénu z klasifikácie** (body s danou hodnotou poľa, predvolene
+`Classification` = 2 – napríklad po ručných úpravách alebo z leteckého lidaru).
 
-**Druhá šanca** (predvolene zapnuté; nápad: Patchwork++, temporal ground revert): bunky, ktoré filter okna
-vyradil, ale na prijatý terén nadväzujú plynulo (schod medzi susednými bunkami do 35 % bunky, min. 4 cm),
-sa vrátia do terénu – rampa do garáže, strmý vjazd, okraj svahu. Autá, sokle a lavice nie (majú na okraji
-schod). Vyhladenie modelu nemieša bunky s rozdielom výšky nad *max. schod* (bočná hrana rampy ostane ostrá).
-Test (rampa 20 %, hĺbka 2,4 m): terén vedľa rampy 60 % → 95 %, rampa 96 %, auto a sokel 0 bodov.
+- **Mesh v CloudCompare** – trojuholníková sieť s poľom `Height` ako podobjekt mračna.
+- **DXF** – vrstevnice `VRSTEVNICE` / `VRSTEVNICE_HLAVNE`, body s kótou `TEREN_BODY` / `TEREN_KOTY`, voliteľne TIN ako `3DFACE`
+  vo vrstve `TEREN_TIN`.
+- **LandXML 1.2** – TIN povrch, import ako terénny model napr. do OpenSite Designer.
+- **ASCII grid** (`.asc`, bez dát = −9999).
 
-*Plugins → SLAM normály → Klasifikácia terénu* pridá polia **SN Ground** (1 = terén) a **SN HAG** (výška nad
-terénom):
+Sieť je na okrúhlych súradniciach v globálnom systéme mračna. Miesta ďalej ako *Max. od nameraného* od nameraného terénu
+(pod autami, budovami, krovím) sa neexportujú, model je tam len dopočítaný. Kde je terén nad terénom (most nad podjazdom),
+je v modeli spodný.
 
-1. Model terénu (bunka 0,25 m) z druhého najnižšieho bodu bunky; bunky s menej ako 3 bodmi a strmé body
-   (steny, čelá obrubníkov) sa nepočítajú.
-2. **Viac úrovní terénu** (oporné múry, terasy, kaskády): model sa rozdelí na súvislé plochy (schod medzi
-   susednými bunkami do *max. schodu*). Plocha je terén, ak je najväčšia, má aspoň *Min. plochu úrovne*
-   (25 m²) alebo leží **pod trajektóriou** (voliteľná – po čom sa chodilo, je terén vždy). Menšie vyvýšené
-   plochy (strechy áut, stánky) terén nie sú.
-3. V okne filtra (6 m) sa v rámci tej istej plochy preloží kvadratická plocha; bunka, ktorá z nej vyčnieva
-   o viac ako *max. schod*, nie je terén (autá, lavičky, sokle).
-4. Terén sú body do 8 cm nad modelom a do 20 cm pod ním, nie strmšie ako 40°.
+## Príkazový riadok
 
-Terén sa dá vziať aj z iného mračna (napr. letecký lidar, trieda 2) s dorovnaním výšky.
+```
+CloudCompare -SILENT -O mracno.las -SLAM_GROUND -PRESET EXTERIOR -METHOD LAYERS -TRAJECTORY traj.las -DTM C:\vystup\dtm -DTM_FORMATS dxf,xml -C_EXPORT_FMT LAS -SAVE_CLOUDS
+```
 
-V nástroji **Roviny a útvary** (režim Exteriér) je klik na terén **terén**, nie rovina:
-- **hrana stena + terén** = päta steny, lomená čiara v rovine steny, ktorá kopíruje terén,
-- **útvar steny + terén** = obrys budovy položený na teréne (rohy vo výške terénu).
+| prepínač | význam |
+|---|---|
+| `-PRESET EXTERIOR\|INTERIOR\|FOREST\|TREESEG` | územie |
+| `-METHOD SURFACE\|LAYERS\|TREESEG` | metóda (predvolená SURFACE = doterajšia) |
+| `-TRAJECTORY súbor` | trajektória skenera (mračno polôh, najlepšie s GPS časom) |
+| `-CELL`, `-WINDOW`, `-MAX_STEP`, `-MAX_DROP`, `-TOLERANCE`, `-BELOW`, `-MAX_SLOPE`, `-MIN_LEVEL_AREA`, `-COARSE_WINDOW` | parametre (m, °, m²) |
+| `-NO_NORMALS`, `-NO_REFINE`, `-NO_SECOND_CHANCE` | bez normál, bez spresnenia modelu, bez druhej šance |
+| `-KEEP_NOISE`, `-NOISE_CLASSES 7,18` | šum |
+| `-NO_HAG`, `-SN_GROUND` | polia |
+| `-DTM base`, `-DTM_FORMATS dxf,xml,asc`, `-DTM_STEP`, `-DTM_MAX_DIST`, `-CONTOURS`, `-SPOT_SPACING` | model terénu |
 
-Pole terénu sa vyberá v paneli: **SN Ground = 1** alebo **Classification = 2** (napr. z TreeSeg).
+## Ako to funguje
 
+### Najnižší povrch (`core/GroundCore`)
+
+1. V každej bunke sa berie druhý najnižší bod; bunky s menej ako 3 bodmi, strmé body a vynechané triedy sa nepočítajú.
+2. **Úrovne**: súvislá plocha (schod medzi bunkami do *max. schodu*) je terén, ak je najväčšia, má aspoň *min. plochu úrovne*
+   alebo sa po nej chodilo. Strechy áut, stánky a sokle vypadnú.
+3. **Filter oknom**: cez okno sa preloží kvadratická plocha; bunka vyššia o viac ako *max. schod* je objekt, nižšia o viac ako
+   *max. pokles* je šum. Prázdne bunky sa nepočítajú. Bunky pod trajektóriou sa neodstránia. Voliteľne vopred *hrubý filter*.
+4. **Druhá šanca** (nápad: Patchwork++): vyradené bunky, ktoré na terén nadväzujú plynulo (schod do 35 % bunky, min. 4 cm), sa
+   vrátia – rampa do garáže, strmý vjazd, okraj svahu. Autá, sokle a lavice majú na okraji schod, preto nie.
+5. Medzery sa vyplnia hladko v rámci úrovne a model sa **spresní** na stredný povrch terénu.
+6. Terén sú body v pásme *tolerancia pod … nad* okolo modelu, ktoré nie sú strmé.
+
+### Vrstvy (`core/TerrainLayers`)
+
+Doterajšia metóda pozná v bunke jedinú výšku. Keď je pod záhradou pár odrazov, vezme odraz a záhradu stratí. Nová metóda:
+
+1. V každom stĺpci 0,20 m si pamätá **všetky vodorovné povrchy nad sebou** (ulica, trávnik, mostovka, strecha, strop).
+2. Povrchy susedných stĺpcov spojí do plynulých plôch (schod, obrubník a svah do *max. sklonu* ich nepreruší).
+3. O každej ploche rozhodne ako o celku: chodilo sa po nej, ako vysoko je nad okolím, aká je veľká, bola videná zhora či zdola.
+4. Riedky povrch pod pevným je pravdepodobne odraz – sám o teréne nerozhodne, môže ho len potvrdiť.
+5. Mäkké povrchy (tráva, kríky) sledujú spodnú obálku; hladké hrbole okolo koreňov stromov ostanú terénom.
+
+Porovnanie na kontrolných plochách (podiel nájdeného terénu):
+
+| | doterajšia pred 23. 12. 2026 | doterajšia po zjednotení | Vrstvy |
+|---|---|---|---|
+| záhrada za múrom, Záhorská | 68 % | 80 % | **98 %** |
+| terasy, Záhorská | 87 % | 88 % | **97 %** |
+| umelý zárez 1:1 | 65 % | 100 % | 100 % |
+
+Slabé miesta novej metódy: kríky (o niečo viac bodov spodku kríka označí ako terén), päta múru niekoľko centimetrov, les s
+hustým podrastom. Letecké mračná neboli skúšané.
+
+## Testy
+
+`tests/ground/` – umelé scény so známym terénom: `run_scenes` (doterajšia metóda), `run_layers` (Vrstvy: aj záhrada za múrom,
+zárezy, schody, podjazd, hrbole pod stromami, strop videný zdola), `run_export` (DXF, LandXML, ASCII grid), `run_ramp`, `run_ground`.
+Zhodu metódy Les s TreeSeg kontroluje `tests/treeseg/run_ground.cpp`.

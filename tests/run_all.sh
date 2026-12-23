@@ -56,6 +56,9 @@ build intensity_file -I$I tests/intensity/intensity_file.cpp $I/HesaiRaw.cpp $I/
 # SLAM ground (terrain levels; the terrain edge tool of the vectorization)
 run ground -I$V -I$G tests/ground/run_ground.cpp $V/EdgeCore.cpp $G/GroundCore.cpp
 run ground_ramp -I$G tests/ground/run_ramp.cpp $G/GroundCore.cpp
+run ground_scenes -I$G tests/ground/run_scenes.cpp $G/GroundCore.cpp
+run ground_layers -I$G tests/ground/run_layers.cpp $G/TerrainLayers.cpp $G/GroundCore.cpp
+run ground_export -I$G tests/ground/run_export.cpp $G/DtmExport.cpp $G/GroundCore.cpp
 # Ghost filter
 run treeseg_ground -I$T tests/treeseg/run_ground.cpp $T/TreeSegCore.cpp
 run ghosts_core -I$H tests/ghosts/run_core.cpp $H/GhostCore.cpp $SK/Trajectory.cpp
