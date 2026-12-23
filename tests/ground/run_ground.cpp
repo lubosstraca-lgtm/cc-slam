@@ -3,6 +3,7 @@
 #include "EdgeCore.h"
 #include "GroundCore.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
