@@ -8,7 +8,8 @@
 
 #include <CCGeom.h>
 
-#include <QDialog>
+#include <ccOverlayDialog.h>
+
 #include <QPointer>
 
 #include <map>
@@ -26,7 +27,18 @@ class QLabel;
 class QTableWidget;
 class QPushButton;
 
-class GcpTool : public QDialog
+namespace slamkit
+{
+namespace win
+{
+class InfoBox;
+class SettingsDialog;
+} // namespace win
+} // namespace slamkit
+class QScrollArea;
+
+//! window in the corner of the 3D view (slamkit/cc/ToolWindow.h)
+class GcpTool : public ccOverlayDialog
 {
 public:
 	explicit GcpTool(ccMainAppInterface* app, QWidget* parent = nullptr);
@@ -52,8 +64,7 @@ public:
 		CCVector3d found;              //!< global centre
 	};
 
-protected:
-	void closeEvent(QCloseEvent* e) override;
+	void stop(bool accepted) override;
 
 private:
 	void loadFile();
@@ -81,11 +92,20 @@ private:
 	bool shown(const Gcp& g) const;
 	QString stateText(const Gcp& g) const;
 	ccGLWindowInterface* window() const;
-	void loadSettings();
+	void loadSettings(bool defaults = false);
+	void openSettings();
+	void applyWidth();
+	void fitPanel();
+	void info(const QString& html);
+	//! false (and says so) if a cloud was closed while the window is open
+	bool cloudsOpen();
+	//! the next step, by the state of the points
+	void guide();
 	void saveSettings() const;
 
 	ccMainAppInterface* m_app;
 	std::vector<ccPointCloud*> m_clouds;
+	std::vector<unsigned> m_cloudIds; //!< unique IDs of m_clouds
 	std::map<ccPointCloud*, std::unique_ptr<slamkit::RunIndex>> m_index;
 	std::vector<Gcp> m_gcps;
 	gcpio::Mapping m_map;
@@ -104,7 +124,18 @@ private:
 	QLabel* m_image = nullptr;
 	QLabel* m_detail = nullptr;
 	QLabel* m_summary = nullptr;
-	QLabel* m_status = nullptr;
+	slamkit::win::InfoBox* m_status = nullptr;
+	slamkit::win::SettingsDialog* m_settings = nullptr;
+	QWidget* m_content = nullptr;
+	QScrollArea* m_scroll = nullptr;
+	QWidget* m_results = nullptr; //!< table, selected point, summary (hidden without points)
+	QLabel* m_cloudInfo = nullptr;
+	QCheckBox* m_wide = nullptr;
+	QComboBox* m_selTarget = nullptr; //!< of the selected points
+	QComboBox* m_selDims = nullptr;
+	QWidget* m_selected = nullptr;    //!< image and tools of the selected point
+	std::vector<QPushButton*> m_needPoints; //!< enabled once there are points
+	bool m_noIntensity = false;
 
 	slamkit::ClickDetector* m_clicker = nullptr;
 	int m_pickMode = 0; //!< 1 = add a point, 2 = manual centre of the selected row

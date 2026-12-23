@@ -7,6 +7,7 @@
 #include "DgnExport.h"
 #include "JobProfile.h"
 #include "RunProgress.h"
+#include "ToolWindow.h"
 
 // CloudCompare
 #include <ccGLWindowInterface.h>
@@ -17,7 +18,6 @@
 
 // Qt
 #include <QApplication>
-#include <QCloseEvent>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
@@ -25,8 +25,8 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QFormLayout>
-#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QImage>
@@ -40,10 +40,12 @@
 #include <QPdfWriter>
 #include <QPixmap>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSettings>
 #include <QTableWidget>
 #include <QTextDocument>
 #include <QTextStream>
+#include <QTimer>
 #include <QVBoxLayout>
 
 // std
@@ -78,145 +80,299 @@ struct Extract
 };
 } // namespace
 
+namespace win = slamkit::win;
+
 GcpTool::GcpTool(ccMainAppInterface* app, QWidget* parent)
-    : QDialog(parent, Qt::Tool)
+    : ccOverlayDialog(parent)
     , m_app(app)
 {
-	setWindowTitle(QString::fromUtf8("SLAM kontrola – GCP"));
-	setToolTip(slamkit::buildInfo());
-	auto* v = new QVBoxLayout(this);
-
-	// ---- profile + file
-	auto* top = new QHBoxLayout;
-	m_profile = new QComboBox;
-	m_profile->addItems(slamkit::profileNames());
-	connect(m_profile, QOverload<int>::of(&QComboBox::activated), this, [this](int k) {
-		slamkit::setJobProfile(m_clouds.empty() ? nullptr : m_clouds.front(), k);
-		m_search->setValue(k == slamkit::PROFILE_INTERIOR ? 0.3 : 0.5);
-	});
-	top->addWidget(new QLabel(QString::fromUtf8("Profil:")));
-	top->addWidget(m_profile);
-	top->addStretch();
-	auto* bLoad = new QPushButton(QString::fromUtf8("Načítať body…"));
-	bLoad->setToolTip(QString::fromUtf8("TXT / CSV z terénu: číslo, Y, X, Z (oddeľovač ; , tabulátor alebo medzery)"));
-	auto* bAdd = new QPushButton(QString::fromUtf8("Pridať klikom"));
-	bAdd->setToolTip(QString::fromUtf8("Bod bez súradníc z terénu: klikni približne na terč – nájde sa jeho stred (napr. na vyskúšanie)"));
-	auto* bDel = new QPushButton(QString::fromUtf8("Odstrániť"));
-	top->addWidget(bLoad);
-	top->addWidget(bAdd);
-	top->addWidget(bDel);
-	v->addLayout(top);
-	connect(bLoad, &QPushButton::clicked, this, &GcpTool::loadFile);
-	connect(bAdd, &QPushButton::clicked, this, &GcpTool::addByClick);
-	connect(bDel, &QPushButton::clicked, this, &GcpTool::removeSelected);
-
-	// ---- parameters
-	auto* gp = new QGroupBox(QString::fromUtf8("Parametre"));
-	auto* f = new QFormLayout(gp);
+	setWindowTitle(QString::fromUtf8("Kontrola na GCP"));
+	m_content = new QWidget;
+	auto* v = new QVBoxLayout(m_content);
+	v->setContentsMargins(8, 8, 8, 8);
+	v->setSpacing(6);
+	auto button = [](const char* text, const char* tip = "") {
+		auto* b = new QPushButton(QString::fromUtf8(text));
+		b->setToolTip(QString::fromUtf8(tip));
+		b->setFocusPolicy(Qt::NoFocus);
+		b->setAutoDefault(false);
+		return b;
+	};
 	auto spin = [](double lo, double hi, double step, int dec, const QString& suf, const QString& tip) {
 		auto* s = new QDoubleSpinBox;
 		s->setRange(lo, hi), s->setSingleStep(step), s->setDecimals(dec), s->setSuffix(suf), s->setToolTip(tip);
 		return s;
 	};
-	m_target = new QComboBox;
-	m_target->addItems(targetNames());
-	m_target->setToolTip(QString::fromUtf8("Typ cieľa pre nové body (v tabuľke sa dá zmeniť pri každom bode)"));
-	m_dims = new QComboBox;
-	m_dims->addItems({QString::fromUtf8("1D – len výška"), QString::fromUtf8("2D – len poloha"), QString::fromUtf8("3D – poloha aj výška")});
-	m_dims->setToolTip(QString::fromUtf8("Čo sa kontroluje pri nových bodoch (v tabuľke pri každom bode)"));
-	m_search = spin(0.1, 3.0, 0.05, 2, " m", QString::fromUtf8("Terč sa hľadá v tomto okolí zadanej súradnice"));
-	m_square = spin(0.0, 0.5, 0.01, 3, " m", QString::fromUtf8("Strana jedného poľa šachovnice; 0 = automaticky (7,5 – 30 cm)"));
-	m_square->setSpecialValueText(QString::fromUtf8("automaticky"));
-	m_mark = spin(0.02, 0.5, 0.01, 3, " m", QString::fromUtf8("Priemer kruhu / strana fólie"));
-	m_tolXY = spin(0.001, 1.0, 0.005, 3, " m", QString::fromUtf8("Najväčší dovolený rozdiel polohy (mračno – terén)"));
-	m_tolZ = spin(0.001, 1.0, 0.005, 3, " m", QString::fromUtf8("Najväčší dovolený rozdiel výšky (mračno – terén)"));
-	auto* row1 = new QHBoxLayout;
-	row1->addWidget(m_target), row1->addWidget(m_dims);
-	f->addRow(QString::fromUtf8("Nové body:"), row1);
-	auto* row2 = new QHBoxLayout;
-	row2->addWidget(new QLabel(QString::fromUtf8("hľadať do"))), row2->addWidget(m_search);
-	row2->addWidget(new QLabel(QString::fromUtf8("pole šachovnice"))), row2->addWidget(m_square);
-	row2->addWidget(new QLabel(QString::fromUtf8("značka"))), row2->addWidget(m_mark);
-	f->addRow(QString::fromUtf8("Terč:"), row2);
-	auto* row3 = new QHBoxLayout;
-	row3->addWidget(new QLabel(QString::fromUtf8("poloha"))), row3->addWidget(m_tolXY);
-	row3->addWidget(new QLabel(QString::fromUtf8("výška"))), row3->addWidget(m_tolZ), row3->addSpacing(16);
-	m_onlyInCloud = new QCheckBox(QString::fromUtf8("Len body v rozsahu mračna"));
-	m_onlyInCloud->setChecked(true);
-	m_onlyInCloud->setToolTip(QString::fromUtf8("Body zo súboru, pri ktorých nie sú žiadne body mračna (napr. GCP celého 10 km úseku pri skene 500 m),\n"
-	                                            "sa nezobrazia v tabuľke, nehľadajú sa a nie sú v súhrne ani v exportoch (CSV, DXF, PDF)."));
-	connect(m_onlyInCloud, &QCheckBox::toggled, this, [this](bool) {
-		refreshTable();
-		updateMarkers();
-	});
-	row3->addWidget(m_onlyInCloud), row3->addStretch();
-	f->addRow(QString::fromUtf8("Tolerancia:"), row3);
-	v->addWidget(gp);
-	for (QDoubleSpinBox* s : {m_tolXY, m_tolZ})
-		connect(s, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { refreshTable(); });
 
-	// ---- table + detail
-	auto* mid = new QHBoxLayout;
+	// ---- the settings: what is set once per job
+	m_settings = new win::SettingsDialog(windowTitle(), this, [this]() { loadSettings(true); });
+	{
+		auto* f = m_settings->page(QString::fromUtf8("Nové body a terče"));
+		m_profile = new QComboBox;
+		m_profile->addItems(slamkit::profileNames());
+		connect(m_profile, QOverload<int>::of(&QComboBox::activated), this, [this](int k) { m_search->setValue(k == slamkit::PROFILE_INTERIOR ? 0.3 : 0.5); });
+		f->addRow(QString::fromUtf8("Profil zákazky:"), m_profile);
+		m_target = new QComboBox;
+		m_target->addItems(targetNames());
+		m_target->setToolTip(QString::fromUtf8("Typ cieľa pre nové body (pri vybranom bode sa dá zmeniť v okne)"));
+		f->addRow(QString::fromUtf8("Typ cieľa:"), m_target);
+		m_dims = new QComboBox;
+		m_dims->addItems({QString::fromUtf8("1D – len výška"), QString::fromUtf8("2D – len poloha"), QString::fromUtf8("3D – poloha aj výška")});
+		m_dims->setToolTip(QString::fromUtf8("Čo sa kontroluje pri nových bodoch (pri vybranom bode sa dá zmeniť v okne)"));
+		f->addRow(QString::fromUtf8("Kontrolovať:"), m_dims);
+		m_search = spin(0.1, 3.0, 0.05, 2, " m", QString::fromUtf8("Terč sa hľadá v tomto okolí zadanej súradnice"));
+		f->addRow(QString::fromUtf8("Hľadať do:"), m_search);
+		m_square = spin(0.0, 0.5, 0.01, 3, " m", QString::fromUtf8("Strana jedného poľa šachovnice; 0 = automaticky (7,5 – 30 cm)"));
+		m_square->setSpecialValueText(QString::fromUtf8("automaticky"));
+		f->addRow(QString::fromUtf8("Pole šachovnice:"), m_square);
+		m_mark = spin(0.02, 0.5, 0.01, 3, " m", QString::fromUtf8("Priemer kruhu / strana fólie"));
+		f->addRow(QString::fromUtf8("Značka, fólia:"), m_mark);
+	}
+	{
+		auto* f = m_settings->page(QString::fromUtf8("Tolerancia"));
+		m_tolXY = spin(0.001, 1.0, 0.005, 3, " m", QString::fromUtf8("Najväčší dovolený rozdiel polohy (mračno – terén)"));
+		m_tolZ = spin(0.001, 1.0, 0.005, 3, " m", QString::fromUtf8("Najväčší dovolený rozdiel výšky (mračno – terén)"));
+		f->addRow(QString::fromUtf8("Poloha:"), m_tolXY);
+		f->addRow(QString::fromUtf8("Výška:"), m_tolZ);
+		m_onlyInCloud = new QCheckBox(QString::fromUtf8("Len body v rozsahu mračna"));
+		m_onlyInCloud->setChecked(true);
+		m_onlyInCloud->setToolTip(QString::fromUtf8("Body zo súboru, pri ktorých nie sú žiadne body mračna (napr. GCP celého 10 km úseku pri skene 500 m),\n"
+		                                            "sa nezobrazia v tabuľke, nehľadajú sa a nie sú v súhrne ani v exportoch (CSV, DXF, PDF)."));
+		f->addRow(m_onlyInCloud);
+	}
+
+	// ---- head
+	auto* hd = win::head(windowTitle(), [this]() { openSettings(); }, QString::fromUtf8("Profil, typ terčov, okolie hľadania, tolerancie."));
+	hd->setToolTip(slamkit::buildInfo());
+	v->addWidget(hd);
+	m_cloudInfo = new win::Hint(QString());
+	v->addWidget(m_cloudInfo);
+
+	// ---- the points
+	auto* top = new QHBoxLayout;
+	top->setSpacing(4);
+	auto* bLoad = button("Načítať body…", "TXT / CSV z terénu: číslo, Y, X, Z (oddeľovač ; , tabulátor alebo medzery)");
+	auto* bAdd = button("Pridať klikom", "Bod bez súradníc z terénu: klikni približne na terč – nájde sa jeho stred (napr. na vyskúšanie)");
+	auto* bDel = button("Odstrániť", "Odstráni vybrané body zo zoznamu");
+	top->addWidget(bLoad, 1), top->addWidget(bAdd, 1), top->addWidget(bDel, 1);
+	v->addLayout(top);
+	connect(bLoad, &QPushButton::clicked, this, &GcpTool::loadFile);
+	connect(bAdd, &QPushButton::clicked, this, &GcpTool::addByClick);
+	connect(bDel, &QPushButton::clicked, this, &GcpTool::removeSelected);
+
+	m_status = new win::InfoBox;
+	v->addWidget(m_status);
+
+	auto* bAll = win::primary(QString::fromUtf8("Vyhľadať všetky"), QString::fromUtf8("Nájde stredy terčov všetkých bodov podľa intenzity a porovná ich so súradnicami z terénu"));
+	bAll->setFocusPolicy(Qt::NoFocus), bAll->setAutoDefault(false), bAll->setMinimumHeight(27);
+	v->addWidget(bAll);
+
+	// ---- table, the selected point
+	m_results = new QWidget;
+	auto* rl = new QVBoxLayout(m_results);
+	rl->setContentsMargins(0, 0, 0, 0);
+	rl->setSpacing(6);
 	m_table = new QTableWidget(0, 11);
 	m_table->setHorizontalHeaderLabels({QString::fromUtf8("Bod"), "Typ", "Kontrola", "Stav", "dY", "dX", "dZ", QString::fromUtf8("dPoloha"), "d3D",
 	                                    QString::fromUtf8("σ mm"), QString::fromUtf8("Skóre")});
-	m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+	m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+	m_table->horizontalHeader()->setHighlightSections(false); // bold, wider
+	m_table->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+	m_table->verticalHeader()->setVisible(false);
 	m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
 	m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-	m_table->setMinimumWidth(620);
-	m_table->setMinimumHeight(260);
-	mid->addWidget(m_table, 1);
-	auto* side = new QVBoxLayout;
+	m_table->setToolTip(QString::fromUtf8("Odchýlky v mm (mračno – terén). Dvojklik = priblížiť. Výber viacerých: Ctrl / Shift."));
+	rl->addWidget(m_table);
+	m_wide = new QCheckBox(QString::fromUtf8("Celá tabuľka (všetky stĺpce)"));
+	m_wide->setFocusPolicy(Qt::NoFocus);
+	auto* under = new QHBoxLayout;
+	under->addWidget(m_wide, 1);
+	under->addWidget(new win::Hint(QString::fromUtf8("odchýlky v mm")));
+	rl->addLayout(under);
+	connect(m_wide, &QCheckBox::toggled, this, [this](bool) { applyWidth(); });
+
+	m_selected = new QWidget;
+	auto* selBox = new QVBoxLayout(m_selected);
+	selBox->setContentsMargins(0, 0, 0, 0);
+	selBox->setSpacing(6);
+	auto* sel = new QHBoxLayout;
 	m_image = new QLabel;
-	m_image->setFixedSize(240, 240);
+	m_image->setFixedSize(150, 150);
+	m_image->setScaledContents(true);
 	m_image->setAlignment(Qt::AlignCenter);
 	m_image->setStyleSheet("background:#202020");
 	m_image->setToolTip(QString::fromUtf8("Intenzita na rovine terča (normalizovaná po prechodoch):\nčervený krížik = súradnica z terénu, zelený = nájdený stred"));
+	sel->addWidget(m_image, 0, Qt::AlignTop);
+	auto* side = new QVBoxLayout;
+	side->setSpacing(4);
 	m_detail = new QLabel;
 	m_detail->setWordWrap(true);
-	m_detail->setFixedWidth(240);
-	side->addWidget(m_image);
 	side->addWidget(m_detail);
+	m_selTarget = new QComboBox;
+	m_selTarget->addItems(targetNames());
+	m_selTarget->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+	m_selTarget->setToolTip(QString::fromUtf8("Typ cieľa vybraných bodov"));
+	side->addWidget(m_selTarget);
+	m_selDims = new QComboBox;
+	m_selDims->addItems({QString::fromUtf8("1D – len výška"), QString::fromUtf8("2D – len poloha"), QString::fromUtf8("3D – poloha aj výška")});
+	m_selDims->setToolTip(QString::fromUtf8("Čo sa kontroluje pri vybraných bodoch"));
+	side->addWidget(m_selDims);
 	side->addStretch();
-	mid->addLayout(side);
-	v->addLayout(mid, 1);
+	sel->addLayout(side, 1);
+	selBox->addLayout(sel);
+	connect(m_selTarget, QOverload<int>::of(&QComboBox::activated), this, [this](int k) {
+		for (const QModelIndex& i : m_table->selectionModel()->selectedRows())
+			if (i.row() < int(m_gcps.size()))
+				m_gcps[size_t(i.row())].target = k, m_gcps[size_t(i.row())].state = 0, refreshRow(i.row());
+		refreshSummary();
+		showImage(m_table->currentRow());
+	});
+	connect(m_selDims, QOverload<int>::of(&QComboBox::activated), this, [this](int k) {
+		for (const QModelIndex& i : m_table->selectionModel()->selectedRows())
+			if (i.row() < int(m_gcps.size()))
+				m_gcps[size_t(i.row())].dims = k + 1, refreshRow(i.row());
+		refreshSummary();
+	});
 	connect(m_table, &QTableWidget::currentCellChanged, this, [this](int r, int, int, int) { showImage(r); });
 	connect(m_table, &QTableWidget::cellDoubleClicked, this, [this](int r, int) { zoomTo(r); });
 
-	// ---- actions
 	auto* act = new QHBoxLayout;
-	auto* bAll = new QPushButton(QString::fromUtf8("Vyhľadať všetky"));
-	auto* bSel = new QPushButton(QString::fromUtf8("Vyhľadať vybrané"));
-	auto* bMan = new QPushButton(QString::fromUtf8("Ručne kliknúť stred"));
-	bMan->setToolTip(QString::fromUtf8("Pri vybranom bode: ďalší klik do 3D okna je jeho stred (prirodzený bod, šachta, roh…)"));
-	auto* bZoom = new QPushButton(QString::fromUtf8("Priblížiť"));
-	act->addWidget(bAll), act->addWidget(bSel), act->addWidget(bMan), act->addWidget(bZoom);
-	act->addStretch();
-	auto* bCsv = new QPushButton("CSV…");
-	auto* bDxf = new QPushButton("DXF…");
-	auto* bPdf = new QPushButton(QString::fromUtf8("Protokol PDF…"));
-	act->addWidget(bCsv), act->addWidget(bDxf), act->addWidget(bPdf);
-	v->addLayout(act);
+	act->setSpacing(4);
+	auto* bSel = button("Vyhľadať vybrané");
+	auto* bMan = button("Kliknúť stred", "Pri vybranom bode: ďalší klik do 3D okna je jeho stred (prirodzený bod, šachta, roh…)");
+	auto* bZoom = button("Priblížiť", "Priblíži vybraný bod v 3D okne");
+	act->addWidget(bSel, 1), act->addWidget(bMan, 1), act->addWidget(bZoom, 1);
+	selBox->addLayout(act);
+	rl->addWidget(m_selected);
 	connect(bAll, &QPushButton::clicked, this, [this]() { runSelected(true); });
 	connect(bSel, &QPushButton::clicked, this, [this]() { runSelected(false); });
 	connect(bMan, &QPushButton::clicked, this, &GcpTool::manualCentre);
 	connect(bZoom, &QPushButton::clicked, this, [this]() { zoomTo(m_table->currentRow()); });
-	connect(bCsv, &QPushButton::clicked, this, &GcpTool::exportCsv);
-	connect(bDxf, &QPushButton::clicked, this, &GcpTool::exportDxf);
-	connect(bPdf, &QPushButton::clicked, this, &GcpTool::exportPdf);
 
 	m_summary = new QLabel;
 	m_summary->setWordWrap(true);
 	m_summary->setTextFormat(Qt::RichText);
-	v->addWidget(m_summary);
-	m_status = new QLabel;
-	m_status->setWordWrap(true);
-	v->addWidget(m_status);
+	rl->addWidget(m_summary);
+	v->addWidget(m_results);
+
+	// ---- export, close
+	v->addWidget(win::line());
+	auto* end = new QHBoxLayout;
+	end->setSpacing(4);
+	auto* bPdf = button("Protokol PDF…");
+	auto* bCsv = button("CSV…");
+	auto* bDxf = button("DXF…");
+	auto* bClose = button("Zavrieť", "Body a výsledky ostanú, kým je CloudCompare otvorený");
+	m_needPoints = {bPdf, bCsv, bDxf, bAll, bDel};
+	end->addWidget(bPdf), end->addWidget(bCsv), end->addWidget(bDxf), end->addStretch(), end->addWidget(bClose);
+	v->addLayout(end);
+	connect(bCsv, &QPushButton::clicked, this, &GcpTool::exportCsv);
+	connect(bDxf, &QPushButton::clicked, this, &GcpTool::exportDxf);
+	connect(bPdf, &QPushButton::clicked, this, &GcpTool::exportPdf);
+	connect(bClose, &QPushButton::clicked, this, [this]() { stop(true); });
+
+	m_scroll = win::wrap(this, m_content);
+
+	connect(m_onlyInCloud, &QCheckBox::toggled, this, [this](bool) {
+		refreshTable();
+		updateMarkers();
+	});
+	for (QDoubleSpinBox* s : {m_tolXY, m_tolZ})
+		connect(s, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { refreshTable(); });
+
+	// Esc in the main window ends the pending click, not the tool
+	addOverriddenShortcut(Qt::Key_Escape);
+	connect(this, &ccOverlayDialog::shortcutTriggered, this, [this](int key) {
+		if (key == Qt::Key_Escape && m_pickMode)
+		{
+			m_pickMode = 0;
+			guide();
+		}
+	});
 
 	m_clicker = new slamkit::ClickDetector(this);
 	m_clicker->onClick = [this](int x, int y) { onClick(x, y); };
 	loadSettings();
-	resize(940, 640);
+	m_wide->setChecked(QSettings().value("qSlamCheck/wide", false).toBool());
+	applyWidth();
+	refreshTable();
+	showImage(-1);
+}
+
+void GcpTool::applyWidth()
+{
+	const bool wide = m_wide->isChecked();
+	QSettings().setValue("qSlamCheck/wide", wide);
+	for (int c : {1, 2, 8, 9, 10})
+		m_table->setColumnHidden(c, !wide);
+	m_content->setMinimumWidth(wide ? 760 : win::kWidth);
+	fitPanel();
+	if (m_app)
+		m_app->updateOverlayDialogsPlacement(); // the window grows to the left
+}
+
+void GcpTool::fitPanel()
+{
+	win::fit(this, m_scroll, m_content, m_associatedWin ? m_associatedWin->qtHeight() : 0);
+}
+
+void GcpTool::info(const QString& html)
+{
+	m_status->setHtml(html);
+	fitPanel();
+	// widgets shown for the first time get their final size only once they are on the screen
+	QTimer::singleShot(0, this, [this]() { fitPanel(); });
+}
+
+void GcpTool::guide()
+{
+	bool open = false, any = false;
+	for (const Gcp& g : m_gcps)
+		if (shown(g))
+			any = true, open |= g.state == 0 && g.cover != 0;
+	QString t;
+	if (m_gcps.empty())
+		t = QString::fromUtf8("<b>Načítaj body</b> z terénu (TXT, CSV), alebo <b>pridaj klikom</b> bod na terči.");
+	else if (!any)
+		t = QString::fromUtf8("<font color='#c03030'>Žiadny z načítaných bodov nie je v rozsahu mračna.</font> Skontroluj poradie súradníc a mračno.");
+	else if (open)
+		t = QString::fromUtf8("Stlač <b>Vyhľadať všetky</b>. Stredy terčov sa nájdu podľa intenzity.");
+	else
+		t = QString::fromUtf8("Hotovo. Klik na riadok ukáže bod, dvojklik ho priblíži. Zlý stred oprav cez <b>Kliknúť stred</b>.");
+	if (m_noIntensity)
+		t += QString::fromUtf8("<br><font color='#c03030'>Mračno nemá intenzitu</font>, dajú sa použiť len ručné body a výšky.");
+	info(t);
+}
+
+void GcpTool::openSettings()
+{
+	saveSettings();
+	const int profile = m_profile->currentIndex();
+	if (m_settings->run())
+	{
+		saveSettings();
+		if (m_profile->currentIndex() != profile)
+			slamkit::setJobProfile(cloudsOpen() ? m_clouds.front() : nullptr, m_profile->currentIndex());
+	}
+	else
+	{
+		loadSettings();
+		m_profile->setCurrentIndex(profile);
+	}
+	refreshTable();
+}
+
+void GcpTool::stop(bool accepted)
+{
+	saveSettings();
+	m_pickMode = 0;
+	m_clicker->attach(nullptr);
+	if (m_associatedWin)
+	{
+		m_associatedWin->setPickingMode(ccGLWindowInterface::DEFAULT_PICKING);
+		m_associatedWin->setInteractionMode(ccGLWindowInterface::MODE_TRANSFORM_CAMERA);
+	}
+	ccOverlayDialog::stop(accepted);
 }
 
 GcpTool::~GcpTool()
@@ -225,18 +381,11 @@ GcpTool::~GcpTool()
 		m_clicker->attach(nullptr);
 }
 
-void GcpTool::closeEvent(QCloseEvent* e)
-{
-	saveSettings();
-	m_pickMode = 0;
-	m_clicker->attach(nullptr);
-	QDialog::closeEvent(e);
-}
-
-void GcpTool::loadSettings()
+void GcpTool::loadSettings(bool defaults)
 {
 	QSettings s;
-	s.beginGroup("qSlamCheck");
+	// the defaults: a group nothing is ever written to
+	s.beginGroup(defaults ? "qSlamCheckDefaults" : "qSlamCheck");
 	m_target->setCurrentIndex(s.value("target", 0).toInt());
 	m_dims->setCurrentIndex(s.value("dims", 2).toInt());
 	m_search->setValue(s.value("search", 0.4).toDouble());
@@ -272,15 +421,16 @@ gcp::Params GcpTool::params() const
 
 ccGLWindowInterface* GcpTool::window() const
 {
-	return m_app ? m_app->getActiveGLWindow() : nullptr;
+	return m_associatedWin ? m_associatedWin : m_app ? m_app->getActiveGLWindow() : nullptr;
 }
 
 bool GcpTool::setClouds(const std::vector<ccPointCloud*>& clouds)
 {
 	m_clouds.clear();
+	m_cloudIds.clear();
 	for (ccPointCloud* pc : clouds)
 		if (pc && pc->size() > 0)
-			m_clouds.push_back(pc);
+			m_clouds.push_back(pc), m_cloudIds.push_back(pc->getUniqueID());
 	m_index.clear();
 	if (m_clouds.empty())
 		return false;
@@ -290,7 +440,10 @@ bool GcpTool::setClouds(const std::vector<ccPointCloud*>& clouds)
 		names += (names.isEmpty() ? "" : ", ") + pc->getName();
 	updateCoverage();
 	const bool hasI = cccompat::sfByName(m_clouds.front(), "Intensity") != nullptr;
-	m_status->setText(QString::fromUtf8("Mračná: %1%2").arg(names, hasI ? QString() : QString::fromUtf8(" – <b>bez intenzity</b>: len ručné body a výšky")));
+	m_noIntensity = !hasI;
+	m_cloudInfo->setText((m_clouds.size() > 1 ? QString::fromUtf8("Mračná: ") : QString::fromUtf8("Mračno: ")) + names);
+	refreshTable();
+	guide();
 	if (ccGLWindowInterface* w = window())
 	{
 		m_clicker->attach(w);
@@ -298,6 +451,20 @@ bool GcpTool::setClouds(const std::vector<ccPointCloud*>& clouds)
 		w->setPickingMode(ccGLWindowInterface::NO_PICKING);
 	}
 	return true;
+}
+
+bool GcpTool::cloudsOpen()
+{
+	ccHObject* root = m_app->dbRootObject();
+	bool all = !m_clouds.empty();
+	for (unsigned id : m_cloudIds)
+		all = all && root && root->find(id);
+	if (all)
+		return true;
+	m_clouds.clear(), m_cloudIds.clear(), m_index.clear();
+	m_pickMode = 0;
+	info(QString::fromUtf8("<font color='#c03030'>Mračno už nie je otvorené.</font> Vyber iné a spusti nástroj znova."));
+	return false;
 }
 
 // ------------------------------------------------------------------------------------------- coverage
@@ -351,7 +518,7 @@ void GcpTool::loadFile()
 	QSettings s;
 	const QString path = QFileDialog::getOpenFileName(this, QString::fromUtf8("Body GCP z terénu"), s.value("qSlamCheck/dir").toString(),
 	                                                  QString::fromUtf8("Text (*.txt *.csv *.xyz *.dat);;Všetko (*)"));
-	if (path.isEmpty() || m_clouds.empty())
+	if (path.isEmpty() || !cloudsOpen())
 		return;
 	s.setValue("qSlamCheck/dir", QFileInfo(path).absolutePath());
 	double box[4] = {1e300, 1e300, -1e300, -1e300};
@@ -388,12 +555,13 @@ void GcpTool::loadFile()
 	m_app->dispToConsole(QString(kTag) + QString::fromUtf8("Načítaných %1 bodov z %2, v rozsahu mračna %3").arg(rows.size()).arg(QFileInfo(path).fileName()).arg(inside));
 	refreshTable();
 	updateMarkers();
+	guide();
 }
 
 void GcpTool::addByClick()
 {
 	m_pickMode = 1;
-	m_status->setText(QString::fromUtf8("Klikni do 3D okna približne na terč (bez súradníc z terénu – nájde sa len jeho stred)."));
+	info(QString::fromUtf8("Klikni do 3D okna približne na terč (bez súradníc z terénu – nájde sa len jeho stred). Esc = zrušiť."));
 }
 
 void GcpTool::manualCentre()
@@ -401,7 +569,7 @@ void GcpTool::manualCentre()
 	if (m_table->currentRow() < 0)
 		return;
 	m_pickMode = 2;
-	m_status->setText(QString::fromUtf8("Klikni do 3D okna na stred bodu <b>%1</b>.").arg(m_gcps[size_t(m_table->currentRow())].name));
+	info(QString::fromUtf8("Klikni do 3D okna na stred bodu <b>%1</b>. Esc = zrušiť.").arg(m_gcps[size_t(m_table->currentRow())].name));
 }
 
 void GcpTool::removeSelected()
@@ -415,16 +583,18 @@ void GcpTool::removeSelected()
 			m_gcps.erase(m_gcps.begin() + r);
 	refreshTable();
 	updateMarkers();
+	showImage(m_table->currentRow());
+	guide();
 }
 
 void GcpTool::onClick(int x, int y)
 {
-	if (!m_pickMode || m_clouds.empty())
+	if (!m_pickMode || !cloudsOpen())
 		return;
 	CCVector3d L;
 	if (!slamkit::depthPick(window(), x, y, L))
 	{
-		m_status->setText(QString::fromUtf8("Pod kliknutím nie je žiadny bod."));
+		info(QString::fromUtf8("Pod kliknutím nie je žiadny bod."));
 		return;
 	}
 	const CCVector3d G = m_clouds.front()->toGlobal3d(L);
@@ -451,6 +621,7 @@ void GcpTool::onClick(int x, int y)
 		}
 	}
 	m_pickMode = 0;
+	guide();
 }
 
 // ------------------------------------------------------------------------------------------- search
@@ -467,7 +638,7 @@ void GcpTool::runSelected(bool all)
 	else
 		for (const QModelIndex& i : m_table->selectionModel()->selectedRows())
 			rows.push_back(i.row());
-	if (rows.empty() || m_clouds.empty())
+	if (rows.empty() || !cloudsOpen())
 		return;
 	const gcp::Params P = params();
 	const double box = P.searchRadius + 0.35;
@@ -547,8 +718,19 @@ void GcpTool::runSelected(bool all)
 		m_app->dispToConsole(QString(kTag) + error, ccMainAppInterface::ERR_CONSOLE_MESSAGE);
 	refreshTable();
 	updateMarkers();
+	if (all)
+	{
+		// the first point out of the tolerance (or not found) is the one to look at
+		int first = -1;
+		for (int r : rows)
+			if (first < 0 && (fails(m_gcps[size_t(r)]) || m_gcps[size_t(r)].state >= 3))
+				first = r;
+		if (first >= 0)
+			m_table->selectRow(first);
+	}
 	if (m_table->currentRow() >= 0)
 		showImage(m_table->currentRow());
+	guide();
 }
 
 // ------------------------------------------------------------------------------------------- results
@@ -595,7 +777,7 @@ void GcpTool::refreshRow(int r)
 		if (c >= 4)
 			it->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
 		if (bg.isValid())
-			it->setBackground(bg);
+			it->setBackground(bg), it->setForeground(QColor(25, 25, 25)); // readable in the dark style too
 		m_table->setItem(r, c, it);
 	};
 	set(0, g.name);
@@ -639,7 +821,31 @@ void GcpTool::refreshRow(int r)
 
 void GcpTool::refreshSummary()
 {
-	m_summary->setText(summaryHtml());
+	m_summary->setText(m_gcps.empty() ? QString() : summaryHtml());
+	m_results->setVisible(!m_gcps.empty());
+	for (QPushButton* b : m_needPoints)
+		b->setEnabled(!m_gcps.empty());
+	// the columns: CloudCompare's dark and light styles pad the header, ResizeToContents cut its texts
+	const QFontMetrics fm(m_table->font());
+	for (int c = 0; c < m_table->columnCount(); ++c)
+	{
+		int w = fm.horizontalAdvance(m_table->horizontalHeaderItem(c)->text()) + 28;
+		for (int r = 0; r < m_table->rowCount(); ++r)
+			if (const QWidget* cell = m_table->cellWidget(r, c))
+				w = std::max(w, cell->sizeHint().width());
+			else if (const QTableWidgetItem* it = m_table->item(r, c))
+				w = std::max(w, fm.horizontalAdvance(it->text()) + 14);
+		m_table->setColumnWidth(c, w);
+	}
+	// as high as the points need, long lists scroll
+	int h = m_table->horizontalHeader()->sizeHint().height() + 2 * m_table->frameWidth() + 2;
+	for (int r = 0; r < m_table->rowCount(); ++r)
+		if (!m_table->isRowHidden(r))
+			h += m_table->rowHeight(r);
+	if (m_table->horizontalScrollBar()->maximum() > 0)
+		h += m_table->horizontalScrollBar()->sizeHint().height();
+	m_table->setFixedHeight(std::max(90, std::min(h, 250)));
+	fitPanel();
 }
 
 QString GcpTool::summaryHtml() const
@@ -706,9 +912,14 @@ void GcpTool::showImage(int r)
 	if (r < 0 || r >= int(m_gcps.size()))
 	{
 		m_image->clear(), m_detail->clear();
+		m_selected->setVisible(false);
+		fitPanel();
 		return;
 	}
+	m_selected->setVisible(true);
 	const Gcp& g = m_gcps[size_t(r)];
+	m_selTarget->setCurrentIndex(g.target);
+	m_selDims->setCurrentIndex(std::max(0, std::min(2, g.dims - 1)));
 	const gcp::Detection& d = g.det;
 	QString t = QString("<b>%1</b> – %2").arg(g.name, stateText(g));
 	if (!d.message.empty())
@@ -720,6 +931,7 @@ void GcpTool::showImage(int r)
 			t += QString::fromUtf8("<br>pole %1 mm, natočenie %2°").arg(d.size * 1000, 0, 'f', 0).arg(d.angle, 0, 'f', 0);
 	}
 	m_detail->setText(t);
+	fitPanel();
 	if (d.imgN <= 0 || d.img.empty())
 	{
 		m_image->setText(QString::fromUtf8("<span style='color:#aaa'>bez obrazu</span>"));
@@ -759,7 +971,7 @@ void GcpTool::showImage(int r)
 void GcpTool::zoomTo(int r)
 {
 	ccGLWindowInterface* w = window();
-	if (!w || r < 0 || r >= int(m_gcps.size()) || m_clouds.empty())
+	if (!w || r < 0 || r >= int(m_gcps.size()) || !cloudsOpen())
 		return;
 	const Gcp& g = m_gcps[size_t(r)];
 	const CCVector3d L = m_clouds.front()->toLocal3d(g.state ? g.found : g.ref);
@@ -773,7 +985,7 @@ void GcpTool::zoomTo(int r)
 
 void GcpTool::updateMarkers()
 {
-	if (m_clouds.empty() || !m_app)
+	if (!m_app || !cloudsOpen())
 		return;
 	ccPointCloud* ref = m_clouds.front();
 	// the markers of the previous run (if still in the DB - the user may have deleted them)
@@ -933,6 +1145,7 @@ void GcpTool::exportPdf()
 		return;
 	const QString n1 = m_hasMap ? m_map.name1 : "x", n2 = m_hasMap ? m_map.name2 : "y";
 	QString names;
+	cloudsOpen(); // forgets clouds closed meanwhile
 	for (ccPointCloud* pc : m_clouds)
 		names += (names.isEmpty() ? "" : ", ") + pc->getName().toHtmlEscaped();
 	QString h = "<html><body style='font-family:sans-serif;font-size:9pt'>";

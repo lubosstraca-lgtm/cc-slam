@@ -13,14 +13,14 @@ Plugin je súčasťou balíka SLAM pluginov – návod na inštaláciu je v [REA
 1. Načítaj mračno (alebo všetky diely jedného projektu, napr. `Cechy2_points_1..3.laz`) a trajektóriu
    (`process/output/trajectory.las` – mračno s GPS časom).
 2. Vyber mračná a spusti *SLAM → Príprava → Normalizácia intenzity*.
-3. V dialógu:
-   - **Pole intenzity** (predvolene `Intensity`), **Trajektória**;
-   - **Surové dáta OmniSLAM** – priečinok projektu (s podpriečinkom `data`, v ňom `lidar1.ls` alebo
+3. V okne vpravo hore (neblokuje CloudCompare, trajektóriu možno načítať aj teraz, okno ju nájde samo):
+   - **Trajektória**;
+   - **Surové dáta** – priečinok projektu (s podpriečinkom `data`, v ňom `lidar1.ls` alebo
      `lidar_parts/lidar1_partNN.ls`). Nepovinné, ale citeľne zlepší výsledok (okraje krytu). Priečinok sa
      zapamätá v mračne (`IntensityNorm.RawFolder`);
-   - *Rozšírené*: rovnaké miesto do 2 cm, iný prechod po 30 s, bunka rovín 0,15 m, 1,5 mil. párov,
+   - **Nastavenia…** (bežne netreba meniť): pole intenzity (predvolene `Intensity`), rovnaké miesto do 2 cm, iný prechod po 30 s, bunka rovín 0,15 m, 1,5 mil. párov,
      max. korekcia bodu 3×, okraj krytu azimut pod 65° / nad 300°.
-4. Výsledok: nové pole **`Intensity_norm`** (pôvodná intenzita ostane), voliteľne `xt32_azimuth` a
+4. **Spustiť**. Výsledok: nové pole **`Intensity_norm`** (pôvodná intenzita ostane), voliteľne `xt32_azimuth` a
    `housing_edge` (1 = bod na okraji krytu – korekcia je tam najväčšia a najmenej istá). Na porovnanie nastav
    pre `Intensity` aj `Intensity_norm` rovnaký rozsah zobrazenia (napr. 0–60).
 

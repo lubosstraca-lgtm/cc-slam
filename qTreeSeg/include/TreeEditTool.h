@@ -37,6 +37,15 @@ class QLabel;
 class QPushButton;
 class QSpinBox;
 class QToolButton;
+class QScrollArea;
+namespace slamkit
+{
+namespace win
+{
+class InfoBox;
+class SettingsDialog;
+} // namespace win
+} // namespace slamkit
 namespace CCCoreLib
 {
 class ScalarField;
@@ -116,6 +125,8 @@ private:
 	void handleKey(const QKeyEvent* k);
 
 	void setMode(Mode m);
+	void openSettings();
+	void fitPanel();
 	void clearPolygon();
 	bool polygonReady() const;
 
@@ -221,6 +232,7 @@ private:
 	QLabel* m_info;
 	QLabel* m_qcInfo;
 	QPushButton* m_btnNextQc;
+	QPushButton* m_btnRecalc; //!< shown when trees were changed
 	QCheckBox* m_showNumbers;
 	QCheckBox* m_showStem;
 	QToolButton* m_btnInside;
@@ -229,7 +241,11 @@ private:
 	QCheckBox* m_hLimit;
 	QDoubleSpinBox* m_hFrom;
 	QDoubleSpinBox* m_hTo;
-	QLabel* m_status;
+	slamkit::win::InfoBox* m_status;
+	slamkit::win::SettingsDialog* m_settings = nullptr;
+	QWidget* m_content = nullptr;
+	QScrollArea* m_scroll = nullptr;
+	QWidget* m_polyBox = nullptr; //!< shown while a polygon is drawn
 	QComboBox* m_view;
 	QDoubleSpinBox* m_surround;
 	QToolButton* m_btnPick;

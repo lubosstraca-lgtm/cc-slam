@@ -1,4 +1,5 @@
 #include "GcpIO.h"
+#include "ToolWindow.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -174,6 +175,7 @@ bool importDialog(QWidget* parent, const QString& path, const double cloudBox[4]
 	QObject::connect(neg, &QCheckBox::toggled, &dlg, [&](bool) { refresh(); });
 	refresh();
 	auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+	slamkit::win::slovakButtons(bb, QString::fromUtf8("Načítať"));
 	QObject::connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
 	QObject::connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
 	v->addWidget(bb);

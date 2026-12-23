@@ -11,6 +11,8 @@ if( PLUGIN_STANDARD_QSLAMINTENSITY )
 		PRIVATE
 			${CMAKE_CURRENT_SOURCE_DIR}/include/qSlamIntensity.h
 			${CMAKE_CURRENT_SOURCE_DIR}/src/qSlamIntensity.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/include/IntensityWindow.h
+			${CMAKE_CURRENT_SOURCE_DIR}/src/IntensityWindow.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/core/HesaiRaw.h
 			${CMAKE_CURRENT_SOURCE_DIR}/core/HesaiRaw.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/core/IntensityCore.h

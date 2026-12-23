@@ -1,9 +1,9 @@
 #include "TreeEditTool.h"
+#include "ToolWindow.h"
 #include "ScreenPick.h"
 #include "SlamClip.h"
 
 #include <QApplication>
-#include <QGroupBox>
 #include "TreeSegCore.h"
 #include "TreeSegUtils.h"
 #include "TreeSegDialog.h"
@@ -32,6 +32,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
+#include <QFormLayout>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -52,6 +53,7 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -65,13 +67,7 @@ namespace
 {
 QToolButton* modeButton(const QString& text, const QString& tip)
 {
-	auto* b = new QToolButton;
-	b->setText(text);
-	b->setToolTip(tip);
-	b->setCheckable(true);
-	b->setToolButtonStyle(Qt::ToolButtonTextOnly);
-	b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-	return b;
+	return slamkit::win::toggle(text, tip);
 }
 
 QPushButton* button(const QString& text, const QString& tip)
@@ -139,6 +135,8 @@ protected:
 	}
 };
 
+namespace win = slamkit::win;
+
 TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
     : ccOverlayDialog(parent)
     , m_app(app)
@@ -149,11 +147,12 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	QFont f = m_info->font();
 	f.setBold(true);
 	m_info->setFont(f);
+	m_info->setWordWrap(true);
 	m_qcInfo = new QLabel;
 	m_qcInfo->setWordWrap(true);
-	m_qcInfo->setStyleSheet("color: #d03030;");
-	m_btnNextQc = button("Ďalší podozrivý", "Prejsť na ďalší strom, ktorý kontrola kvality označila (zoradené podľa závažnosti)");
-	auto* recalcQc = button("Prepočítať", "Po úpravách: u zmenených stromov znova nájde kmeň (body stien a plotov vyradí),\n"
+	m_qcInfo->setTextFormat(Qt::RichText);
+	m_btnNextQc = button("Ďalší podozrivý (Q)", "Prejsť na ďalší strom, ktorý kontrola kvality označila (zoradené podľa závažnosti)");
+	auto* recalcQc = m_btnRecalc = button("Prepočítať zmenené stromy", "Po úpravách: u zmenených stromov znova nájde kmeň (body stien a plotov vyradí),\n"
 	                                      "prepočíta výšku, DBH, os kmeňa a kontrolu kvality.");
 	m_showNumbers = new QCheckBox("Čísla stromov");
 	m_showNumbers->setChecked(true);
@@ -176,16 +175,11 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	m_hTo->setValue(100.0);
 	connect(m_hLimit, &QCheckBox::toggled, m_hFrom, &QWidget::setEnabled);
 	connect(m_hLimit, &QCheckBox::toggled, m_hTo, &QWidget::setEnabled);
-	m_status = new QLabel;
-	m_status->setWordWrap(true);
-	m_status->setMinimumWidth(260);
-	QFont sf = m_status->font();
-	sf.setPointSizeF(sf.pointSizeF() * 0.9);
-	m_status->setFont(sf);
+	m_status = new win::InfoBox;
 
 	auto* prev = button("◀", "Predchádzajúci strom (PageUp)");
 	auto* next = button("▶", "Ďalší strom (PageDown)");
-	auto* zoom = button("Priblížiť", "Priblížiť na aktívny strom");
+	auto* zoom = button("Priblížiť (F)", "Priblížiť na aktívny strom");
 	prev->setMaximumWidth(36);
 	next->setMaximumWidth(36);
 
@@ -193,7 +187,7 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	m_view->addItems({"Všetko", "Len stromy", "Len aktívny strom", "Aktívny strom + susedia", "Aktívny strom + okolie"});
 	m_view->setToolTip("Ktoré body sú zobrazené. Polygón mení len zobrazené body.\n"
 	                   "Okolie: všetky body do zadanej vzdialenosti od aktívneho stromu (aj nepriradené a podrast, bez terénu) –\n"
-	                   "napr. na doplnenie chýbajúcej časti koruny polygónom a tlačidlom → Aktívny.");
+	                   "napr. na doplnenie chýbajúcej časti koruny polygónom a tlačidlom Aktívny strom.");
 	m_surround = new QDoubleSpinBox;
 	m_surround->setRange(0.5, 50.0);
 	m_surround->setDecimals(1);
@@ -201,9 +195,9 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	m_surround->setValue(5.0);
 	m_surround->setSuffix(" m");
 	m_surround->setToolTip("Šírka okolia okolo aktívneho stromu");
-	m_surround->setEnabled(false);
+	m_surround->setVisible(false);
 
-	m_btnPick = modeButton("Vybrať", "Klik na bod stromu = aktívny strom. Kamera sa dá otáčať. (Medzerník: prepnúť na polygón)");
+	m_btnPick = modeButton("Vybrať strom", "Klik na bod stromu = aktívny strom. Kamera sa dá otáčať. (Medzerník: prepnúť na polygón)");
 	m_btnPoly = modeButton("Polygón", "Ľavý klik = bod polygónu, pravý klik = uzavrieť, Esc = zrušiť.\n"
 	                                  "Kamera je počas kreslenia zamknutá – medzerník prepína polygón a otáčanie (ako Trim v CloudCompare).");
 	m_btnMerge = modeButton("Pripojiť", "Klik na iný strom ho pripojí k aktívnemu stromu");
@@ -215,24 +209,24 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 
 	m_btnInside = modeButton("Vnútri", "Akcia platí pre body vnútri polygónu (Tab prepína)");
 	m_btnOutside = modeButton("Vonku", "Akcia platí pre body aktívneho stromu mimo polygónu (Tab prepína); susedné stromy sa nemenia.\n"
-	                                    "Napr. obkresliť korunu a kmeň a → Nezaradené odstráni zo stromu stenu alebo živý plot,\n"
-	                                    "→ Nový strom oddelí zvyšok ako samostatný strom.");
+	                                    "Napr. obkresliť korunu a kmeň a Nezaradené odstráni zo stromu stenu alebo živý plot,\n"
+	                                    "Nový strom oddelí zvyšok ako samostatný strom.");
 	auto* sides = new QButtonGroup(this);
 	sides->setExclusive(true);
 	sides->addButton(m_btnInside);
 	sides->addButton(m_btnOutside);
 	m_btnInside->setChecked(true);
-	m_btnToActive = button("→ Aktívny (1)", "Body priradiť aktívnemu stromu");
-	m_btnToNew = button("→ Nový strom (2)", "Z bodov vytvoriť nový strom");
-	m_btnToUncl = button("→ Nezaradené (3)", "Body nepatria žiadnemu stromu: TreeID 0, TreeClass 0 (stena, plot, kríky, …). Kláves 3 alebo Delete.");
+	m_btnToActive = button("Aktívny strom (1)", "Body priradiť aktívnemu stromu");
+	m_btnToNew = button("Nový strom (2)", "Z bodov vytvoriť nový strom");
+	m_btnToUncl = button("Nezaradené (3)", "Body nepatria žiadnemu stromu: TreeID 0, TreeClass 0 (stena, plot, kríky, …). Kláves 3 alebo Delete.");
 
 	m_splitParts = new QSpinBox;
 	m_splitParts->setRange(0, 20);
 	m_splitParts->setSpecialValueText("auto");
 	m_splitParts->setToolTip("Počet častí (auto = citlivejšia detekcia kmeňov)");
-	auto* split = button("Rozdeliť", "Automaticky rozdeliť aktívny strom");
-	auto* renum = button("Prečíslovať…", "Prečíslovať všetky stromy podľa polohy");
-	auto* delTree = button("Zrušiť strom", "Aktívny strom prestane byť stromom: body budú nezaradené (TreeID 0, TreeClass 0), nie podrast. (Delete)\n"
+	auto* split = button("Rozdeliť strom", "Automaticky rozdeliť aktívny strom");
+	auto* renum = button("Prečíslovať všetky stromy…", "Prečíslovať všetky stromy podľa polohy");
+	auto* delTree = button("Zrušiť strom (Del)", "Aktívny strom prestane byť stromom: body budú nezaradené (TreeID 0, TreeClass 0), nie podrast. (Delete)\n"
 	                                      "Napr. stĺp, budova alebo iný objekt, ktorý nie je strom ani podrast.");
 	auto* stemBtn = button("Kmeň a koruna znova (R)", "Aktívny strom: s nastaviteľnými parametrami segmentácie znova nájde kmeň\n"
 	                                                 "a body stromu rozdelí na kmeň a korunu (TreeClass). Body stromu ani TreeID sa nemenia,\n"
@@ -240,8 +234,9 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	m_btnReviewed = button("✓ Skontrolovaný (K)", "Označiť aktívny strom ako skontrolovaný – Ďalší podozrivý ho preskočí.\n"
 	                                             "Uloží sa do mračna (metadata, formát BIN).");
 	m_btnReviewed->setCheckable(true);
-	m_btnUndo = button("Späť", "Vrátiť poslednú úpravu (Ctrl+Z)");
-	auto* done = button("Hotovo", "Ukončiť editor (úpravy zostanú v TreeID)");
+	m_btnUndo = button("Späť (Ctrl+Z)", "Vrátiť poslednú úpravu (Ctrl+Z)");
+	auto* done = win::primary("Hotovo", "Ukončiť editor (úpravy zostanú v TreeID)");
+	done->setAutoDefault(false);
 	m_saveRef = new QCheckBox("Uložiť ako referenciu");
 	m_saveRef->setChecked(QSettings().value("qTreeSegEditor/saveReference", true).toBool());
 	auto* refDir = new QToolButton;
@@ -262,101 +257,125 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 		refTip();
 	});
 
-	auto line = [&]() {
-		auto* l = new QFrame;
-		l->setFrameShape(QFrame::HLine);
-		l->setFrameShadow(QFrame::Sunken);
-		return l;
-	};
+	// ---- the settings: what is set once
+	m_settings = new win::SettingsDialog(QString::fromUtf8("Editor stromov"), this, [this]() {
+		m_showNumbers->setChecked(true);
+		m_showStem->setChecked(true);
+		m_saveRef->setChecked(true);
+	});
+	{
+		auto* f1 = m_settings->page(QString::fromUtf8("Zobrazenie a referencia"));
+		f1->addRow(m_showNumbers);
+		f1->addRow(m_showStem);
+		auto* r = new QHBoxLayout;
+		r->addWidget(m_saveRef);
+		r->addWidget(refDir);
+		r->addStretch();
+		f1->addRow(r);
+	}
 
+	m_content = new QWidget;
+	auto* v = new QVBoxLayout(m_content);
+	v->setContentsMargins(8, 8, 8, 8);
+	v->setSpacing(6);
+	v->addWidget(win::head(QString::fromUtf8("Editor stromov"), [this]() { openSettings(); },
+	                       QString::fromUtf8("Čísla stromov, os kmeňa a DBH v 3D okne, ukladanie referencie.")));
+
+	// ---- the active tree, going through the trees
+	v->addWidget(m_info);
+	v->addWidget(m_qcInfo);
+	v->addWidget(recalcQc);
 	auto* nav = new QHBoxLayout;
+	nav->setSpacing(4);
 	nav->addWidget(prev);
 	nav->addWidget(next);
 	nav->addWidget(zoom, 1);
+	nav->addWidget(m_btnReviewed, 1);
+	v->addLayout(nav);
+	v->addWidget(m_btnNextQc);
 	auto* view = new QHBoxLayout;
 	view->addWidget(new QLabel("Zobraziť:"));
 	view->addWidget(m_view, 1);
 	view->addWidget(m_surround);
+	v->addLayout(view);
+
+	// ---- way of working, what to do now
 	auto* mode = new QHBoxLayout;
+	mode->setSpacing(4);
 	mode->addWidget(m_btnPick);
 	mode->addWidget(m_btnPoly);
 	mode->addWidget(m_btnMerge);
-	auto* side = new QHBoxLayout;
-	side->addWidget(new QLabel("Body:"));
-	side->addWidget(m_btnInside);
-	side->addWidget(m_btnOutside);
-	auto* poly = new QHBoxLayout;
-	poly->addWidget(m_btnToActive);
-	poly->addWidget(m_btnToNew);
-	poly->addWidget(m_btnToUncl);
-	auto* stemRow = new QHBoxLayout;
-	stemRow->addWidget(stemBtn);
-	stemRow->addWidget(m_btnReviewed);
-	auto* showRow = new QHBoxLayout;
-	showRow->addWidget(m_showNumbers);
-	showRow->addWidget(m_showStem);
-	showRow->addStretch();
-	auto* more = new QHBoxLayout;
-	more->addWidget(split);
-	more->addWidget(m_splitParts);
-	more->addWidget(delTree);
-	more->addStretch();
-	more->addWidget(renum);
-	auto* end = new QHBoxLayout;
-	end->addWidget(m_btnUndo);
-	end->addStretch();
-	end->addWidget(m_saveRef);
-	end->addWidget(refDir);
-	end->addWidget(done);
-
-	auto* qcRow = new QHBoxLayout;
-	qcRow->addWidget(m_btnNextQc, 1);
-	qcRow->addWidget(recalcQc);
-	auto* hRow = new QHBoxLayout;
-	hRow->addWidget(m_hLimit);
-	hRow->addWidget(m_hFrom);
-	hRow->addWidget(new QLabel("–"));
-	hRow->addWidget(m_hTo);
-
-	auto* v = new QVBoxLayout(this);
-	v->setContentsMargins(8, 8, 8, 8);
-	v->setSpacing(5);
-	v->addWidget(m_info);
-	v->addWidget(m_qcInfo);
-	v->addLayout(nav);
-	v->addLayout(view);
-	v->addLayout(showRow);
-	v->addLayout(qcRow);
-	v->addLayout(stemRow);
-	v->addWidget(line());
 	v->addLayout(mode);
-	v->addLayout(side);
-	v->addLayout(poly);
-	v->addLayout(hRow);
-	v->addWidget(line());
-	v->addLayout(more);
+	v->addWidget(m_status);
+
+	// ---- the polygon (only while drawing one)
+	m_polyBox = new QWidget;
+	{
+		auto* pv = new QVBoxLayout(m_polyBox);
+		pv->setContentsMargins(0, 0, 0, 0);
+		pv->setSpacing(6);
+		auto* side = new QHBoxLayout;
+		side->setSpacing(4);
+		side->addWidget(new QLabel("Body (Tab):"));
+		side->addWidget(m_btnInside);
+		side->addWidget(m_btnOutside);
+		pv->addLayout(side);
+		auto* hRow = new QHBoxLayout;
+		hRow->addWidget(m_hLimit);
+		hRow->addWidget(m_hFrom, 1);
+		hRow->addWidget(new QLabel("–"));
+		hRow->addWidget(m_hTo, 1);
+		pv->addLayout(hRow);
+		pv->addWidget(new QLabel("Vybrané body patria do:"));
+		auto* poly = new QHBoxLayout;
+		poly->setSpacing(4);
+		poly->addWidget(m_btnToActive, 1);
+		poly->addWidget(m_btnToNew, 1);
+		poly->addWidget(m_btnToUncl, 1);
+		pv->addLayout(poly);
+	}
+	m_polyBox->setVisible(false);
+	v->addWidget(m_polyBox);
+
+	// ---- back, end
+	v->addWidget(win::line());
+	auto* end = new QHBoxLayout;
+	end->addWidget(done, 1);
+	end->addWidget(m_btnUndo);
+	v->addLayout(end);
+
+	// ---- what is needed now and then
+	auto* tools = new QWidget;
+	{
+		auto* tl = new QVBoxLayout(tools);
+		tl->setContentsMargins(0, 0, 0, 0);
+		tl->setSpacing(4);
+		tl->addWidget(stemBtn);
+		auto* r1 = new QHBoxLayout;
+		r1->addWidget(split, 1);
+		r1->addWidget(new QLabel("na častí:"));
+		r1->addWidget(m_splitParts);
+		tl->addLayout(r1);
+		tl->addWidget(delTree);
+		tl->addWidget(renum);
+	}
+	v->addWidget(new win::Section(QString::fromUtf8("Úpravy stromu"), tools, "qTreeSegEditor/open_tree", true, [this]() { fitPanel(); }));
 	// permanent height clip shared with the other SLAM plugins (e.g. look under the canopy)
-	auto* gClip = new QGroupBox(QString::fromUtf8("Orez výšky (spoločný so SLAM pluginmi)"));
-	gClip->setCheckable(true);
-	gClip->setChecked(slamclip::active());
-	auto* lClip = new QVBoxLayout(gClip);
 	m_clipPanel = new slamclip::Panel(m_app, [this](int mode) {
 		m_clipPick = mode;
 		updateInfo(mode == 3 ? QString::fromUtf8("Klikni na terén – orez sa nastaví okolo neho.")
 		                     : QString::fromUtf8("Klikni bod, ktorého výška bude %1 orezu.").arg(mode == 1 ? "vrch" : "spodok"));
 	});
-	lClip->addWidget(m_clipPanel);
-	m_clipPanel->setVisible(gClip->isChecked());
-	connect(gClip, &QGroupBox::toggled, m_clipPanel, &QWidget::setVisible);
-	v->addWidget(gClip);
-	v->addLayout(end);
-	v->addWidget(m_status);
+	v->addWidget(new win::Section(QString::fromUtf8("Orez výšky (napr. pohľad pod koruny)"), m_clipPanel, "qTreeSegEditor/open_clip", false, [this]() { fitPanel(); }));
+
+	m_content->setMinimumWidth(win::kWidth);
+	m_scroll = win::wrap(this, m_content);
 
 	connect(prev, &QPushButton::clicked, this, [this]() { stepActive(-1); });
 	connect(next, &QPushButton::clicked, this, [this]() { stepActive(+1); });
 	connect(zoom, &QPushButton::clicked, this, &TreeEditTool::zoomToActive);
 	connect(m_view, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int v) {
-		m_surround->setEnabled(v == VIEW_SURROUNDING);
+		m_surround->setVisible(v == VIEW_SURROUNDING);
 		updateVisibility();
 		refresh();
 	});
@@ -396,7 +415,7 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 
 	// keyboard: handled in eventFilter (Space, Tab, 1/2/3, K, F, Q, Ctrl+Z, PageUp/PageDown, Esc).
 	// The buttons don't take the focus, so the keys always reach the editor.
-	for (QAbstractButton* b : findChildren<QAbstractButton*>())
+	for (QAbstractButton* b : m_content->findChildren<QAbstractButton*>())
 		b->setFocusPolicy(Qt::NoFocus);
 	m_view->setFocusPolicy(Qt::NoFocus);
 
@@ -424,6 +443,21 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	};
 	m_axisLine = makeLine("TreeSeg stem axis", ccColor::red);
 	m_dbhCircle = makeLine("TreeSeg DBH", ccColor::Rgb(0, 200, 255));
+}
+
+void TreeEditTool::fitPanel()
+{
+	win::fit(this, m_scroll, m_content, m_associatedWin ? m_associatedWin->qtHeight() : 0);
+}
+
+void TreeEditTool::openSettings()
+{
+	const bool numbers = m_showNumbers->isChecked(), stem = m_showStem->isChecked(), ref = m_saveRef->isChecked();
+	if (m_settings->run())
+		return;
+	m_showNumbers->setChecked(numbers);
+	m_showStem->setChecked(stem);
+	m_saveRef->setChecked(ref);
 }
 
 TreeEditTool::~TreeEditTool()
@@ -636,8 +670,9 @@ void TreeEditTool::stop(bool accepted)
 	std::vector<float>().swap(m_hag);
 	if (m_labels)
 		m_labels->items.clear();
-	if (m_app)
-		m_app->refreshAll();
+	// a full redraw: the refresh asked for above is lost when the reference is saved in between
+	if (m_associatedWin)
+		m_associatedWin->redraw();
 	ccOverlayDialog::stop(accepted);
 }
 
@@ -866,7 +901,7 @@ void TreeEditTool::updateInfo(const QString& msg)
 	else
 		m_info->setText(QString("Žiadny aktívny strom (%1 stromov)").arg(m_trees.size()));
 	if (!msg.isNull())
-		m_status->setText(msg);
+		m_status->setHtml(msg);
 	{
 		int nFlagged = 0, nOpen = 0;
 		for (auto& kv : m_qc)
@@ -878,12 +913,13 @@ void TreeEditTool::updateInfo(const QString& msg)
 		uint32_t f = (m_active > 0 && m_qc.count(m_active)) ? m_qc[m_active] : 0;
 		QString t;
 		if (!m_dirty.empty())
-			t = QString("Zmenené stromy: %1 – stlač Prepočítať.").arg(m_dirty.size());
+			t = QString("Zmenené stromy: %1 – kmeň, výška a DBH ešte nie sú prepočítané.").arg(m_dirty.size());
 		else if (f && !m_reviewed.count(m_active))
 			t = "⚠ " + qcText(f);
-		m_qcInfo->setText(t);
+		m_qcInfo->setText(win::themed("<span style='color:#c03030'>" + t + "</span>", this));
 		m_qcInfo->setVisible(!t.isEmpty());
-		m_btnNextQc->setText(QString("Ďalší podozrivý (%1 / %2)").arg(nOpen).arg(nFlagged));
+		m_btnRecalc->setVisible(!m_dirty.empty());
+		m_btnNextQc->setText(QString("Ďalší podozrivý strom (Q), ostáva %1 z %2").arg(nOpen).arg(nFlagged));
 		m_btnReviewed->setChecked(m_active > 0 && m_reviewed.count(m_active));
 		m_btnReviewed->setEnabled(m_active > 0);
 	}
@@ -892,7 +928,10 @@ void TreeEditTool::updateInfo(const QString& msg)
 	m_btnToNew->setEnabled(ready);
 	m_btnToUncl->setEnabled(ready);
 	m_btnUndo->setEnabled(!m_undo.empty());
-	m_btnUndo->setText(m_undo.empty() ? "Späť" : QString("Späť (%1)").arg(m_undo.size()));
+	m_btnUndo->setToolTip(QString("Vrátiť poslednú úpravu (Ctrl+Z), úprav: %1").arg(m_undo.size()));
+	fitPanel();
+	// widgets shown for the first time get their final size only once they are on the screen
+	QTimer::singleShot(0, this, [this]() { fitPanel(); });
 }
 
 void TreeEditTool::refresh()
@@ -960,6 +999,7 @@ void TreeEditTool::setMode(Mode m)
 	m_btnPick->setChecked(m == MODE_PICK);
 	m_btnPoly->setChecked(m == MODE_POLYGON);
 	m_btnMerge->setChecked(m == MODE_MERGE);
+	m_polyBox->setVisible(m == MODE_POLYGON);
 	if (!m_associatedWin)
 		return;
 	if (m == MODE_POLYGON)

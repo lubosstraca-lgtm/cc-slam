@@ -39,8 +39,8 @@ v poradí, v akom sa zákazka robí, a sú všade rovnaké:
   (skupina sa otvorí a zavrie klikom na názov) a vrstvy výsledkov.
 
 Okná nástrojov sa otvárajú v pravom hornom rohu 3D pohľadu a majú rovnaký vzor (`slamkit/cc/ToolWindow.h`): názov
-a *Nastavenia…*, spôsob práce, čo treba urobiť teraz, tlačidlá, zatvorené sekcie. Zatiaľ ho majú Ghosty, Sledovanie línií V2,
-Vodorovné značenie V2 a Vedenie V2.
+a *Nastavenia…*, spôsob práce, čo treba urobiť teraz, tlačidlá, zatvorené sekcie. Zatiaľ ho majú Ghosty, Intenzita, Editor stromov,
+Kontrola na GCP, Sledovanie línií V2, Vodorovné značenie V2 a Vedenie V2.
 
 Panel a lištu možno presunúť ako ktorýkoľvek panel CloudCompare, pozícia sa zapamätá. Pôvodné menu *Plugins* ostáva.
 

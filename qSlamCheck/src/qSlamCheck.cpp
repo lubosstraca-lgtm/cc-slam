@@ -5,6 +5,8 @@
 #include "CloudUtil.h"
 #include "GcpTool.h"
 
+#include <ccGLWindowInterface.h>
+
 #include <QAction>
 #include <QMainWindow>
 #include <QMessageBox>
@@ -49,10 +51,27 @@ void qSlamCheck::doGcp()
 		m_app->dispToConsole("[SLAM kontrola] Vyber mračno.", ccMainAppInterface::WRN_CONSOLE_MESSAGE);
 		return;
 	}
+	ccGLWindowInterface* win = m_app->getActiveGLWindow();
+	if (!win)
+	{
+		m_app->dispToConsole(QString::fromUtf8("[SLAM kontrola] Nie je otvorené 3D okno."), ccMainAppInterface::WRN_CONSOLE_MESSAGE);
+		return;
+	}
 	if (!m_tool)
+	{
 		m_tool = new GcpTool(m_app, m_app->getMainWindow());
+		connect(m_tool.data(), &ccOverlayDialog::processFinished, this, [this](bool) { m_app->unregisterOverlayDialog(m_tool); });
+	}
+	if (m_tool->started())
+	{
+		m_tool->setClouds(clouds); // other clouds, the points stay
+		m_tool->raise();
+		return;
+	}
+	m_tool->linkWith(win);
 	if (!m_tool->setClouds(clouds))
 		return;
-	m_tool->show();
-	m_tool->raise();
+	m_app->registerOverlayDialog(m_tool, Qt::TopRightCorner);
+	m_tool->start();
+	m_app->updateOverlayDialogsPlacement();
 }
