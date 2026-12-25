@@ -39,6 +39,14 @@ run ghosts_core -I$H tests/ghosts/run_core.cpp $H/GhostCore.cpp $SK/Trajectory.c
 build ghosts_file -I$H tests/ghosts/run_file.cpp $H/GhostCore.cpp $SK/Trajectory.cpp
 # TreeSeg (console app, needs data: built only)
 build treeseg_cli -I$T tests/treeseg/treeseg_cli.cpp $T/TreeSegCore.cpp $T/TreeSegDxf.cpp
+# Line tracing V2 (lines, drawn profiles, wires) with its own copy of the shared code
+(
+	V=v2/qSlamVector/core W=v2/qSlamTraceV2/core
+	E="$W/TraceV2.cpp $W/WireNet.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp v2/slamkit/core/RunIndex.cpp"
+	for t in v2:lines seed_v2:seed edit_v2:edit corner_v2:corner profsec_v2:profsec wire_v2:wire wirenet:wirenet profile_v2:profile; do
+		run tracev2_${t#*:} -I$V -I$W tests/v2/run_${t%:*}.cpp $E
+	done
+)
 # slamkit
 run slamkit -I$SK tests/slamkit/run_slamkit.cpp $SK/RunIndex.cpp $SK/Trajectory.cpp $SK/Voxel.cpp
 echo "all engine tests passed"

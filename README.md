@@ -9,6 +9,7 @@ zdieľajú kód (knižnica `slamkit`) a jeden spôsob zápisu výsledkov do mra�
 | **SLAM normály** (`QSLAMNORMALS_PLUGIN`) | Plugins → SLAM normály | normály ostré na hranách, orientované k skeneru | [docs/normals.md](docs/normals.md) |
 | **SLAM terén** (`QSLAMGROUND_PLUGIN`) | Plugins → SLAM terén | klasifikácia terénu (trieda 2, výška nad terénom) | [docs/ground.md](docs/ground.md) |
 | **SLAM vektorizácia** (`QSLAMVECTOR_PLUGIN`) | Plugins → SLAM vektorizácia | hrany, útvary, miestnosti, otvory, pôdorys, línie, rezy, kóty, potrubia, odchýlky, orez výšky, DXF | [docs/vector.md](docs/vector.md) |
+| **Vedenie V2, Sledovanie línií V2, Vodorovné značenie V2** (`QSLAMTRACEV2_PLUGIN`) | SLAM → Vektorizácia a meranie | všetky vodiče mračna naraz alebo klikom (trolej, laná, elektrické vedenie), línie a profily s adaptívnym krokom, vodorovné značenie | [docs/tracev2.md](docs/tracev2.md) |
 | **Ghosty** (`QGHOSTFILTER_PLUGIN`) | Plugins → Ghosty | odrazy zo zrkadiel, vody a skla | [docs/ghosts.md](docs/ghosts.md) |
 | **X-ray** (`QXRAY_PLUGIN`) | Display → Shaders → X-ray | röntgenový pohľad, export obrazu s world súborom | [docs/xray.md](docs/xray.md) |
 | **TreeSeg** (`QTREESEG_PLUGIN`) | Plugins → TreeSeg | segmentácia stromov, DXF, PDF | [docs/treeseg.md](docs/treeseg.md) |
@@ -21,6 +22,7 @@ zdieľajú kód (knižnica `slamkit`) a jeden spôsob zápisu výsledkov do mra�
    |---|---|---|
    | 2.14.alpha z 11. 5. 2025 | 5.15 | [plugin-latest](../../releases/tag/plugin-latest) |
    | 2.14.beta z 21. 11. 2026 | 6.8 | [plugin-beta](../../releases/tag/plugin-beta) |
+   | 2.14.0 (stabilná) z 13. 12. 2026 | 6.8 | [plugin-2.14.0](../../releases/tag/plugin-2.14.0), zatiaľ len `QSLAMTRACEV2_PLUGIN` |
 
 2. Rozbaľ DLL do priečinka `plugins` v adresári CloudCompare, alebo bez admin práv do
    `%APPDATA%\CCCorp\CloudCompare\plugins`. Každý DLL drž len v jednej kópii.
@@ -52,6 +54,7 @@ nástrojov nemaže mračno, trajektória a GPS čas sa hľadajú rovnako (pole `
 ```
 slamkit/          spoločný kód (core = čisté C++, cc = CloudCompare / Qt), slamkit.cmake
 qSlamNormals/  qSlamGround/  qSlamVector/  qGhostFilter/  qXRay/  qTreeSeg/    pluginy
+v2/               nástroje V2 (qSlamTraceV2) s vlastnou kópiou spoločného kódu z vetvy dev
 tests/            testy jadier bez CloudCompare: tests/run_all.sh
 docs/             návody k pluginom
 ```
@@ -68,9 +71,13 @@ slamkit_setup( ${PROJECT_NAME} CC CORE Trajectory RunIndex )
 
 GitHub Actions (`.github/workflows/build.yml`) zostaví CloudCompare raz pre každú verziu a proti nemu všetky
 pluginy: `cc2fc1a6` (2.14.alpha, Qt 5.15.2) → release `plugin-latest`, `99d4ad28` (2.14.beta, Qt 6.8.3) →
-release `plugin-beta`. Release obsahuje všetky DLL a zip. Ak sa niektorý plugin nezostaví, v release ostane
+release `plugin-beta`, `4b9cb563` (2.14.0, Qt 6.8.3) → release `plugin-2.14.0` (len nástroje V2, pred vydaním sa
+skúšobne načítajú v CloudCompare). Release obsahuje všetky DLL a zip. Ak sa niektorý plugin nezostaví, v release ostane
 jeho predošlý DLL (uvedené v poznámke) a build sa označí ako chybný. Vetvy iné ako `main` vydávajú
-predbežné releasy `preview-alpha` / `preview-beta`.
+predbežné releasy `preview-alpha` / `preview-beta` / `preview-2.14.0`.
+
+Priečinok `v2/` má vlastné kópie `slamkit` a časti `qSlamVector`, aby sa prenesením nástrojov V2 nezmenili ostatné
+pluginy. Zanikne, keď sa do `main` prenesie zvyšok vetvy `dev`.
 
 Testy jadier lokálne: `tests/run_all.sh` (g++ alebo clang, C++17).
 

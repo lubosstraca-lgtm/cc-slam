@@ -3,14 +3,25 @@ name: Build SLAM plugins
 # One build of CloudCompare per version, all plugins against it. Releases (main):
 #   plugin-latest = CloudCompare 2.14.alpha (May 11 2025, Qt 5)
 #   plugin-beta   = CloudCompare 2.14.beta  (Nov 21 2026, Qt 6)
-# each with every plugin DLL + a zip of all of them. Other branches publish pre-releases
-# preview-alpha / preview-beta (for testing before a merge).
+#   plugin-2.14.0 = CloudCompare 2.14.0     (stable, Dec 13 2026, Qt 6); only the V2 tools so far,
+#                   started in CloudCompare before they are published (tests/windows/run_in_cc.py)
+# each with its plugin DLLs + a zip of all of them. Other branches publish pre-releases
+# preview-alpha / preview-beta / preview-2.14.0 (for testing before a merge).
+# Started by hand, 'versions' limits the build to some of them (the other releases stay as they are).
 # A plugin that fails to build keeps its DLL from the previous release (marked in the notes).
 
 on:
   push:
     paths-ignore: [ '**.md' ]
   workflow_dispatch:
+    inputs:
+      versions:
+        description: "CloudCompare versions to build: alpha, beta, 2.14.0 (separated by spaces; empty = all)"
+        default: ""
+      publish:
+        description: "Publish the release"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -20,8 +31,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  PLUGINS: "QSLAMNORMALS_PLUGIN QSLAMGROUND_PLUGIN QSLAMVECTOR_PLUGIN QGHOSTFILTER_PLUGIN QXRAY_PLUGIN QTREESEG_PLUGIN"
-  PLUGIN_DIRS: "slamkit qSlamNormals qSlamGround qSlamVector qGhostFilter qXRay qTreeSeg"
+  # v2 = the V2 tools with their own copy of the shared code
+  PLUGIN_DIRS: "slamkit qSlamNormals qSlamGround qSlamVector qGhostFilter qXRay qTreeSeg v2"
   SLAMKIT_GIT_SHA: ${{ github.sha }}
 
 jobs:
@@ -32,26 +43,40 @@ jobs:
       - name: Engine tests (pure C++, no CloudCompare)
         run: tests/run_all.sh
 
+  versions:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - id: pick
+        env:
+          VERSIONS: ${{ inputs.versions }}
+          ALL: |
+            [
+              { "cc": "alpha", "name": "2.14.alpha", "cc_commit": "cc2fc1a6", "cc_label": "2.14.alpha (May 11 2025)", "zip": "CC2.14alpha",
+                "qt": "5.15.2", "qt_arch": "win64_msvc2019_64", "tag": "plugin-latest", "plugins": "QSLAMNORMALS_PLUGIN QSLAMGROUND_PLUGIN QSLAMVECTOR_PLUGIN QGHOSTFILTER_PLUGIN QXRAY_PLUGIN QTREESEG_PLUGIN QSLAMTRACEV2_PLUGIN",
+                "submodules": "libs/qCC_db/extern/CCCoreLib libs/CCAppCommon/QDarkStyleSheet" },
+              { "cc": "beta", "name": "2.14.beta", "cc_commit": "99d4ad28", "cc_label": "2.14.beta (Nov 21 2026)", "zip": "CC2.14beta",
+                "qt": "6.8.3", "qt_arch": "win64_msvc2022_64", "tag": "plugin-beta", "plugins": "QSLAMNORMALS_PLUGIN QSLAMGROUND_PLUGIN QSLAMVECTOR_PLUGIN QGHOSTFILTER_PLUGIN QXRAY_PLUGIN QTREESEG_PLUGIN QSLAMTRACEV2_PLUGIN",
+                "submodules": "libs/qCC_db/extern/CCCoreLib libs/CCAppCommon/QDarkStyleSheet libs/qPCP" },
+              { "cc": "2.14.0", "name": "2.14.0", "cc_commit": "4b9cb563", "cc_label": "2.14.0 (stable, Dec 13 2026)", "zip": "CC2.14.0",
+                "qt": "6.8.3", "qt_arch": "win64_msvc2022_64", "tag": "plugin-2.14.0", "plugins": "QSLAMTRACEV2_PLUGIN",
+                "submodules": "libs/qCC_db/extern/CCCoreLib libs/CCAppCommon/QDarkStyleSheet libs/qPCP",
+                "start": true }
+            ]
+        run: |
+          echo "matrix=$(jq -cn --argjson all "$ALL" --arg v "$VERSIONS" \
+            '($v | split(" ") | map(select(. != ""))) as $want | {include: [$all[] | select(($want | length) == 0 or (.cc | IN($want[])))]}')" >> "$GITHUB_OUTPUT"
+
   windows:
+    needs: versions
     runs-on: windows-2022
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - cc: alpha
-            cc_commit: cc2fc1a6
-            cc_label: "2.14.alpha (May 11 2025)"
-            qt: 5.15.2
-            qt_arch: win64_msvc2019_64
-            submodules: libs/qCC_db/extern/CCCoreLib libs/CCAppCommon/QDarkStyleSheet
-            tag: plugin-latest
-          - cc: beta
-            cc_commit: 99d4ad28
-            cc_label: "2.14.beta (Nov 21 2026)"
-            qt: 6.8.3
-            qt_arch: win64_msvc2022_64
-            submodules: libs/qCC_db/extern/CCCoreLib libs/CCAppCommon/QDarkStyleSheet libs/qPCP
-            tag: plugin-beta
+      matrix: ${{ fromJson(needs.versions.outputs.matrix) }}
+    env:
+      SLAMKIT_CC_LABEL: ${{ matrix.name }}
+      PLUGINS: ${{ matrix.plugins }}
     steps:
       - name: Checkout plugins
         uses: actions/checkout@v4
@@ -94,7 +119,7 @@ jobs:
             -DCMAKE_PREFIX_PATH="%QT_ROOT_DIR%" ^
             -DOPTION_BUILD_CCVIEWER=OFF ^
             -DPLUGIN_STANDARD_QSLAMNORMALS=ON -DPLUGIN_STANDARD_QSLAMGROUND=ON -DPLUGIN_STANDARD_QSLAMVECTOR=ON ^
-            -DPLUGIN_STANDARD_QGHOSTFILTER=ON -DPLUGIN_GL_QXRAY=ON -DPLUGIN_STANDARD_QTREESEG=ON
+            -DPLUGIN_STANDARD_QGHOSTFILTER=ON -DPLUGIN_GL_QXRAY=ON -DPLUGIN_STANDARD_QTREESEG=ON -DPLUGIN_STANDARD_QSLAMTRACEV2=ON
 
       - name: Build the plugins, each on its own (one failure does not stop the others)
         shell: bash
@@ -115,11 +140,22 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SLAM-plugins-CC2.14${{ matrix.cc }}-win64
+          name: SLAM-plugins-${{ matrix.zip }}-win64
           path: out/*.dll
 
+      - name: Start the plugins in CloudCompare
+        if: matrix.start
+        shell: bash
+        run: |
+          cmake --build build --parallel
+          cmake --install build --prefix installed > /dev/null
+          python -m pip install -q pefile
+          CC=$(dirname "$(find installed -name CloudCompare.exe | head -1)")
+          rm -f "$CC"/plugins/{QSLAM,QGHOST,QXRAY,QTREESEG}*.dll
+          python plugin/tests/windows/run_in_cc.py "$CC" out start-test
+
       - name: Publish release
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'push' || inputs.publish
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -133,9 +169,9 @@ jobs:
           for t in $(cat ../failed.txt); do
             if [ -f ../prev/$t.dll ]; then cp ../prev/$t.dll ../out/; NOTE="$NOTE $t (previous build)"; else NOTE="$NOTE $t (missing)"; fi
           done
-          (cd ../out && 7z a -tzip ../SLAM-plugins-CC2.14${{ matrix.cc }}-win64.zip *.dll > /dev/null)
+          (cd ../out && 7z a -tzip ../SLAM-plugins-${{ matrix.zip }}-win64.zip *.dll > /dev/null)
           gh release delete $TAG --yes --cleanup-tag 2>/dev/null || true
-          gh release create $TAG ../out/*.dll ../SLAM-plugins-CC2.14${{ matrix.cc }}-win64.zip $PRE \
+          gh release create $TAG ../out/*.dll ../SLAM-plugins-${{ matrix.zip }}-win64.zip $PRE \
             --title "SLAM plugins for CloudCompare ${{ matrix.cc_label }}, Windows 64-bit" \
             --notes "Built from ${GITHUB_SHA::7} (${GITHUB_REF_NAME}) against CloudCompare ${{ matrix.cc_commit }} (Qt ${{ matrix.qt }}). Only for CloudCompare ${{ matrix.cc_label }}. Copy the DLLs (or unzip the zip) into the CloudCompare 'plugins' folder, or into %APPDATA%\\CCCorp\\CloudCompare\\plugins (keep one copy of each).${NOTE:+ Not rebuilt:$NOTE.}" \
             --target ${GITHUB_SHA}
