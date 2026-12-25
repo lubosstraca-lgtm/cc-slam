@@ -6,8 +6,8 @@ súradnicou z terénu a vypíše rozdiely, štatistiku a protokol.
 Menu *SLAM → Kontrola presnosti → Kontrola na GCP*, panel *SLAM* (záložka vedľa DB Tree) alebo *Plugins → SLAM check (GCP control)*. Vyber jedno alebo viac mračien (napr. `LMRK1_points_1..3`),
 ktoré majú intenzitu (pole `Intensity`) a GPS čas (`Gps Time`).
 
-Okno je v pravom hornom rohu 3D pohľadu a píše, čo treba urobiť teraz. Typ nových bodov, okolie hľadania a tolerancie sú
-v **Nastavenia…**. Body a výsledky ostanú aj po zatvorení okna, kým beží CloudCompare.
+Okno je v pravom hornom rohu 3D pohľadu a píše, čo treba urobiť teraz. Typ nových bodov a tolerancie sú priamo v okne,
+okolie hľadania a rozmery terčov v **Nastavenia…**. Body a výsledky ostanú aj po zatvorení okna, kým beží CloudCompare.
 
 ## Postup
 
@@ -15,7 +15,7 @@ v **Nastavenia…**. Body a výsledky ostanú aj po zatvorení okna, kým beží
    v náhľade sa priradia stĺpce. Poradie osí a znamienka (kladné S-JTSK zo zápisníka → záporné súradnice mračna,
    EPSG:5514) sa predvolia tak, aby body padli do rozsahu mračien – v dialógu je vidieť, koľko bodov sedí.
    Bez súboru: **Pridať klikom** – klikneš približne na terč a nájde sa jeho stred (napr. na vyskúšanie, export stredov).
-2. Typ cieľa a čo sa kontroluje sa nastaví pre nové body v **Nastavenia…**, pri vybraných bodoch priamo v okne pod
+2. Typ cieľa a čo sa kontroluje sa nastaví pre nové body v riadku **Nové body** (pred načítaním), pri vybraných bodoch pod
    tabuľkou:
    - *Šachovnica* (bielomodrá, biela, 2×2) – automaticky; veľkosť poľa a natočenie sa zistia samé (alebo zadaj pole),
    - *Svetlá značka / fólia* – biely kruh, reflexná fólia (napr. 6 × 6 cm) – automaticky, zadaj veľkosť,
@@ -35,7 +35,7 @@ v **Nastavenia…**. Body a výsledky ostanú aj po zatvorení okna, kým beží
 
 Pri GCP celého úseku (napr. 10 km) a skene kratšieho kúsku (500 m) má väčšina bodov zo súboru v okolí
 žiadne body mračna. Takéto body majú stav **mimo mračna** a pri zapnutom **Len body v rozsahu mračna**
-(*Nastavenia… → Tolerancia*, predvolené) sa nezobrazujú v tabuľke, nehľadajú sa a nie sú v súhrne ani v exportoch (CSV, DXF, PDF).
+(*Nastavenia…*, predvolené) sa nezobrazujú v tabuľke, nehľadajú sa a nie sú v súhrne ani v exportoch (CSV, DXF, PDF).
 Súhrn hlási *Z N bodov zo súboru je M v rozsahu mračna*. Po vypnutí sa ukážu všetky (sivé).
 
 ## Ako sa hľadá stred

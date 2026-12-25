@@ -158,7 +158,7 @@ private:
 	void loadReviewed();
 	void saveReviewed();
 
-	// reference data: on Hotovo the cleaned cloud (TreeID / TreeClass) + a JSON with the reviewed trees
+	// reference data: on Ukončiť the cleaned cloud (TreeID / TreeClass) + a JSON with the reviewed trees
 	// are saved to the reference folder (later: evaluation of V1 / V2, training of the point classifier)
 	static QString referenceDir();
 	void chooseReferenceDir();

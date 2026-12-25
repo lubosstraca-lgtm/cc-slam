@@ -106,21 +106,17 @@ GcpTool::GcpTool(ccMainAppInterface* app, QWidget* parent)
 	};
 
 	// ---- the settings: what is set once per job
-	m_settings = new win::SettingsDialog(windowTitle(), this, [this]() { loadSettings(true); });
+	m_settings = new win::SettingsDialog(windowTitle(), this, [this]() {
+		const std::function<void()> keep = win::snapshot(m_content, false); // what is chosen in the window itself stays
+		loadSettings(true);
+		keep();
+	});
 	{
-		auto* f = m_settings->page(QString::fromUtf8("Nové body a terče"));
+		auto* f = m_settings->page(QString::fromUtf8("Hľadanie terčov"));
 		m_profile = new QComboBox;
 		m_profile->addItems(slamkit::profileNames());
 		connect(m_profile, QOverload<int>::of(&QComboBox::activated), this, [this](int k) { m_search->setValue(k == slamkit::PROFILE_INTERIOR ? 0.3 : 0.5); });
 		f->addRow(QString::fromUtf8("Profil zákazky:"), m_profile);
-		m_target = new QComboBox;
-		m_target->addItems(targetNames());
-		m_target->setToolTip(QString::fromUtf8("Typ cieľa pre nové body (pri vybranom bode sa dá zmeniť v okne)"));
-		f->addRow(QString::fromUtf8("Typ cieľa:"), m_target);
-		m_dims = new QComboBox;
-		m_dims->addItems({QString::fromUtf8("1D – len výška"), QString::fromUtf8("2D – len poloha"), QString::fromUtf8("3D – poloha aj výška")});
-		m_dims->setToolTip(QString::fromUtf8("Čo sa kontroluje pri nových bodoch (pri vybranom bode sa dá zmeniť v okne)"));
-		f->addRow(QString::fromUtf8("Kontrolovať:"), m_dims);
 		m_search = spin(0.1, 3.0, 0.05, 2, " m", QString::fromUtf8("Terč sa hľadá v tomto okolí zadanej súradnice"));
 		f->addRow(QString::fromUtf8("Hľadať do:"), m_search);
 		m_square = spin(0.0, 0.5, 0.01, 3, " m", QString::fromUtf8("Strana jedného poľa šachovnice; 0 = automaticky (7,5 – 30 cm)"));
@@ -128,13 +124,8 @@ GcpTool::GcpTool(ccMainAppInterface* app, QWidget* parent)
 		f->addRow(QString::fromUtf8("Pole šachovnice:"), m_square);
 		m_mark = spin(0.02, 0.5, 0.01, 3, " m", QString::fromUtf8("Priemer kruhu / strana fólie"));
 		f->addRow(QString::fromUtf8("Značka, fólia:"), m_mark);
-	}
-	{
-		auto* f = m_settings->page(QString::fromUtf8("Tolerancia"));
 		m_tolXY = spin(0.001, 1.0, 0.005, 3, " m", QString::fromUtf8("Najväčší dovolený rozdiel polohy (mračno – terén)"));
 		m_tolZ = spin(0.001, 1.0, 0.005, 3, " m", QString::fromUtf8("Najväčší dovolený rozdiel výšky (mračno – terén)"));
-		f->addRow(QString::fromUtf8("Poloha:"), m_tolXY);
-		f->addRow(QString::fromUtf8("Výška:"), m_tolZ);
 		m_onlyInCloud = new QCheckBox(QString::fromUtf8("Len body v rozsahu mračna"));
 		m_onlyInCloud->setChecked(true);
 		m_onlyInCloud->setToolTip(QString::fromUtf8("Body zo súboru, pri ktorých nie sú žiadne body mračna (napr. GCP celého 10 km úseku pri skene 500 m),\n"
@@ -143,7 +134,9 @@ GcpTool::GcpTool(ccMainAppInterface* app, QWidget* parent)
 	}
 
 	// ---- head
-	auto* hd = win::head(windowTitle(), [this]() { openSettings(); }, QString::fromUtf8("Profil, typ terčov, okolie hľadania, tolerancie."));
+	auto* hd = win::head(
+	    windowTitle(), [this]() { openSettings(); }, QString::fromUtf8("Profil zákazky, okolie hľadania, rozmery terčov."), [this]() { stop(true); },
+	    QString::fromUtf8("Ukončí nástroj. Body a výsledky ostanú, kým je CloudCompare otvorený."));
 	hd->setToolTip(slamkit::buildInfo());
 	v->addWidget(hd);
 	m_cloudInfo = new win::Hint(QString());
@@ -160,6 +153,33 @@ GcpTool::GcpTool(ccMainAppInterface* app, QWidget* parent)
 	connect(bLoad, &QPushButton::clicked, this, &GcpTool::loadFile);
 	connect(bAdd, &QPushButton::clicked, this, &GcpTool::addByClick);
 	connect(bDel, &QPushButton::clicked, this, &GcpTool::removeSelected);
+
+	// ---- what the new points are, what passes
+	m_target = new QComboBox;
+	m_target->addItems(targetNames());
+	m_target->setToolTip(QString::fromUtf8("Typ cieľa pre nové body. Zvoľ ho pred načítaním; pri vybranom bode sa dá zmeniť pod tabuľkou."));
+	m_dims = new QComboBox;
+	m_dims->addItems({QString::fromUtf8("1D – len výška"), QString::fromUtf8("2D – len poloha"), QString::fromUtf8("3D – poloha aj výška")});
+	m_dims->setToolTip(QString::fromUtf8("Čo sa kontroluje pri nových bodoch. Pri vybranom bode sa dá zmeniť pod tabuľkou."));
+	{
+		auto* f = new QFormLayout;
+		f->setContentsMargins(0, 0, 0, 0);
+		auto* r1 = new QHBoxLayout;
+		for (QComboBox* c : {m_target, m_dims})
+		{
+			c->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+			c->setMinimumContentsLength(8);
+			r1->addWidget(c, 1);
+		}
+		f->addRow(QString::fromUtf8("Nové body:"), r1);
+		auto* r2 = new QHBoxLayout;
+		r2->addWidget(new QLabel(QString::fromUtf8("poloha")));
+		r2->addWidget(m_tolXY, 1);
+		r2->addWidget(new QLabel(QString::fromUtf8("výška")));
+		r2->addWidget(m_tolZ, 1);
+		f->addRow(QString::fromUtf8("Tolerancia:"), r2);
+		v->addLayout(f);
+	}
 
 	m_status = new win::InfoBox;
 	v->addWidget(m_status);
@@ -256,21 +276,19 @@ GcpTool::GcpTool(ccMainAppInterface* app, QWidget* parent)
 	rl->addWidget(m_summary);
 	v->addWidget(m_results);
 
-	// ---- export, close
+	// ---- export
 	v->addWidget(win::line());
 	auto* end = new QHBoxLayout;
 	end->setSpacing(4);
 	auto* bPdf = button("Protokol PDF…");
 	auto* bCsv = button("CSV…");
 	auto* bDxf = button("DXF…");
-	auto* bClose = button("Zavrieť", "Body a výsledky ostanú, kým je CloudCompare otvorený");
 	m_needPoints = {bPdf, bCsv, bDxf, bAll, bDel};
-	end->addWidget(bPdf), end->addWidget(bCsv), end->addWidget(bDxf), end->addStretch(), end->addWidget(bClose);
+	end->addWidget(bPdf), end->addWidget(bCsv), end->addWidget(bDxf), end->addStretch();
 	v->addLayout(end);
 	connect(bCsv, &QPushButton::clicked, this, &GcpTool::exportCsv);
 	connect(bDxf, &QPushButton::clicked, this, &GcpTool::exportDxf);
 	connect(bPdf, &QPushButton::clicked, this, &GcpTool::exportPdf);
-	connect(bClose, &QPushButton::clicked, this, [this]() { stop(true); });
 
 	m_scroll = win::wrap(this, m_content);
 

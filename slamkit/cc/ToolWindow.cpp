@@ -31,6 +31,8 @@ namespace win
 {
 namespace
 {
+const char* kHeadName = "slamkit_head";
+
 QString hintStyle(const QWidget* w)
 {
 	return dark(w) ? QStringLiteral("color: #a3adb8;") : QStringLiteral("color: #606060;");
@@ -140,9 +142,23 @@ QWidget* line()
 	return l;
 }
 
-QWidget* head(const QString& name, const std::function<void()>& openSettings, const QString& tip)
+QPushButton* endButton(const std::function<void()>& end, const QString& tip)
+{
+	auto* b = new QPushButton(QString::fromUtf8("✕ Ukončiť"));
+	b->setToolTip(tip.isEmpty() ? QString::fromUtf8("Ukončí nástroj a zavrie toto okno.") : tip);
+	b->setFocusPolicy(Qt::NoFocus);
+	b->setAutoDefault(false);
+	b->setStyleSheet("QPushButton { background-color: #b8433c; color: white; font-weight: bold; border: 1px solid #8a2f2a; border-radius: 3px; padding: 5px 10px; }"
+	                 "QPushButton:hover { background-color: #cf5148; }"
+	                 "QPushButton:pressed { background-color: #97352f; }");
+	QObject::connect(b, &QPushButton::clicked, b, [end] { end(); });
+	return b;
+}
+
+QWidget* head(const QString& name, const std::function<void()>& openSettings, const QString& tip, const std::function<void()>& end, const QString& endTip)
 {
 	auto* w = new QWidget;
+	w->setObjectName(kHeadName);
 	auto* h = new QHBoxLayout(w);
 	h->setContentsMargins(0, 0, 0, 0);
 	h->addWidget(new QLabel("<b>" + name.toHtmlEscaped() + "</b>"));
@@ -155,6 +171,8 @@ QWidget* head(const QString& name, const std::function<void()>& openSettings, co
 		QObject::connect(b, &QPushButton::clicked, b, [openSettings] { openSettings(); });
 		h->addWidget(b);
 	}
+	if (end)
+		h->addWidget(endButton(end, endTip));
 	return w;
 }
 
@@ -258,7 +276,7 @@ std::function<void()> snapshot(QWidget* root, bool all)
 	const QList<QWidget*> ws = root->findChildren<QWidget*>();
 	for (QWidget* w : ws)
 	{
-		if (!all && w->property("slamkit_noDefault").toBool())
+		if (!all && w->property("slamkit_skip").toBool())
 			continue;
 		if (auto* d = qobject_cast<QDoubleSpinBox*>(w))
 			put.push_back([d, x = d->value()] { d->setValue(x); });
@@ -310,7 +328,19 @@ QScrollArea* wrap(QWidget* window, QWidget* content)
 	auto* s = plainScroll(content);
 	auto* outer = new QVBoxLayout(window);
 	outer->setContentsMargins(0, 0, 0, 0);
-	outer->addWidget(s);
+	outer->setSpacing(0);
+	// the head does not scroll away in a low window: "Ukončiť" is always there
+	QLayout* in = content->layout();
+	if (QWidget* top = in && in->count() ? in->itemAt(0)->widget() : nullptr; top && top->objectName() == kHeadName)
+	{
+		in->removeWidget(top);
+		QMargins m = in->contentsMargins();
+		top->layout()->setContentsMargins(m.left(), m.top(), m.right(), 0);
+		m.setTop(in->spacing());
+		in->setContentsMargins(m);
+		outer->addWidget(top);
+	}
+	outer->addWidget(s, 1);
 	return s;
 }
 
@@ -330,6 +360,8 @@ void fit(QWidget* window, QScrollArea* scroll, QWidget* content, int viewHeight)
 	QSize want = content->sizeHint().expandedTo(content->minimumSizeHint()).expandedTo(content->minimumSize());
 	if (QLayout* l = content->layout(); l && l->hasHeightForWidth())
 		want.setHeight(l->totalHeightForWidth(want.width() + 2)); // the wrapped text as high as it really is (width as below)
+	if (const QWidget* top = window->findChild<QWidget*>(kHeadName, Qt::FindDirectChildrenOnly))
+		want = QSize(std::max(want.width(), top->sizeHint().width()), want.height() + top->sizeHint().height());
 	const int maxH = viewHeight > 0 ? std::max(200, viewHeight - 16) : 4000;
 	const bool bar = want.height() + 2 > maxH;
 	const int right = window->x() + window->width();

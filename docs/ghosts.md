@@ -17,7 +17,7 @@ Plugin je súčasťou balíka SLAM pluginov – návod na inštaláciu je v [REA
    **Pod terénom**), skontroluj trajektóriu a pri zrkadle spôsob, ako označíš jeho rovinu:
    - **Čiarou v pôdoryse** (predvolené): klikni *Pohľad zhora* a dvoma klikmi nakresli čiaru pozdĺž steny
      so zrkadlom (stačí približne, aj cez celú stenu). Body sa nepickujú, takže je to okamžité aj pri
-     mračne s 10 GB. S voľbou **Prichytiť na stenu** (*Nastavenia…*, predvolene zapnutá) sa rovina z bodov v páse ±30 cm okolo čiary
+     mračne s 10 GB. S voľbou **Prichytiť čiaru na stenu** (predvolene zapnutá) sa rovina z bodov v páse ±30 cm okolo čiary
      natočí (±8°) a posunie na líce steny najbližšie k čiare.
    - **2 body na stene**: zvislá rovina cez dva kliknuté body (prichytenie funguje tiež).
    - **3 body**: šikmé sklo, strešné okno.
@@ -51,7 +51,7 @@ Plugin je súčasťou balíka SLAM pluginov – návod na inštaláciu je v [REA
    - **Skryť ghosty (H)** – ghosty sa v 3D okne skryjú, nielen zafarbia (ako pri nástroji Segment).
      Mračno sa tým nemení: pri uložení obsahuje všetky body – na export použi *Rozdeliť* alebo klasifikáciu.
      Pri veľmi veľkom mračne môže byť zobrazenie so skrytými bodmi pomalšie.
-   - **Zapísať do klasifikácie** (*Nastavenia…*) – ghosty dostanú triedu (predvolene 7 = low noise, prípadne 18 = high noise)
+   - **Zapísať do klasifikácie** – ghosty dostanú triedu (predvolene 7 = low noise, prípadne 18 = high noise)
      v poli `Classification`, ktoré CloudCompare zapíše do LAS. Ak pole neexistuje, vytvorí sa
      (ostatné body = 1, unclassified). Pôvodná trieda sa uloží do poľa `Ghost prev class`, takže sa dá
      vrátiť aj po uložení a znovuotvorení mračna (formát .bin).

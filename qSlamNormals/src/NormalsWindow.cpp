@@ -37,7 +37,7 @@ void fillFields(QComboBox* c, const ccPointCloud* pc)
 } // namespace
 
 NormalsWindow::NormalsWindow(ccMainAppInterface* app)
-    : RunWindow(app, "SLAM normály", "Voxely, šum, susedné dlaždice, polia času a výstupu, pôvodná metóda. Bežne ich netreba meniť.")
+    : RunWindow(app, "SLAM normály", "Voxely, stĺpy, triedy šumu, polia času a výstupu, pôvodná metóda. Bežne ich netreba meniť.")
 {
 	auto check = [](const QString& text, const QString& tip = QString()) {
 		auto* c = new QCheckBox(text);
@@ -64,7 +64,6 @@ NormalsWindow::NormalsWindow(ccMainAppInterface* app)
 		f->addRow("Najväčší voxel:", m_maxCell);
 		m_noise = win::spin(0.5, 50.0, 1, 1.0, " mm",
 		                    "Čo je tenšie, považuje sa za jeden povrch so šumom. 10 mm pre SLAM skener (šum okolo 5 mm), 2 až 3 mm pre statický.");
-		f->addRow("Hrúbka povrchu (šum):", m_noise);
 		m_cyl = check("Rozpoznať stĺpy a rúry (polomer 1 až 28 cm)", "Stĺpom, rúram a kmeňom sa preloží valec a normála bodu mieri kolmo od jeho osi.");
 		f->addRow(m_cyl);
 		m_skipNoise = check("Vynechať šum (triedy 7 a 18 – odrazy z Ghostov)",
@@ -73,7 +72,6 @@ NormalsWindow::NormalsWindow(ccMainAppInterface* app)
 		m_border = check("Na okraji použiť aj body susedných dlaždíc",
 		                 "Pás 25 cm z ostatných zapnutých mračien v strome sa použije pri výpočte normál na okraji tohto mračna.\n"
 		                 "Mračná, ktoré sa s ním prekrývajú (iný sken toho istého miesta, kópia), sa nepoužijú.");
-		f->addRow(m_border);
 		m_consensus = check("Zjednotiť znamienko so susedmi na tej istej rovine", "Opraví ojedinelé zle orientované body (zmiešané odrazy na hranách, šikmé pohľady)");
 		f->addRow(m_consensus);
 	}
@@ -117,7 +115,7 @@ NormalsWindow::NormalsWindow(ccMainAppInterface* app)
 		f->addRow("Kandidáti pri hrane:", m_cand);
 	}
 
-	// ---- the two choices of every run
+	// ---- the choices of every run
 	auto* form = new QFormLayout;
 	form->setContentsMargins(0, 0, 0, 0);
 	m_traj = new win::TrajectoryCombo(app, true);
@@ -142,14 +140,18 @@ NormalsWindow::NormalsWindow(ccMainAppInterface* app)
 		});
 	}
 	form->addRow("Kvalita:", row);
-	m_body->addLayout(form);
 	m_qualityInfo = new win::Hint(QString());
-	m_body->addWidget(m_qualityInfo);
+	form->addRow(m_qualityInfo);
+	form->addRow("Hrúbka povrchu (šum):", m_noise);
+	m_body->addLayout(form);
+	m_body->addWidget(m_border);
 
 	connect(m_traj, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
 		fillTrajectoryFields();
 		changed();
 	});
+	connect(m_noise, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { changed(); });
+	connect(m_border, &QCheckBox::clicked, this, [this](bool) { changed(); });
 	connect(m_method, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { updateMethod(); });
 
 	loadSettings(false);

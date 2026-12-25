@@ -167,28 +167,34 @@ QWidget* DtmChoice::outputs(std::function<void()> changed)
 	v->addWidget(m_mesh);
 	m_files = new FileChoice("Model terénu do súborov", "Model terénu", "Všetky súbory (*)",
 	                         "Cesta a názov bez prípony, pridá sa .dxf / .xml / .asc.\nPri viacerých mračnách sa pridá aj názov mračna.\n"
-	                         "Formáty, krok a vrstevnice: Nastavenia… → Export modelu",
+	                         "Kóty, TIN a vzdialenosť od nameraného: Nastavenia… → Export modelu",
 	                         changed);
 	v->addWidget(m_files);
-	return w;
-}
-
-void DtmChoice::addDetails(QFormLayout* f)
-{
 	m_dxf = check("DXF", "Vrstevnice (VRSTEVNICE, VRSTEVNICE_HLAVNE), body a kóty terénu (TEREN_BODY, TEREN_KOTY), voliteľne TIN (TEREN_TIN)");
 	m_xml = check("LandXML", "TIN povrch (LandXML 1.2), import ako terénny model napr. do OpenSite Designer");
 	m_asc = check("ASCII grid", "Pravidelná mriežka (ESRI .asc), bez dát = -9999");
-	f->addRow("Formáty:", rowOf({m_dxf, m_xml, m_asc}));
+	for (QCheckBox* c : {m_dxf, m_xml, m_asc})
+		QObject::connect(c, &QCheckBox::clicked, w, [changed](bool) { changed(); });
+	m_formats = rowOf({m_dxf, m_xml, m_asc});
+	m_formats->layout()->setContentsMargins(18, 0, 0, 0);
+	v->addWidget(m_formats);
 	m_step = win::spin(0.05, 50, 2, 0.25, " m", "Rozostup bodov exportovaného modelu a meshu (na okrúhlych súradniciach)");
-	f->addRow("Krok mriežky:", m_step);
+	m_contour = win::spin(0, 10, 2, 0.1, " m", "Interval vrstevníc v DXF (0 = bez vrstevníc)");
+	m_grid = rowOf({new QLabel("Krok mriežky:"), m_step, new QLabel("Vrstevnice po:"), m_contour});
+	v->addWidget(m_grid);
+	return w;
+}
+
+//! after outputs()
+void DtmChoice::addDetails(QFormLayout* f)
+{
 	m_maxDist = win::spin(0, 50, 2, 0.5, " m",
 	                      "Body modelu ďalej ako toto od nameraného terénu sa vynechajú\n(pod autami, budovami, krovím je model len doplnený)");
 	f->addRow("Max. od nameraného:", m_maxDist);
-	m_contour = win::spin(0, 10, 2, 0.1, " m", "Interval vrstevníc (0 = bez vrstevníc)");
 	m_major = new QSpinBox;
 	m_major->setRange(0, 20);
 	m_major->setToolTip("Každá n-tá vrstevnica je hlavná (0 = žiadne hlavné)");
-	f->addRow("Vrstevnice:", rowOf({m_contour, new QLabel("hlavná každá"), m_major}));
+	f->addRow("Hlavná vrstevnica každá:", m_major);
 	m_spots = check("body s kótou každých");
 	m_spotSpacing = win::spin(0.1, 100, 1, 1, " m", "Body terénu s kótou v pravidelnej sieti (násobok kroku mriežky)");
 	f->addRow("DXF:", rowOf({m_spots, m_spotSpacing}));
@@ -226,7 +232,7 @@ QString DtmChoice::missing() const
 	if (m_files->path().isEmpty())
 		return "Chýba názov súboru modelu terénu.";
 	if (!m_dxf->isChecked() && !m_xml->isChecked() && !m_asc->isChecked())
-		return "Nie je zvolený žiadny formát modelu terénu (Nastavenia…, Export modelu).";
+		return "Nie je zvolený žiadny formát modelu terénu.";
 	return {};
 }
 
@@ -240,13 +246,12 @@ QString DtmChoice::summary() const
 	return l.join(", ");
 }
 
-void DtmChoice::showFormats()
+void DtmChoice::updateRows()
 {
-	QStringList l;
-	for (const QCheckBox* c : {m_dxf, m_xml, m_asc})
-		if (c->isChecked())
-			l << c->text();
-	m_files->setText("Model terénu do súborov" + (l.isEmpty() ? QString() : " (" + l.join(", ") + ")"));
+	const bool files = m_files->isOn();
+	m_formats->setVisible(files);
+	m_grid->setVisible(files || m_mesh->isChecked());
+	m_contour->setEnabled(files && m_dxf->isChecked());
 }
 
 void DtmChoice::load(bool defaults)
@@ -347,7 +352,7 @@ bool GroundWindow::presetParams(const QString& name, groundcore::Params& p)
 }
 
 GroundWindow::GroundWindow(ccMainAppInterface* app)
-    : RunWindow(app, "Klasifikácia terénu", "Parametre, šum, terén z iného mračna, polia, export modelu. Bežne stačí vybrať územie a metódu.")
+    : RunWindow(app, "Klasifikácia terénu", "Podrobné parametre, šum, polia, kóty a TIN. Bežne stačí vybrať územie a metódu.")
     , m_dtm("qSlamGround/ClassifyDtm", false)
 {
 	// ---- the settings
@@ -371,9 +376,7 @@ GroundWindow::GroundWindow(ccMainAppInterface* app)
 		                      "alebo sa po nej chodilo so skenerom (trajektória). Menšie vyvýšené plochy (strechy áut, stánky) nie sú terén.");
 		f->addRow("Bunka modelu:", m_cell);
 		f->addRow("Okno filtra:", m_window);
-		f->addRow("Max. schod terénu:", m_step);
 		f->addRow("Max. pokles (šum):", m_drop);
-		f->addRow("Tolerancia nad:", m_tol);
 		f->addRow("Tolerancia pod:", m_below);
 		f->addRow("Max. sklon terénu:", m_slope);
 		f->addRow("Min. plocha úrovne:", m_minArea);
@@ -413,7 +416,6 @@ GroundWindow::GroundWindow(ccMainAppInterface* app)
 	{
 		auto* f = m_settings->page("Terén z iného mračna");
 		m_ext = check("Použiť terén z iného mračna", "Napríklad letecký lidar. Zapnuté ostane len pre mračno, na ktorom pracuješ.");
-		f->addRow(m_ext);
 		m_extCloud = new QComboBox;
 		win::narrow(m_extCloud);
 		m_extField = new QComboBox;
@@ -422,13 +424,11 @@ GroundWindow::GroundWindow(ccMainAppInterface* app)
 		m_extClass->setRange(-100000, 100000);
 		m_extAlign = check("Dorovnať výšku na SLAM terén", "O medián rozdielu na miestach, kde terén vidia obe mračná");
 		m_extReplace = check("Nahradiť terén zo SLAM", "Vypnuté: len doplní miesta, kde SLAM terén nevidí");
-		f->addRow("Mračno:", m_extCloud);
 		f->addRow("Pole:", m_extField);
 		f->addRow("Trieda terénu:", m_extClass);
 		f->addRow(m_extAlign);
 		f->addRow(m_extReplace);
 	}
-	m_dtm.addDetails(m_settings->page("Export modelu"));
 
 	// ---- in the window
 	auto* form = new QFormLayout;
@@ -467,7 +467,14 @@ GroundWindow::GroundWindow(ccMainAppInterface* app)
 	m_traj->setToolTip("Mračno polôh skenera. Plochy, po ktorých sa chodilo, sú vždy terén (aj malé terasy a schody)\n"
 	                   "a filter ich nikdy neodstráni ako objekt.");
 	form->addRow("Trajektória:", m_traj);
+	form->addRow("Max. schod:", m_step);
+	form->addRow("Tolerancia:", m_tol);
 	m_body->addLayout(form);
+	m_body->addWidget(m_ext);
+	m_body->addWidget(m_extCloud);
+	// these belong to the area: "Predvolené hodnoty" of the settings set them with it
+	for (QWidget* w : std::initializer_list<QWidget*>{m_preset, m_step, m_tol})
+		w->setProperty("slamkit_skip", true);
 	auto* out = new QWidget;
 	auto* vo = new QVBoxLayout(out);
 	vo->setContentsMargins(4, 0, 0, 0);
@@ -477,6 +484,7 @@ GroundWindow::GroundWindow(ccMainAppInterface* app)
 	                        "Formát podľa prípony: .las / .laz (Classification ako trieda bodu), .bin, …\nPri viacerých mračnách sa pridá názov mračna.",
 	                        [this]() { changed(); });
 	vo->addWidget(m_save);
+	m_dtm.addDetails(m_settings->page("Export modelu"));
 	m_outputs = new win::Section("Model terénu a uloženie", out, "qSlamGround/outputsOpen", false, [this]() { fitPanel(); });
 	m_body->addWidget(m_outputs);
 
@@ -489,8 +497,15 @@ GroundWindow::GroundWindow(ccMainAppInterface* app)
 	connect(m_traj, QOverload<int>::of(&QComboBox::activated), this, [this](int) { changed(); });
 	for (QDoubleSpinBox* sb : {m_cell, m_window, m_step, m_drop, m_tol, m_below, m_slope, m_minArea})
 		connect(sb, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { markCustom(); });
+	for (QDoubleSpinBox* sb : {m_step, m_tol})
+		connect(sb, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) {
+			if (!m_loading)
+				changed();
+		});
 	connect(m_extCloud, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { fillExtFields(); });
+	connect(m_extCloud, QOverload<int>::of(&QComboBox::activated), this, [this](int) { changed(); });
 	connect(m_ext, &QCheckBox::toggled, this, [this](bool) { updateMethod(); });
+	connect(m_ext, &QCheckBox::clicked, this, [this](bool) { changed(); });
 	connect(m_noise, &QCheckBox::toggled, m_noiseClasses, &QWidget::setEnabled);
 
 	m_save->set(false, QSettings().value(QString(kGroup) + "/savePath").toString());
@@ -594,7 +609,8 @@ void GroundWindow::updateMethod()
 	m_useN->setEnabled(m_allNormals && !tree);
 	m_ext->setEnabled(m_extCloud->count() > 0);
 	const bool ext = m_ext->isChecked() && m_ext->isEnabled();
-	for (QWidget* w : std::initializer_list<QWidget*>{m_extCloud, m_extField, m_extClass, m_extAlign})
+	m_extCloud->setVisible(ext);
+	for (QWidget* w : std::initializer_list<QWidget*>{m_extField, m_extClass, m_extAlign})
 		w->setEnabled(ext);
 	m_extReplace->setEnabled(ext && !tree);
 }
@@ -637,7 +653,7 @@ void GroundWindow::markCustom()
 
 void GroundWindow::updateInfo()
 {
-	m_dtm.showFormats();
+	m_dtm.updateRows();
 	QStringList outs;
 	if (!m_dtm.summary().isEmpty())
 		outs << m_dtm.summary();
@@ -846,7 +862,7 @@ void GroundWindow::saveSettings() const
 // terrain model from a classified cloud
 
 ModelWindow::ModelWindow(ccMainAppInterface* app)
-    : RunWindow(app, "Model terénu z klasifikácie", "Bunka modelu, medzery, formáty, vrstevnice a kóty")
+    : RunWindow(app, "Model terénu z klasifikácie", "Bunka modelu, kóty, TIN")
     , m_dtm("qSlamGround/ModelDtm", true)
 {
 	{
@@ -854,9 +870,7 @@ ModelWindow::ModelWindow(ccMainAppInterface* app)
 		m_cell = win::spin(0.05, 5, 2, 0.05, " m", "Bunka modelu (priemer bodov terénu v bunke)");
 		m_gap = win::spin(0, 100, 1, 0.5, " m", "Medzery v teréne do tejto šírky sa doplnia");
 		f->addRow("Bunka modelu:", m_cell);
-		f->addRow("Doplniť medzery do:", m_gap);
 	}
-	m_dtm.addDetails(m_settings->page("Export modelu"));
 
 	auto* form = new QFormLayout;
 	form->setContentsMargins(0, 0, 0, 0);
@@ -867,11 +881,14 @@ ModelWindow::ModelWindow(ccMainAppInterface* app)
 	m_value->setToolTip("Body s touto hodnotou poľa sú terén (Classification: 2)");
 	form->addRow("Pole:", m_field);
 	form->addRow("Hodnota terénu:", m_value);
+	form->addRow("Doplniť medzery do:", m_gap);
 	m_body->addLayout(form);
 	m_body->addWidget(m_dtm.outputs([this]() { changed(); }));
+	m_dtm.addDetails(m_settings->page("Export modelu"));
 
 	connect(m_field, QOverload<int>::of(&QComboBox::activated), this, [this](int) { changed(); });
 	connect(m_value, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) { changed(); });
+	connect(m_gap, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { changed(); });
 	loadSettings(false);
 }
 
@@ -885,7 +902,7 @@ void ModelWindow::cloudsSet(const std::vector<ccPointCloud*>& clouds, bool other
 
 void ModelWindow::updateInfo()
 {
-	m_dtm.showFormats();
+	m_dtm.updateRows();
 	const DtmOutput o = m_dtm.options();
 	const std::vector<ccPointCloud*> own = clouds();
 	bool ok = false;

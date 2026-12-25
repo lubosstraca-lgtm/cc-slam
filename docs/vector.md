@@ -29,13 +29,14 @@ V menu *Plugins → SLAM vektorizácia* sú:
 ## Spoločné ovládanie nástrojov
 
 Každý nástroj má okno v pravom hornom rohu 3D okna, rovnaké ako ostatné nástroje SLAM. Zhora nadol:
-- **Nastavenia…** – všetko, čo sa nastaví raz (presnosť rovín, tolerancie, výstup, terén a intenzita na karte *Mračno*,
+- **Ukončiť** (červené, vpravo hore) zavrie nástroj; hotové výsledky ostanú,
+- **Nastavenia…** – čo sa nastaví raz (dosah roviny, krok a zhoda sledovania, profil zákazky, terén a intenzita na karte *Mračno*,
   3D kurzor na karte *Zobrazenie*). Ukážu sa len karty práve zvoleného nástroja. *Zrušiť* vráti pôvodné hodnoty.
-- **výber nástroja** tlačidlami (opis nástroja je v bubline) a jeho jedna až dve voľby, ktoré treba pri práci,
+- **výber nástroja** tlačidlami (opis nástroja je v bubline) a jeho voľby, ktoré sa pri práci často menia,
 - **rámček**, čo práve urobiť a čo vyšlo,
 - pri kostre, útvare a miestnosti zoznam **vybraných** stien / rovín (Delete = odobrať označenú),
 - **zelené tlačidlo** = hlavný krok (Enter), *Späť* (Backspace) vráti posledný krok a keď nie je nič rozpracované,
-  odstráni posledný výsledok, *Zahodiť* (Esc), *Pauza* (medzerník), *Zavrieť*,
+  odstráni posledný výsledok, *Zahodiť* (Esc), *Pauza* (medzerník),
 - **Výsledky** (rozbaľovacie) – všetko, čo nástroj v tejto relácii vytvoril; ktorýkoľvek výsledok sa dá označiť a
   **Odstrániť** (zmaže sa aj z DB), *Spojiť rohy do*, *Export DXF…*
 
@@ -61,7 +62,7 @@ okamžitý. Prvé spustenie na mračne pripraví pracovné mračno (voxel 2 cm).
 
 **Koplanárne časti:** stena rozdelená dverami, stĺpom alebo zárubňou je pre segmentáciu viac plôch.
 **Shift + klik** (alebo tlačidlo *Pridať kus*, platí na jeden klik) pridá kliknutú plochu k označenej
-rovine – prepočíta sa z bodov všetkých častí, v zozname má „(N častí)“. V *Nastaveniach* (karta *Roviny*) sa dá zapnúť aj automatické
+rovine – prepočíta sa z bodov všetkých častí, v zozname má „(N častí)“. Voľba *Pridať kusy automaticky* zapne
 pripájanie všetkých koplanárnych častí (uhol do 2°, posun do 2 cm, do 2 m od roviny).
 
 **Orez výšky (stály):** lišta **Orez výšky** (*SLAM → Zobrazenie*, dá sa ukotviť hore, ako každá lišta
@@ -83,7 +84,7 @@ otvory, pôdorys; v exteriéri hrana, kostra budovy a útvar s terénom.
 
 1. Klikni na bod prvej roviny (napr. podlaha), potom na druhú (napr. stena). Ich priesečník sa pridá ako
    polyline (vrstva HRANY), orezaný na úseky, kde majú body obe roviny (dvere hranu rozdelia).
-2. *Ponechať prvú rovinu* (Nastavenia, karta *Hrana a útvar*): podlahu stačí kliknúť raz a potom postupne steny. Bez nej
+2. *Ponechať prvú rovinu pre ďalšiu hranu* (v paneli): podlahu stačí kliknúť raz a potom postupne steny. Bez nej
    sa po vytvorení hrany zvýraznenie oboch rovín zruší.
 
 Typ hrany:
@@ -195,10 +196,10 @@ nasleduje automaticky, ďalšia časť sa doklikne ručne a potom sa znova prepn
     sledované body (prichytávajú sa na roh profilu do 3 cm). **Viac bodov = viac línií naraz** (napr. päta
     aj vrch obrubníka).
 
-**Smer** (Nastavenia)**:** predvolene sa línia sleduje **len v smere kliknutia** (od 1. bodu cez 2. bod ďalej); voliteľne
+**Smer:** predvolene sa línia sleduje **len v smere kliknutia** (od 1. bodu cez 2. bod ďalej); voliteľne
 oboma smermi. Za 1. klik sa dá pokračovať aj neskôr klikom za ten koniec.
 
-**Rez** (Nastavenia, karta *Sledovanie*)**:** *šírka ±* (polovica šírky priečneho rezu) a *výška*: **ako šírka** (štvorec), **vlastná** – len body
+**Rez:** *šírka ±* v paneli (polovica šírky priečneho rezu) a *výška* v Nastaveniach, karta *Sledovanie*: **ako šírka** (štvorec), **vlastná** – len body
 do zadanej výšky nad líniou a hĺbky pod ňou (obrubník bez áut, plotov a stromov nad ním), alebo **celá výška**
 (±1,5 m – stena s pätou, zvodidlo so stĺpikmi; hrubší raster). Výška rezu sa ukladá aj do uložených profilov.
 
@@ -226,7 +227,7 @@ slabšia, červená = premostená). Červený bod = koniec, kde sa sledovanie za
   (medzi nimi bližší koniec). Ďalší klik na čiaru odsekne aj druhý koniec, klik mimo čiary určí, kam pokračovať.
 - **Enter** uloží (vrstva LINIE), **Backspace** vráti krok, **Esc** zahodí.
 
-**Výstup** (Nastavenia, karta *Výstup línie*)**:** *lomená čiara* (zjednodušená v tolerancii), alebo **priamky a oblúky** – línia sa nahradí rovnými
+**Uložiť ako:** *lomená čiara* (zjednodušená v tolerancii), alebo **priamky a oblúky** – línia sa nahradí rovnými
 úsekmi a kruhovými oblúkmi, ktoré sa od nameraných bodov neodchýlia viac ako o toleranciu zjednodušenia
 (oblúk len tam, kde ušetrí vrcholy; oblúky prechádzajú presne koncovými bodmi, výška sa mení lineárne).
 V CloudCompare sa oblúky kreslia zahustené; v DXF *2D pôdorys* sú to skutočné oblúky (vrcholy s „bulge“),
@@ -309,7 +310,7 @@ pozdĺž osi mení, výsledok je **kužeľ** s priemerom na začiatku a na konci
 prierez z rozsahu viditeľných stien (stačia 2 steny), stĺp sa sleduje hore aj dole. Výsledok: obrys päty
 a hlavy (vrstva STLPY) a kváder na kontrolu; v paneli rozmery, výška a natočenie.
 
-**Výložníky** (Nastavenia, *Zvislý stĺp: aj výložníky*, predvolene zapnuté): pri zvislom stĺpe (okrúhlom aj hranatom) sa
+**Výložníky** (*Zvislý stĺp: aj výložníky*, predvolene zapnuté): pri zvislom stĺpe (okrúhlom aj hranatom) sa
 okolo vrchu (3 m pod ním až 1 m nad ním) hľadajú ramená – výložník lampy, konzola / výložník trakčného
 vedenia. Rameno je smer v pôdoryse obsadený bodmi súvisle od stĺpa von; vodiče, ktoré ho na konci križujú,
 ho nezastavia. Výsledok: os ramena (vrstva VYLOZNIKY), dĺžka, smer (azimut od severu), výška konca nad pätou

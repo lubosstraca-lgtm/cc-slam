@@ -26,16 +26,19 @@ V menu *Plugins → SLAM normály* je jediný príkaz **SLAM normály**.
 | **Bežné** (predvolené) | 2 cm | cesty, steny, fasády, terén, stĺpy |
 | **Rýchle** | 4 cm | rýchly náhľad; do 4 cm od hrán menej presné |
 
-Ostatné je v **Nastavenia…**:
+V okne sú ešte:
 
-- **Vynechať šum (triedy 7 a 18)**: body, ktoré Ghosty označili ako odrazy, neovplyvnia normály ostatných. Samy
-  normálu dostanú.
+- **Hrúbka povrchu (šum)**: čo je tenšie, považuje sa za jeden povrch. 10 mm pre SLAM skener.
 - **Na okraji použiť aj body susedných dlaždíc**: z ostatných zapnutých mračien v strome sa požičia pás 25 cm, aby mali
   body na okraji úplné okolie. Mračno, ktoré sa s počítaným prekrýva (iný sken toho istého miesta, kópia), sa nepoužije.
   Konzola vypíše, z ktorých mračien sa bralo.
 
+Ostatné je v **Nastavenia…**:
+
+- **Vynechať šum (triedy 7 a 18)**: body, ktoré Ghosty označili ako odrazy, neovplyvnia normály ostatných. Samy
+  normálu dostanú.
 - **Vstup a výstup**: polia GPS času (nájdu sa samy) a polia, ktoré sa zapíšu.
-- **Výpočet**: metóda (nová / pôvodná), najmenší a najväčší voxel, hrúbka povrchu, rozpoznanie stĺpov a rúr,
+- **Výpočet**: metóda (nová / pôvodná), najmenší a najväčší voxel, rozpoznanie stĺpov a rúr,
   zjednotenie znamienka.
 
 Zmena voxelu prepne kvalitu na „Vlastné“. Voxel pod 1 cm má zmysel len pri presnom statickom

@@ -138,8 +138,12 @@ RunWindow::RunWindow(ccMainAppInterface* app, const QString& name, const QString
 	auto* v = new QVBoxLayout(m_content);
 	v->setContentsMargins(8, 8, 8, 8);
 	v->setSpacing(6);
-	m_settings = new SettingsDialog(name, this, [this]() { loadSettings(true); });
-	auto* hd = head(name, [this]() { openSettings(); }, settingsTip);
+	m_settings = new SettingsDialog(name, this, [this]() {
+		const std::function<void()> keep = snapshot(m_content, false); // what is chosen in the window itself stays
+		loadSettings(true);
+		keep();
+	});
+	auto* hd = head(name, [this]() { openSettings(); }, settingsTip, [this]() { stop(true); });
 	hd->setToolTip(buildInfo());
 	v->addWidget(hd);
 	m_cloudInfo = new Hint(QString());
@@ -150,20 +154,14 @@ RunWindow::RunWindow(ccMainAppInterface* app, const QString& name, const QString
 	m_info = new InfoBox;
 	v->addWidget(m_info);
 	v->addWidget(line());
-	auto* end = new QHBoxLayout;
 	m_run = primary(QString::fromUtf8("Spustiť"));
 	m_run->setAutoDefault(false);
 	m_run->setMinimumHeight(27); // the disabled state has another padding
-	auto* close = new QPushButton(QString::fromUtf8("Zavrieť"));
-	close->setAutoDefault(false);
-	end->addWidget(m_run, 1);
-	end->addWidget(close);
-	v->addLayout(end);
+	v->addWidget(m_run);
 	m_content->setMinimumWidth(kWidth);
 	m_scroll = wrap(this, m_content);
 
 	QObject::connect(m_run, &QPushButton::clicked, this, [this]() { run(); });
-	QObject::connect(close, &QPushButton::clicked, this, [this]() { stop(true); });
 	QObject::connect(this, &ccOverlayDialog::processFinished, this, [this](bool) { m_app->unregisterOverlayDialog(this); });
 	addOverriddenShortcut(Qt::Key_Escape); // Esc in the main window does not close the window
 }

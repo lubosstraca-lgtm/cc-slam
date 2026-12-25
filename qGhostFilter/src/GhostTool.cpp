@@ -102,12 +102,9 @@ GhostTool::GhostTool(ccMainAppInterface* app, QWidget* parent)
 	// ---- the settings: everything that is set once
 	m_settings = new win::SettingsDialog(QString::fromUtf8("Ghosty"), this, [this]() {
 		m_window->setValue(1.0);
-		m_snap->setChecked(true);
-		m_classify->setChecked(false);
-		m_class->setValue(7);
 	});
 	{
-		auto* f = m_settings->page(QString::fromUtf8("Rez a zápis"));
+		auto* f = m_settings->page(QString::fromUtf8("Zákazka a mapa"));
 		// job profile shared by the SLAM plugins: Interior -> mirrors on walls (vertical, 2 points),
 		// the others -> water surfaces (horizontal)
 		m_profile = new QComboBox;
@@ -122,12 +119,15 @@ GhostTool::GhostTool(ccMainAppInterface* app, QWidget* parent)
 		m_window->setSuffix(" m");
 		m_window->setToolTip("Mapa siaha takto ďaleko za koncové body rezu (pri vodorovnej a všeobecnej rovine: polomer okolo bodov)");
 		f->addRow("Okraj mapy:", m_window);
-		m_snap = new QCheckBox("Prichytiť na stenu");
-		m_snap->setChecked(true);
-		m_snap->setToolTip("Rovina sa z bodov v páse ±30 cm okolo čiary natočí (±8°) a posunie na líce steny najbližšie k čiare");
-		f->addRow(m_snap);
-		auto* rowCls = new QHBoxLayout;
+	}
+	m_snap = new QCheckBox("Prichytiť čiaru na stenu");
+	m_snap->setChecked(true);
+	m_snap->setFocusPolicy(Qt::NoFocus);
+	m_snap->setToolTip("Rovina sa z bodov v páse ±30 cm okolo čiary natočí (±8°) a posunie na líce steny najbližšie k čiare");
+	auto* rowCls = new QHBoxLayout;
+	{
 		m_classify = new QCheckBox("Zapísať do klasifikácie, trieda:");
+		m_classify->setFocusPolicy(Qt::NoFocus);
 		m_classify->setToolTip("Ghosty dostanú v poli Classification túto triedu (7 = low noise, 18 = high noise).\n"
 		                       "Ak pole neexistuje, vytvorí sa (ostatné body = 1, unclassified). Späť vráti pôvodnú triedu.");
 		m_class = new QSpinBox;
@@ -136,12 +136,12 @@ GhostTool::GhostTool(ccMainAppInterface* app, QWidget* parent)
 		rowCls->addWidget(m_classify);
 		rowCls->addWidget(m_class);
 		rowCls->addStretch(1);
-		f->addRow(rowCls);
 	}
 
 	// ---- head
 	main->addWidget(win::head(QString::fromUtf8("Ghosty"), [this]() { openSettings(); },
-	                          QString::fromUtf8("Profil zákazky, okraj mapy, prichytenie na stenu, zápis do klasifikácie. Bežne ich netreba meniť.")));
+	                          QString::fromUtf8("Profil zákazky, okraj mapy. Bežne ich netreba meniť."), [this]() { stop(true); },
+	                          QString::fromUtf8("Ukončí nástroj. Odfiltrované zrkadlá ostanú, rozpracované kliky sa zahodia.")));
 	m_title = new win::Hint(QString());
 	main->addWidget(m_title);
 
@@ -184,6 +184,8 @@ GhostTool::GhostTool(ccMainAppInterface* app, QWidget* parent)
 	m_trajLabel = new QLabel(QString::fromUtf8("Trajektória:"));
 	form->addRow(m_trajLabel, m_trajCombo);
 	main->addLayout(form);
+	main->addWidget(m_snap);
+	main->addLayout(rowCls);
 
 	// ---- what to do now, and the buttons for it
 	m_info = new win::InfoBox;
@@ -209,7 +211,7 @@ GhostTool::GhostTool(ccMainAppInterface* app, QWidget* parent)
 	                   "pri uložení obsahuje všetky body; na export použi Rozdeliť alebo klasifikáciu.");
 	main->addWidget(m_hide);
 
-	// ---- back, discard, close (a mirror is saved in the map window: „Odfiltrovať“)
+	// ---- back, discard (a mirror is saved in the map window: „Odfiltrovať“)
 	main->addWidget(win::line());
 	auto* row = new QHBoxLayout;
 	m_btnUndo = quiet(new QPushButton("Vrátiť zrkadlo (Ctrl+Z)"));
@@ -217,11 +219,9 @@ GhostTool::GhostTool(ccMainAppInterface* app, QWidget* parent)
 	m_btnDrop = quiet(new QPushButton(QString::fromUtf8("Zahodiť kliky (Esc)")));
 	m_btnDrop->setToolTip(QString::fromUtf8("Začne označovať rovinu odznova. Backspace vráti len posledný klik."));
 	connect(m_btnDrop, &QPushButton::clicked, this, [this]() { resetClicks(); });
-	auto* btnClose = quiet(new QPushButton("Zavrieť"));
 	row->addWidget(m_btnUndo);
 	row->addWidget(m_btnDrop);
 	row->addStretch(1);
-	row->addWidget(btnClose);
 	main->addLayout(row);
 
 	// ---- mirrors of this cloud
@@ -300,7 +300,6 @@ GhostTool::GhostTool(ccMainAppInterface* app, QWidget* parent)
 		m_btnDelete->setEnabled(!m_mirrorList->selectedItems().isEmpty());
 		m_btnZoom->setEnabled(m_mirrorList->currentItem() != nullptr);
 	});
-	connect(btnClose, &QPushButton::clicked, this, [this]() { stop(true); });
 
 	// Escape is also caught by ccOverlayDialog's own filter (it would close the tool)
 	addOverriddenShortcut(Qt::Key_Escape);
@@ -669,6 +668,7 @@ void GhostTool::updateInfo()
 	m_btnUndo->setEnabled(!m_mirrors.empty());
 	m_btnSplit->setEnabled(m_cloud && m_cloud->getScalarFieldIndexByName(kGhostField) >= 0);
 	m_btnTop->setVisible(type == P_LINE);
+	m_snap->setVisible(type == P_LINE || type == P_VERTICAL);
 	m_btnEstimate->setVisible(planeType() == P_GHOSTS);
 	m_btnEstimate->setEnabled(planeType() == P_GHOSTS && !m_clicks.empty());
 	m_btnClearRays->setVisible(planeType() == P_GHOSTS || !m_rays.empty());

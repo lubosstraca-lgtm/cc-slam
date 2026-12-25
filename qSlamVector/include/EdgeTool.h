@@ -513,6 +513,14 @@ private:
 	QString m_lastReport;
 	int m_devCounter = 0;
 	QWidget* m_edgePanel = nullptr;
+	QWidget* m_straightRow = nullptr;  //!< Priamka / Lomená
+	QWidget* m_tolRow = nullptr;       //!< tolerance of Lomená
+	QWidget* m_splitRow = nullptr;     //!< an edge is split at the gaps longer than…
+	QWidget* m_planeRow = nullptr;     //!< display of the planes, their pieces
+	QWidget* m_precisionRow = nullptr; //!< which points belong to a plane
+	QWidget* m_roomPanel = nullptr;
+	QWidget* m_openPanel = nullptr;
+	QWidget* m_trOutBox = nullptr;     //!< how a traced line is saved
 	QWidget* m_shapePanel = nullptr;
 	QWidget* m_framePanel = nullptr;
 	QToolButton* m_frameManual = nullptr;

@@ -39,9 +39,10 @@ v poradí, v akom sa zákazka robí, a sú všade rovnaké:
 - **Panel „SLAM“** – záložka vedľa *DB Tree*: profil zákazky a stav vybraného mračna, nástroje po skupinách
   (skupina sa otvorí a zavrie klikom na názov) a vrstvy výsledkov.
 
-Okná nástrojov sa otvárajú v pravom hornom rohu 3D pohľadu a majú rovnaký vzor (`slamkit/cc/ToolWindow.h`): názov
-a *Nastavenia…*, spôsob práce, čo treba urobiť teraz, tlačidlá, zatvorené sekcie. Orez výšky je len v lište *Orez výšky*, platí pre všetky nástroje. Zatiaľ ho majú Ghosty, Intenzita, Editor stromov,
-Kontrola na GCP, Sledovanie línií V2, Vodorovné značenie V2 a Vedenie V2.
+Okná nástrojov sa otvárajú v pravom hornom rohu 3D pohľadu a majú rovnaký vzor (`slamkit/cc/ToolWindow.h`): názov,
+*Nastavenia…* a červené **Ukončiť** (vždy na rovnakom mieste, neodroluje sa), spôsob práce, voľby, ktoré sa často menia, čo treba
+urobiť teraz, tlačidlá, zatvorené sekcie. V *Nastavenia…* je len to, čo sa nastaví raz. Orez výšky je len v lište *Orez výšky*,
+platí pre všetky nástroje.
 
 Panel a lištu možno presunúť ako ktorýkoľvek panel CloudCompare, pozícia sa zapamätá. Pôvodné menu *Plugins* ostáva.
 

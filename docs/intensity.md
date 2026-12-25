@@ -15,10 +15,12 @@ Plugin je súčasťou balíka SLAM pluginov – návod na inštaláciu je v [REA
 2. Vyber mračná a spusti *SLAM → Príprava mračna → Normalizácia intenzity*.
 3. V okne vpravo hore (neblokuje CloudCompare, trajektóriu možno načítať aj teraz, okno ju nájde samo):
    - **Trajektória**;
+   - **Intenzita z poľa** (predvolene `Intensity`);
    - **Surové dáta** – priečinok projektu (s podpriečinkom `data`, v ňom `lidar1.ls` alebo
      `lidar_parts/lidar1_partNN.ls`). Nepovinné, ale citeľne zlepší výsledok (okraje krytu). Priečinok sa
      zapamätá v mračne (`IntensityNorm.RawFolder`);
-   - **Nastavenia…** (bežne netreba meniť): pole intenzity (predvolene `Intensity`), rovnaké miesto do 2 cm, iný prechod po 30 s, bunka rovín 0,15 m, 1,5 mil. párov,
+   - **Použiť azimut hlavy XT32** – ukáže sa, keď sú surové dáta;
+   - **Nastavenia…** (bežne netreba meniť): rovnaké miesto do 2 cm, iný prechod po 30 s, bunka rovín 0,15 m, 1,5 mil. párov,
      max. korekcia bodu 3×, okraj krytu azimut pod 65° / nad 300°.
 4. **Spustiť**. Výsledok: nové pole **`Intensity_norm`** (pôvodná intenzita ostane), voliteľne `xt32_azimuth` a
    `housing_edge` (1 = bod na okraji krytu – korekcia je tam najväčšia a najmenej istá). Na porovnanie nastav

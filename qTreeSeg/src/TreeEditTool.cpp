@@ -235,14 +235,12 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	                                             "Uloží sa do mračna (metadata, formát BIN).");
 	m_btnReviewed->setCheckable(true);
 	m_btnUndo = button("Späť (Ctrl+Z)", "Vrátiť poslednú úpravu (Ctrl+Z)");
-	auto* done = win::primary("Hotovo", "Ukončiť editor (úpravy zostanú v TreeID)");
-	done->setAutoDefault(false);
 	m_saveRef = new QCheckBox("Uložiť ako referenciu");
 	m_saveRef->setChecked(QSettings().value("qTreeSegEditor/saveReference", true).toBool());
 	auto* refDir = new QToolButton;
 	refDir->setText("…");
 	auto refTip = [this, refDir]() {
-		const QString t = QString("Pri Hotovo (ak boli úpravy) sa celé mračno s opravenými TreeID / TreeClass uloží\n"
+		const QString t = QString("Pri ukončení (ak boli úpravy) sa celé mračno s opravenými TreeID / TreeClass uloží\n"
 		                          "ako referenčné dáta (LAZ + JSON so skontrolovanými stromami) do priečinka:\n%1\n"
 		                          "Z nich sa bude overovať presnosť segmentácie a učiť TreeSeg V2.\n"
 		                          "Ďalšie uloženie toho istého mračna súbor prepíše.")
@@ -259,14 +257,10 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 
 	// ---- the settings: what is set once
 	m_settings = new win::SettingsDialog(QString::fromUtf8("Editor stromov"), this, [this]() {
-		m_showNumbers->setChecked(true);
-		m_showStem->setChecked(true);
 		m_saveRef->setChecked(true);
 	});
 	{
-		auto* f1 = m_settings->page(QString::fromUtf8("Zobrazenie a referencia"));
-		f1->addRow(m_showNumbers);
-		f1->addRow(m_showStem);
+		auto* f1 = m_settings->page(QString::fromUtf8("Referencia"));
 		auto* r = new QHBoxLayout;
 		r->addWidget(m_saveRef);
 		r->addWidget(refDir);
@@ -279,7 +273,7 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	v->setContentsMargins(8, 8, 8, 8);
 	v->setSpacing(6);
 	v->addWidget(win::head(QString::fromUtf8("Editor stromov"), [this]() { openSettings(); },
-	                       QString::fromUtf8("Čísla stromov, os kmeňa a DBH v 3D okne, ukladanie referencie.")));
+	                       QString::fromUtf8("Ukladanie referencie."), [this]() { stop(true); }, QString::fromUtf8("Ukončí editor. Úpravy ostanú v mračne (TreeID).")));
 
 	// ---- the active tree, going through the trees
 	v->addWidget(m_info);
@@ -298,6 +292,11 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	view->addWidget(m_view, 1);
 	view->addWidget(m_surround);
 	v->addLayout(view);
+	auto* marks = new QHBoxLayout;
+	marks->addWidget(m_showNumbers);
+	marks->addWidget(m_showStem);
+	marks->addStretch();
+	v->addLayout(marks);
 
 	// ---- way of working, what to do now
 	auto* mode = new QHBoxLayout;
@@ -337,12 +336,9 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	m_polyBox->setVisible(false);
 	v->addWidget(m_polyBox);
 
-	// ---- back, end
+	// ---- back
 	v->addWidget(win::line());
-	auto* end = new QHBoxLayout;
-	end->addWidget(done, 1);
-	end->addWidget(m_btnUndo);
-	v->addLayout(end);
+	v->addWidget(m_btnUndo);
 
 	// ---- what is needed now and then
 	auto* tools = new QWidget;
@@ -404,7 +400,6 @@ TreeEditTool::TreeEditTool(ccMainAppInterface* app, QWidget* parent)
 	});
 	connect(renum, &QPushButton::clicked, this, &TreeEditTool::renumber);
 	connect(m_btnUndo, &QPushButton::clicked, this, &TreeEditTool::undo);
-	connect(done, &QPushButton::clicked, this, [this]() { stop(true); });
 
 	// keyboard: handled in eventFilter (Space, Tab, 1/2/3, K, F, Q, Ctrl+Z, PageUp/PageDown, Esc).
 	// The buttons don't take the focus, so the keys always reach the editor.
@@ -445,12 +440,9 @@ void TreeEditTool::fitPanel()
 
 void TreeEditTool::openSettings()
 {
-	const bool numbers = m_showNumbers->isChecked(), stem = m_showStem->isChecked(), ref = m_saveRef->isChecked();
-	if (m_settings->run())
-		return;
-	m_showNumbers->setChecked(numbers);
-	m_showStem->setChecked(stem);
-	m_saveRef->setChecked(ref);
+	const bool ref = m_saveRef->isChecked();
+	if (!m_settings->run())
+		m_saveRef->setChecked(ref);
 }
 
 TreeEditTool::~TreeEditTool()

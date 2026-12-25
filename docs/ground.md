@@ -12,8 +12,9 @@ Menu *SLAM → Terén a stromy → Klasifikácia terénu*. Dá sa vybrať aj via
 
 V rohu 3D okna sa otvorí okno nástroja. Vyber **Územie**, **Metódu**, prípadne **Trajektóriu**, a klikni na **Spustiť**. Rámček
 v okne povie, čo chýba, a po výpočte výsledok. Mesh, export modelu terénu a uloženie mračna sú v zbalenej časti **Model terénu
-a uloženie**; pri inom mračne sa export a uloženie samy vypnú, aby sa neprepísali predošlé súbory. Parametre, šum, polia, terén
-z iného mračna a podrobnosti exportu sú v **Nastavenia…**.
+a uloženie**; pri inom mračne sa export a uloženie samy vypnú, aby sa neprepísali predošlé súbory. **Max. schod**
+(čo je vyššie nad okolím, nie je terén), **Tolerancia** (body najviac takto nad modelom sú terén) a **Použiť terén z iného mračna** sú
+priamo v okne. Ostatné parametre, šum, polia a podrobnosti exportu sú v **Nastavenia…**.
 
 ### Metóda
 
@@ -46,7 +47,7 @@ Zmena ktoréhokoľvek parametra prepne územie na *Vlastné*. Limit sklonu bol d
   či bol povrch videný zhora alebo zdola – strop a spodok balkóna tak vypadnú. Mračno aj trajektória musia mať ten istý čas.
   Pri spojených skenoch s prekrytými hodinami sa to pozná (skoky polohy) a strana pohľadu sa nepoužije.
 - **Šum**: body tried 7 a 18 (odrazy z Ghostov) netvoria model terénu, nikdy nie sú terén a ich trieda sa nemení. Triedy sa dajú zmeniť.
-- **Terén z iného mračna** (Nastavenia…; napr. letecký lidar, pole `Classification` = 2): predvolene len **doplní** miesta, kde SLAM terén
+- **Terén z iného mračna** (zaškrtni v okne a vyber mračno, pole a trieda sú v Nastavenia…; napr. letecký lidar, pole `Classification` = 2): predvolene len **doplní** miesta, kde SLAM terén
   nevidí, voliteľne terén zo SLAM **nahradí**. Výškový posun sa odhadne z miest, kde terén vidia obe mračná.
 
 ## Výstup (kontrakt pre ostatné pluginy)
@@ -76,7 +77,7 @@ Pri klasifikácii (časť *Model terénu a uloženie*) alebo samostatne príkazo
 `Classification` = 2 – napríklad po ručných úpravách alebo z leteckého lidaru).
 
 - **Mesh v CloudCompare** – trojuholníková sieť s poľom `Height` ako podobjekt mračna.
-- **Súbory** – formáty nižšie; ich výber, krok mriežky, vrstevnice a kóty sú v *Nastavenia… → Export modelu*.
+- **Súbory** – formáty nižšie; ich výber, krok mriežky a vrstevnice sa ukážu pod voľbou, kóty a TIN sú v *Nastavenia… → Export modelu*.
 - **DXF** – vrstevnice `VRSTEVNICE` / `VRSTEVNICE_HLAVNE`, body s kótou `TEREN_BODY` / `TEREN_KOTY`, voliteľne TIN ako `3DFACE`
   vo vrstve `TEREN_TIN`.
 - **LandXML 1.2** – TIN povrch, import ako terénny model napr. do OpenSite Designer.

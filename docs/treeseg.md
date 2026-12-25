@@ -70,7 +70,7 @@ Spracuje viac súborov za sebou (LAS, LAZ, PLY, BIN, E57, TXT…) bez ručného 
 
 ### 4. Editor stromov
 Interaktívny nástroj priamo v 3D okne (okno vpravo hore). Úpravy sa zapisujú priamo do `TreeID` a `TreeClass`. V okne je hore aktívny strom, pod ním
-spôsob práce (*Vybrať strom*, *Polygón*, *Pripojiť*) a čo treba urobiť teraz. Voľby polygónu sa ukážu len pri polygóne, menej časté veci sú v sekcii *Úpravy stromu*. Pohľad pod koruny: lišta *Orez výšky*. Čísla stromov, os kmeňa a ukladanie referencie sú v **Nastavenia…**.
+spôsob práce (*Vybrať strom*, *Polygón*, *Pripojiť*) a čo treba urobiť teraz. Voľby polygónu sa ukážu len pri polygóne, menej časté veci sú v sekcii *Úpravy stromu*. Pohľad pod koruny: lišta *Orez výšky*. Čísla stromov a os kmeňa sa zapínajú pod výberom *Zobraziť*, ukladanie referencie je v **Nastavenia…**.
 
 - **Čísla stromov** pri vrchole každého zobrazeného stromu. Aktívny strom má žlté číslo, stromy na kontrolu červené, skontrolované zelené.
 - **Os kmeňa a DBH**: os kmeňa (červená) a kruh DBH (modrý) aktívneho stromu tak, ako pôjdu do DXF. Hore v okne je výška, DBH a počet bodov aktívneho stromu.
@@ -89,10 +89,10 @@ spôsob práce (*Vybrať strom*, *Polygón*, *Pripojiť*) a čo treba urobiť te
 - **Rozdeliť strom**: automaticky rozdelí aktívny strom (počet častí alebo „auto“).
 - **Zrušiť strom**: aktívny strom prestane byť stromom a jeho body budú nezaradené (`TreeID` 0, `TreeClass` 0), nie podrast. Hodí sa napríklad pre stĺp alebo budovu. V LAS klasifikácii budú mať triedu 1.
 - **Prečíslovať všetky stromy…**: prečísluje stromy od zadaného čísla podľa polohy (zo severu na juh, zo západu na východ).
-- **Späť** (Ctrl+Z) vráti ľubovoľný počet krokov. **Hotovo** editor ukončí a obnoví pôvodné farby mračna.
-- **Uložiť ako referenciu** (v *Nastavenia…*, zapnuté, priečinok tlačidlom **…**, predvolene *Dokumenty\TreeSeg referencia*): pri *Hotovo*, ak sa v editore niečo zmenilo, sa celé mračno s opravenými `TreeID` / `TreeClass` uloží ako referenčné dáta – `LAZ` (všetky scalar fieldy ako extra bytes; bez LAS pluginu `BIN`) a `JSON` vedľa neho (počet stromov, zoznam skontrolovaných stromov, počet úprav a sedení, profil zákazky, verzia pluginu, global shift). Názov súboru je `<súbor>_<mračno>_<počet bodov>`, ďalšie uloženie toho istého mračna ho prepíše. Z týchto dát sa bude overovať presnosť segmentácie a učiť TreeSeg V2 – za skontrolované (K) stromy sa považujú tie, ktoré sú v referencii isté.
+- **Späť** (Ctrl+Z) vráti ľubovoľný počet krokov. **Ukončiť** (červené, vpravo hore) editor ukončí a obnoví pôvodné farby mračna.
+- **Uložiť ako referenciu** (v *Nastavenia…*, zapnuté, priečinok tlačidlom **…**, predvolene *Dokumenty\TreeSeg referencia*): pri *Ukončiť*, ak sa v editore niečo zmenilo, sa celé mračno s opravenými `TreeID` / `TreeClass` uloží ako referenčné dáta – `LAZ` (všetky scalar fieldy ako extra bytes; bez LAS pluginu `BIN`) a `JSON` vedľa neho (počet stromov, zoznam skontrolovaných stromov, počet úprav a sedení, profil zákazky, verzia pluginu, global shift). Názov súboru je `<súbor>_<mračno>_<počet bodov>`, ďalšie uloženie toho istého mračna ho prepíše. Z týchto dát sa bude overovať presnosť segmentácie a učiť TreeSeg V2 – za skontrolované (K) stromy sa považujú tie, ktoré sú v referencii isté.
 
-Klávesy: medzerník polygón / otáčanie, Tab vnútri / vonku, 1 / 2 / 3 akcia polygónu, Delete s polygónom → nezaradené, bez polygónu zrušiť aktívny strom, PageUp / PageDown predchádzajúci / ďalší strom, F priblížiť, Q ďalší podozrivý, K skontrolovaný, R kmeň a koruna znova, Ctrl+Z späť, Esc zrušiť polygón. Klávesy nefungujú, kým sa píše hodnota do políčka. Kým je editor otvorený, upravované mračno a jeho priečinok v DB Tree sú zamknuté: CloudCompare ich nezmaže klávesom Delete, z panela nástrojov ani z menu Edit. Po *Hotovo* sa zámok zruší.
+Klávesy: medzerník polygón / otáčanie, Tab vnútri / vonku, 1 / 2 / 3 akcia polygónu, Delete s polygónom → nezaradené, bez polygónu zrušiť aktívny strom, PageUp / PageDown predchádzajúci / ďalší strom, F priblížiť, Q ďalší podozrivý, K skontrolovaný, R kmeň a koruna znova, Ctrl+Z späť, Esc zrušiť polygón. Klávesy nefungujú, kým sa píše hodnota do políčka. Kým je editor otvorený, upravované mračno a jeho priečinok v DB Tree sú zamknuté: CloudCompare ich nezmaže klávesom Delete, z panela nástrojov ani z menu Edit. Po *Ukončiť* sa zámok zruší.
 
 ### Kontrola kvality (QC)
 

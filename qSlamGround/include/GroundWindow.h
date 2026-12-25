@@ -67,7 +67,8 @@ public:
 	QString missing() const;
 	//! "mesh, súbory"
 	QString summary() const;
-	void showFormats();
+	//! shows only the choices of what is switched on
+	void updateRows();
 	//! defaults: only the details
 	void load(bool defaults);
 	void save() const;
@@ -81,6 +82,7 @@ private:
 	QCheckBox *m_dxf = nullptr, *m_xml = nullptr, *m_asc = nullptr, *m_spots = nullptr, *m_tin = nullptr;
 	QDoubleSpinBox *m_step = nullptr, *m_maxDist = nullptr, *m_contour = nullptr, *m_spotSpacing = nullptr;
 	QSpinBox* m_major = nullptr;
+	QWidget *m_formats = nullptr, *m_grid = nullptr; //!< rows shown with what they belong to
 };
 
 enum GroundMethod

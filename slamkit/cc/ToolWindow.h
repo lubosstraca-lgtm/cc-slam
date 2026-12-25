@@ -1,12 +1,12 @@
 #pragma once
 // slamkit: one look for the windows of all SLAM tools (separate windows in the top right corner of
 // the 3D view). A tool window reads from top to bottom:
-//   1. head: name of the tool + "Nastavenia…"
-//   2. way of working (toggle buttons) and the two or three choices needed all the time
+//   1. head: name of the tool + "Nastavenia…" + the red "Ukončiť" (the same place in every window)
+//   2. way of working (toggle buttons) and every choice likely to change from one object to the next
 //   3. info box: what to do now (InfoBox)
 //   4. actions; the main one is green (primary)
 //   5. closed sections: results, measurements…
-// Everything that is set once belongs to the SettingsDialog. Colours follow the light / dark style of
+// Only what is set once per job belongs to the SettingsDialog; its "Predvolené hodnoty" leave the panel alone. Colours follow the light / dark style of
 // CloudCompare. No class here needs moc: the file is compiled into every plugin DLL.
 
 #include <QDialog>
@@ -67,8 +67,10 @@ QToolButton* toggle(const QString& text, const QString& tip = QString());
 QPushButton* primary(const QString& text, const QString& tip = QString());
 //! thin line above the row of the actions
 QWidget* line();
-//! head of a window: bold name and the button "Nastavenia…" (nullptr = no settings)
-QWidget* head(const QString& name, const std::function<void()>& openSettings, const QString& tip = QString());
+//! ends the tool (red: it must be found at once)
+QPushButton* endButton(const std::function<void()>& end, const QString& tip = QString());
+//! head of a window: bold name, the button "Nastavenia…" (nullptr = no settings) and "Ukončiť"
+QWidget* head(const QString& name, const std::function<void()>& openSettings, const QString& tip, const std::function<void()>& end, const QString& endTip = QString());
 
 //! a section that opens / closes by its title; the state is kept in QSettings under `key`
 class Section : public QWidget
@@ -102,7 +104,7 @@ private:
 };
 
 //! remembers the values of all input widgets inside `root`; the returned function puts them back.
-//! `all` = false: for default values, without the widgets marked by the property "slamkit_noDefault"
+//! `all` = false: without the widgets marked by the property "slamkit_skip"
 std::function<void()> snapshot(QWidget* root, bool all);
 
 //! Slovak texts of the standard buttons (CloudCompare has no Slovak translation of Qt)

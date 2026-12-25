@@ -121,11 +121,13 @@ IntensityWindow::IntensityWindow(ccMainAppInterface* app, QWidget* parent)
 	};
 
 	// ---- the settings
-	m_settings = new win::SettingsDialog(windowTitle(), this, [this]() { loadSettings(true); });
+	m_settings = new win::SettingsDialog(windowTitle(), this, [this]() {
+		const std::function<void()> keep = win::snapshot(m_content, true); // what is chosen in the window itself stays
+		loadSettings(true);
+		keep();
+	});
 	{
 		auto* f = m_settings->page(QString::fromUtf8("Výpočet"));
-		m_field = new QComboBox;
-		f->addRow(QString::fromUtf8("Pole intenzity:"), m_field);
 		m_radius = spin(0.005, 0.1, 3, 0.005, " m", QString::fromUtf8("Body bližšie ako toto sa berú ako to isté miesto"));
 		f->addRow(QString::fromUtf8("Rovnaké miesto do:"), m_radius);
 		m_gap = spin(5, 600, 0, 5, " s", QString::fromUtf8("Dva body sú z rôznych prechodov, ak ich GPS čas delí aspoň toto"));
@@ -145,7 +147,6 @@ IntensityWindow::IntensityWindow(ccMainAppInterface* app, QWidget* parent)
 		auto* f = m_settings->page(QString::fromUtf8("Kryt prístroja (surové dáta)"));
 		m_useAz = new QCheckBox(QString::fromUtf8("Použiť azimut hlavy XT32"));
 		m_useAz->setToolTip(QString::fromUtf8("Opraví zatienenie krytom prístroja, výsledok je citeľne lepší. Treba surové dáta."));
-		f->addRow(m_useAz);
 		m_edgeLo = spin(0, 180, 0, 5, QString::fromUtf8("°"), QString::fromUtf8("Azimut XT32, pod ktorým je bod na okraji krytu"));
 		f->addRow(QString::fromUtf8("Okraj krytu: azimut pod"), m_edgeLo);
 		m_edgeHi = spin(180, 360, 0, 5, QString::fromUtf8("°"), QString::fromUtf8("… a nad ktorým"));
@@ -155,7 +156,9 @@ IntensityWindow::IntensityWindow(ccMainAppInterface* app, QWidget* parent)
 	}
 
 	// ---- head
-	auto* hd = win::head(windowTitle(), [this]() { openSettings(); }, QString::fromUtf8("Pole intenzity, parametre výpočtu, kryt prístroja. Bežne ich netreba meniť."));
+	auto* hd = win::head(
+	    windowTitle(), [this]() { openSettings(); }, QString::fromUtf8("Parametre výpočtu, okraj krytu prístroja. Bežne ich netreba meniť."),
+	    [this]() { stop(true); });
 	hd->setToolTip(slamkit::buildInfo());
 	v->addWidget(hd);
 	m_cloudInfo = new win::Hint(QString());
@@ -169,6 +172,10 @@ IntensityWindow::IntensityWindow(ccMainAppInterface* app, QWidget* parent)
 	m_traj->setMinimumContentsLength(14);
 	m_traj->setToolTip(QString::fromUtf8("Trajektória skenera z toho istého spracovania (trajectory.las / trajectory.csv načítaná ako mračno s GPS časom)"));
 	form->addRow(QString::fromUtf8("Trajektória:"), m_traj);
+	m_field = new QComboBox;
+	m_field->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+	m_field->setMinimumContentsLength(14);
+	form->addRow(QString::fromUtf8("Intenzita z poľa:"), m_field);
 	auto* row = new QHBoxLayout;
 	row->setSpacing(4);
 	m_folder = new QLineEdit;
@@ -185,20 +192,16 @@ IntensityWindow::IntensityWindow(ccMainAppInterface* app, QWidget* parent)
 	m_rawStatus = new QLabel;
 	m_rawStatus->setWordWrap(true);
 	v->addWidget(m_rawStatus);
+	v->addWidget(m_useAz);
 
 	m_info = new win::InfoBox;
 	v->addWidget(m_info);
 
 	v->addWidget(win::line());
-	auto* end = new QHBoxLayout;
 	m_run = win::primary(QString::fromUtf8("Spustiť"));
 	m_run->setAutoDefault(false);
 	m_run->setMinimumHeight(27); // the disabled state has another padding
-	auto* close = new QPushButton(QString::fromUtf8("Zavrieť"));
-	close->setAutoDefault(false);
-	end->addWidget(m_run, 1);
-	end->addWidget(close);
-	v->addLayout(end);
+	v->addWidget(m_run);
 
 	m_content->setMinimumWidth(win::kWidth);
 	m_scroll = win::wrap(this, m_content);
@@ -209,12 +212,19 @@ IntensityWindow::IntensityWindow(ccMainAppInterface* app, QWidget* parent)
 			m_folder->setText(QDir::toNativeSeparators(d));
 	});
 	connect(m_folder, &QLineEdit::textChanged, this, [this](const QString&) { refreshRaw(); });
+	connect(m_field, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
+		m_result.clear();
+		updateInfo();
+	});
+	connect(m_useAz, &QCheckBox::clicked, this, [this](bool) {
+		m_result.clear();
+		updateInfo();
+	});
 	connect(m_traj, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
 		m_result.clear();
 		updateInfo();
 	});
 	connect(m_run, &QPushButton::clicked, this, [this]() { start_(); });
-	connect(close, &QPushButton::clicked, this, [this]() { stop(true); });
 	addOverriddenShortcut(Qt::Key_Escape); // Esc in the main window does not close the window
 
 	loadSettings();
@@ -283,6 +293,7 @@ void IntensityWindow::refreshRaw()
 	std::vector<std::string> files;
 	m_rawStatus->setText(win::themed(rawSummary(m_folder->text(), &files), this));
 	m_hasRaw = !files.empty();
+	m_useAz->setVisible(m_hasRaw); // comes from the raw data
 	m_result.clear();
 	updateInfo();
 }
@@ -353,17 +364,13 @@ void IntensityWindow::start_()
 void IntensityWindow::openSettings()
 {
 	saveSettings();
-	const QString field = m_field->currentText();
 	if (m_settings->run())
 	{
 		saveSettings();
 		m_result.clear();
 	}
 	else
-	{
 		loadSettings();
-		m_field->setCurrentText(field);
-	}
 	updateInfo();
 }
 

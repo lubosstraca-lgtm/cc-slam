@@ -86,12 +86,9 @@ constexpr size_t kMaxPreviewPoints = 200000;
 enum SettingsPage
 {
 	P_PLANES = 0,
-	P_EDGE,
-	P_FRAME,
-	P_ROOM,
 	P_TRACE,
 	P_TRACE_OUT,
-	P_SECTION,
+	P_SPOT,
 	P_WIRE,
 	P_PIPE,
 	P_CLOUD,
@@ -271,13 +268,10 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 			m_defaults();
 	});
 	auto page = [this](const char* name) { return m_settingsDlg->page(QString::fromUtf8(name)); };
-	QFormLayout* fPlanes = page("Roviny");
-	QFormLayout* fEdge = page("Hrana a útvar");
-	QFormLayout* fFrame = page("Kostra budovy");
-	QFormLayout* fRoom = page("Miestnosť a otvory");
+	QFormLayout* fPlanes = page("Roviny a hrany");
 	QFormLayout* fTrace = page("Sledovanie");
 	QFormLayout* fOut = page("Výstup línie");
-	QFormLayout* fSection = page("Rez a kóty");
+	QFormLayout* fSection = page("Kóty");
 	QFormLayout* fWire = page("Vodiče a značky");
 	QFormLayout* fPipe = page("Stĺpy a rúry");
 	QFormLayout* fCloud = page("Mračno");
@@ -290,6 +284,13 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		l->addStretch();
 		return l;
 	};
+	// the same as one widget: a row of the panel that can be hidden
+	auto rowBox = [rowOf](std::initializer_list<QWidget*> ws) {
+		auto* w = new QWidget;
+		w->setLayout(rowOf(ws));
+		return w;
+	};
+	auto label = [](const char* t) { return new QLabel(QString::fromUtf8(t)); };
 
 	m_angle = spin(1, 45, 10, 0, 1, " °", "Bod patrí rovine, ak jeho normála zviera s normálou roviny menší uhol.\n"
 	                                     "Zmena sa prejaví po prepočítaní rovín (pri ďalšom kliknutí).");
@@ -300,12 +301,15 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	m_range->setSpecialValueText("bez limitu");
 	m_gap = spin(0, 20, 0.3, 2, 0.1, " m", "Medzery v hrane (chýbajúce body jednej z rovín) do tejto dĺžky sa premostia,\n"
 	                                       "dlhšie (napr. dvere) hranu rozdelia");
-	m_split = new QCheckBox("Rozdeliť hranu pri otvoroch");
+	m_split = new QCheckBox("Rozdeliť hranu pri medzere nad");
 	m_split->setChecked(true);
-	m_keepFirst = new QCheckBox("Ponechať prvú rovinu (hrana) / podlahu a strop (útvar)");
-	m_showPlanes = new QCheckBox("Zobraziť vybrané roviny");
+	m_split->setToolTip("Dvere a iné otvory hranu prerušia. Kratšie medzery (chýbajúce body jednej z rovín) sa premostia.\n"
+	                    "Vypnuté = hrana je vždy jedna.");
+	m_keepFirst = new QCheckBox; // the text follows the tool, see updatePanels
+	m_showPlanes = new QCheckBox("Zobraziť roviny");
+	m_showPlanes->setToolTip("Vybrané roviny sú v 3D okne zafarbené");
 	m_showPlanes->setChecked(true);
-	m_mergeAuto = new QCheckBox("Rovina = aj jej koplanárne časti (stena rozdelená dverami, stĺpom…)");
+	m_mergeAuto = new QCheckBox("Pridať kusy automaticky");
 	m_mergeAuto->setToolTip("Pri kliknutí na plochu sa k nej automaticky pridajú ďalšie plochy v tej istej rovine\n"
 	                        "(do 2 m od nej, uhol do 2°, posun do 2 cm). Ručne: Shift + klik.");
 	m_mergeNext = win::toggle(QString::fromUtf8("Pridať kus (Shift + klik)"),
@@ -344,7 +348,6 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		m_profile->setToolTip(QString::fromUtf8("Profil zákazky – spoločný pre všetky SLAM pluginy, uloží sa do mračna.\n"
 		                                        "Interiér prepne režim na Interiér, ostatné na Exteriér."));
 		fCloud->addRow(QString::fromUtf8("Profil zákazky:"), m_profile);
-		fCloud->addRow(m_terrainOn);
 		fCloud->addRow(QString::fromUtf8("Terén z poľa:"), m_groundField);
 		fCloud->addRow(QString::fromUtf8("Hodnota terénu:"), m_groundValue);
 		m_trIntField = new QComboBox;
@@ -352,7 +355,7 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		fCloud->addRow(QString::fromUtf8("Intenzita z poľa:"), m_trIntField);
 		// what belongs to the cloud has no default value
 		for (QWidget* w : std::initializer_list<QWidget*>{m_profile, m_groundField, m_groundValue, m_trIntField})
-			w->setProperty("slamkit_noDefault", true);
+			w->setProperty("slamkit_skip", true);
 	}
 
 	// ---- line tracing panel
@@ -490,11 +493,11 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		}
 		af->addRow(m_trVecRow);
 		af->addRow(m_trPickRow);
-		af->addRow(m_trForce);
 		tv->addWidget(m_trAutoBox);
 
-		fTrace->addRow("Smer:", m_trDir);
-		fTrace->addRow(QString::fromUtf8("Šírka rezu ±:"), m_trHalf);
+		af->addRow("Smer:", m_trDir);
+		af->addRow(QString::fromUtf8("Šírka rezu ±:"), m_trHalf);
+		af->addRow(m_trForce);
 		fTrace->addRow(QString::fromUtf8("Výška rezu:"), m_trVMode);
 		fTrace->addRow(QString::fromUtf8("hore / dole:"), rowOf({m_trUp, m_trDown}));
 		auto updateV = [this](int k) {
@@ -510,9 +513,17 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		fTrace->addRow(QString::fromUtf8("Porovnávať podľa:"), m_trChannels);
 		fTrace->addRow(m_trSharp);
 
-		fOut->addRow(QString::fromUtf8("Tvar:"), m_trShape);
-		fOut->addRow("Zjednodušenie:", m_trTol);
-		fOut->addRow(QString::fromUtf8("Vodorovné značenie:"), m_trPaint);
+		// what comes out: on the panel, it changes with every kind of line
+		m_trOutBox = new QWidget;
+		auto* of = new QFormLayout(m_trOutBox);
+		of->setContentsMargins(0, 0, 0, 0);
+		auto* shapeRow = new QHBoxLayout;
+		shapeRow->addWidget(m_trShape, 1);
+		shapeRow->addWidget(label("±"));
+		shapeRow->addWidget(m_trTol);
+		of->addRow(QString::fromUtf8("Uložiť ako:"), shapeRow);
+		of->addRow(QString::fromUtf8("Značenie:"), m_trPaint);
+		tv->addWidget(m_trOutBox);
 		fOut->addRow(rowOf({m_trDash, m_trDashGap}));
 		fOut->addRow(rowOf({m_trJoinOn, m_trJoinTol}));
 		connect(m_trDash, &QCheckBox::toggled, m_trDashGap, &QWidget::setEnabled);
@@ -546,8 +557,8 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		                                          "Výsledok je vo vrstve VEDENIE ako pri nástroji Vodiče."));
 		m_pipeWires->setChecked(false);
 		connect(m_pipeArms, &QCheckBox::toggled, m_pipeWires, &QWidget::setEnabled);
-		fPipe->addRow(m_pipeArms);
-		fPipe->addRow(m_pipeWires);
+		pf->addRow(m_pipeArms);
+		pf->addRow(m_pipeWires);
 		m_beamSize = new QComboBox;
 		m_beamSize->addItem(QString::fromUtf8("Zmerať z mračna"));
 		m_beamSize->addItem(QString::fromUtf8("Zadaný (šírka × výška)"));
@@ -573,7 +584,7 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		m_beamDims->setVisible(false);
 		pf->addRow(m_beamDims);
 		pf->addRow(m_beamTwo);
-		fPipe->addRow(QString::fromUtf8("Max. priemer / šírka:"), m_pipeMax);
+		pf->addRow(QString::fromUtf8("Max. priemer / šírka:"), m_pipeMax);
 		fPipe->addRow("Premostiť do:", m_pipeGap);
 	}
 
@@ -593,16 +604,17 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		auto* mv = new QVBoxLayout(m_edgePanel);
 		mv->setContentsMargins(0, 0, 0, 0);
 		mv->setSpacing(4);
-		mv->addWidget(edgeRow);
-		fEdge->addRow("Tolerancia zlomu:", m_tol);
-		fEdge->addRow("Krok merania:", m_stepLen);
-		fEdge->addRow("Premostiť medzery do:", m_gap);
-		fEdge->addRow(m_split);
-		fEdge->addRow(m_keepFirst);
+		m_straightRow = edgeRow;
+		mv->addWidget(m_straightRow);
+		m_tolRow = rowBox({label("Vrchol pri odklone nad:"), m_tol});
+		mv->addWidget(m_tolRow);
+		m_splitRow = rowBox({m_split, m_gap});
+		mv->addWidget(m_splitRow);
 		m_cornerNew = new QCheckBox(QString::fromUtf8("Roh stien aj cez zvod alebo krík"));
 		m_cornerNew->setToolTip(QString::fromUtf8("Platí pre 2 zvislé steny a hranu Priamka: roh sa nakreslí aj tam, kde pri ňom vidno len jednu stenu\n"
 		                                          "alebo ani jednu (zvod, krík). Časti bez bodov sú prerušované, vo vrstve HRANY_ODHAD."));
 		mv->addWidget(m_cornerNew);
+		mv->addWidget(m_keepFirst);
 	}
 
 	// ---- selection (picked planes / walls) - shared by the plane tools
@@ -632,6 +644,8 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		sr->addWidget(m_mergeNext, 1);
 		sr->addWidget(btnRemove);
 		sv->addLayout(sr);
+		m_planeRow = rowBox({m_showPlanes, m_mergeAuto});
+		sv->addWidget(m_planeRow);
 	}
 
 	// ---- shape panel
@@ -651,9 +665,11 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	{
 		auto* sv = new QVBoxLayout(m_shapePanel);
 		sv->setContentsMargins(0, 0, 0, 0);
-		sv->addWidget(m_btnNextObj);
-		fEdge->addRow(QString::fromUtf8("Útvar:"), rowOf({m_objAuto, m_objManual}));
-		fEdge->addRow(QString(), m_clickOrder);
+		sv->setSpacing(4);
+		auto* objRow = rowOf({m_objAuto, m_objManual});
+		objRow->addWidget(m_btnNextObj);
+		sv->addLayout(objRow);
+		sv->addWidget(m_clickOrder);
 	}
 
 	// ---- wireframe panel
@@ -694,8 +710,11 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		fv->setSpacing(4);
 		fv->addWidget(frameRow);
 		fv->addWidget(btnFrameNext);
-		fFrame->addRow(QString::fromUtf8("Spodok stien:"), m_frameBottom);
-		fFrame->addRow(m_frameEstimated);
+		auto* bottomRow = new QHBoxLayout;
+		bottomRow->addWidget(label("Spodok stien:"));
+		bottomRow->addWidget(m_frameBottom, 1);
+		fv->addLayout(bottomRow);
+		fv->addWidget(m_frameEstimated);
 	}
 
 	// ---- deviation panel
@@ -707,12 +726,17 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	m_minWall = spin(0.3, 10, 1.0, 2, 0.1, " m", "Kratšie zvislé plochy (stĺpy, nábytok) sa za stenu miestnosti nepovažujú");
 	m_roomCeiling = new QCheckBox("Aj strop (hranol miestnosti)");
 	m_roomCeiling->setChecked(true);
-	fRoom->addRow("Min. dĺžka steny:", m_minWall);
-	fRoom->addRow(m_roomCeiling);
+	m_roomPanel = new QWidget;
+	{
+		auto* rf = new QFormLayout(m_roomPanel);
+		rf->setContentsMargins(0, 0, 0, 0);
+		rf->addRow("Min. dĺžka steny:", m_minWall);
+		rf->addRow(m_roomCeiling);
+	}
 
 	// ---- openings panel
 	m_openMin = spin(0.1, 3, 0.4, 2, 0.05, " m", "Menšie otvory (šírka alebo výška) sa ignorujú");
-	fRoom->addRow("Min. rozmer otvoru:", m_openMin);
+	m_openPanel = rowBox({label("Min. rozmer otvoru:"), m_openMin});
 
 	// ---- floor plan panel
 	m_planCut = spin(0.3, 3.0, 1.0, 2, 0.1, " m", "Výška vodorovného rezu nad kliknutou podlahou");
@@ -722,7 +746,7 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		auto* pf = new QFormLayout(m_planPanel);
 		pf->setContentsMargins(0, 0, 0, 0);
 		pf->addRow("Rez nad podlahou:", m_planCut);
-		fRoom->addRow("Pôdorys prerušiť pri medzere nad:", m_planGap);
+		pf->addRow("Prerušiť pri medzere nad:", m_planGap);
 	}
 
 	// ---- section panel
@@ -737,7 +761,7 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		m_secMode->setToolTip(QString::fromUtf8("Box: rez siaha len od 1. po 2. kliknutý bod (+ 30 cm).\n"
 		                                        "Rovina: zvislá rovina cez oba body pokračuje na obe strany cez celé mračno."));
 		sf->addRow("Rozsah:", m_secMode);
-		fSection->addRow("Hrúbka rezu ±:", m_secSlab);
+		sf->addRow("Hrúbka rezu ±:", m_secSlab);
 	}
 
 	// ---- spot heights panel
@@ -754,7 +778,7 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		auto* kf = new QFormLayout(m_spotPanel);
 		kf->setContentsMargins(0, 0, 0, 0);
 		kf->addRow("Mriežka po:", m_spotGrid);
-		fSection->addRow(m_spotFromGround);
+		kf->addRow(m_spotFromGround);
 		fSection->addRow("Okruh kóty:", m_spotRadius);
 		fSection->addRow("Desatinné miesta:", m_spotDecimals);
 	}
@@ -779,13 +803,11 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	m_hoverOn = new QCheckBox("Zvýrazniť plochu pod kurzorom");
 	m_hoverOn->setChecked(true);
 	m_joinDist = spin(0.05, 5, 0.5, 2, 0.1, " m", "Konce hrán sa predĺžia / skrátia do spoločného rohu, ak sú od neho najviac takto ďaleko");
-	fView->addRow(m_showPlanes);
 	fView->addRow(m_cursorOn);
 	fView->addRow(m_hoverOn);
-	fPlanes->addRow("Uhol normál:", m_angle);
-	fPlanes->addRow("Vzdialenosť od roviny:", m_dist);
-	fPlanes->addRow("Max. dosah:", m_range);
-	fPlanes->addRow(m_mergeAuto);
+	fPlanes->addRow("Max. dosah roviny:", m_range);
+	fPlanes->addRow("Lomená hrana, krok merania:", m_stepLen);
+	m_precisionRow = rowBox({label("Bod patrí rovine do:"), m_dist, label("a"), m_angle});
 
 	m_cursorLine1 = hint(" ");
 	m_cursorLine2 = hint(" ");
@@ -829,7 +851,9 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	auto* v = new QVBoxLayout(m_content);
 	v->setContentsMargins(8, 8, 8, 8);
 	v->setSpacing(6);
-	auto* head = win::head(windowTitle(), [this]() { openSettings(); }, QString::fromUtf8("Presnosť, čo sa uloží, terén, 3D kurzor. Bežne ich netreba meniť."));
+	auto* head = win::head(
+	    windowTitle(), [this]() { openSettings(); }, QString::fromUtf8("Profil zákazky, terén, 3D kurzor, podrobnosti výpočtu. Bežne ich netreba meniť."),
+	    [this]() { stop(true); }, QString::fromUtf8("Ukončí nástroj. Hotové výsledky ostanú, rozpracované sa zahodí."));
 	m_title = head->findChild<QLabel*>();
 	v->addWidget(head);
 	v->addWidget(m_modeRow);
@@ -840,11 +864,16 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	v->addWidget(m_edgePanel);
 	v->addWidget(m_framePanel);
 	v->addWidget(m_planPanel);
+	v->addWidget(m_roomPanel);
+	v->addWidget(m_openPanel);
 	v->addWidget(m_devPanel);
 	v->addWidget(m_tracePanel);
 	v->addWidget(m_sectionPanel);
 	v->addWidget(m_spotPanel);
 	v->addWidget(m_pipePanel);
+	v->addWidget(m_shapePanel);
+	v->addWidget(m_precisionRow);
+	v->addWidget(m_terrainOn);
 
 	// ---- what to do now
 	m_info = new win::InfoBox;
@@ -854,7 +883,6 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	v->addWidget(m_info);
 	v->addWidget(m_groundInfo);
 	v->addWidget(m_selPanel);
-	v->addWidget(m_shapePanel);
 
 	// ---- the actions
 	v->addWidget(win::line());
@@ -866,27 +894,20 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		m_btnUndo->setToolTip(QString::fromUtf8("Vráti posledný krok; keď nie je nič rozpracované, odstráni posledný výsledok (Backspace)"));
 		m_btnDrop = new QPushButton(QString::fromUtf8("Zahodiť (Esc)"));
 		m_btnDrop->setToolTip(QString::fromUtf8("Zabudne vybrané roviny / rozpracovanú líniu a začne od začiatku. Hotové výsledky ostanú."));
-		a->addWidget(m_btnMain, 1);
 		a->addWidget(m_btnUndo);
 		a->addWidget(m_btnDrop);
-		a->addStretch(0); // without the main action the two stay at the left
-		v->addLayout(a);
-		auto* b = new QHBoxLayout;
 		m_btnPause = new QPushButton(QString::fromUtf8("Pauza (medzerník)"));
 		m_btnPause->setToolTip(QString::fromUtf8("Kliky do mračna nič nevyberajú – dá sa voľne otáčať a dvojklikom meniť stred otáčania."));
-		auto* btnDone = new QPushButton(QString::fromUtf8("Zavrieť"));
-		btnDone->setToolTip(QString::fromUtf8("Zavrie nástroj. Hotové výsledky ostanú, rozpracované sa zahodí."));
-		b->addWidget(m_btnPause);
-		b->addStretch();
-		b->addWidget(btnDone);
-		v->addLayout(b);
-		for (QPushButton* q : {m_btnMain, m_btnUndo, m_btnDrop, m_btnPause, btnDone})
+		a->addWidget(m_btnPause);
+		a->addStretch(0); // without the main action the others stay at the left
+		v->addWidget(m_btnMain);
+		v->addLayout(a);
+		for (QPushButton* q : {m_btnMain, m_btnUndo, m_btnDrop, m_btnPause})
 			quiet(q);
 		connect(m_btnMain, &QPushButton::clicked, this, &EdgeTool::mainAction);
 		connect(m_btnUndo, &QPushButton::clicked, this, [this]() { onShortcut(Qt::Key_Backspace); });
 		connect(m_btnDrop, &QPushButton::clicked, this, [this]() { onShortcut(Qt::Key_Escape); });
 		connect(m_btnPause, &QPushButton::clicked, this, [this]() { setPaused(!m_paused); });
-		connect(btnDone, &QPushButton::clicked, this, [this]() { stop(true); });
 	}
 
 	// ---- what the tool has made
@@ -930,9 +951,10 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	});
 	connect(m_groundValue, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { applyGroundSource(); });
 	auto updateMode = [this]() {
-		m_tol->setEnabled(m_modeTraced->isChecked());
-		m_stepLen->setEnabled(m_modeTraced->isChecked());
 		m_cornerNew->setEnabled(!m_modeTraced->isChecked());
+		if (m_shapePanel)
+			updatePanels();
+		fitPanel();
 	};
 	connect(m_modeTraced, &QToolButton::toggled, this, updateMode);
 	connect(m_modeTraced, &QToolButton::toggled, this, [this](bool) {
@@ -979,7 +1001,9 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 		m_trPresetRow->setVisible(what == 4);
 		m_trVecRow->setVisible(what == 5);
 		m_trPickRow->setVisible(what != 4 && what != 5);
-		m_trPaint->setEnabled(what == 0 || what == 2);
+		m_trPaint->setVisible(what == 0 || what == 2);
+		if (QWidget* l = static_cast<QFormLayout*>(m_trOutBox->layout())->labelForField(m_trPaint))
+			l->setVisible(what == 0 || what == 2);
 		m_trDash->setEnabled(what == 0 || what == 2);
 		static const char* info[] = {
 		    "2 kliky na línii: v oboch bodoch sa nájde roh plôch, pruh farby alebo prechod intenzity a ten sa sleduje.",
@@ -1066,12 +1090,16 @@ EdgeTool::EdgeTool(ccMainAppInterface* app, QWidget* parent)
 	}
 
 	// a long name (of a saved profile) must not make the window wider
-	for (QComboBox* c : {m_trWhat, m_trPreset, m_trVec, m_secMode, m_pipeShape, m_beamSize})
+	for (QComboBox* c : {m_trWhat, m_trPreset, m_trVec, m_trShape, m_secMode, m_pipeShape, m_beamSize, m_frameBottom})
 	{
 		c->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
 		c->setMinimumContentsLength(12);
 		c->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 	}
+	// the keyboard belongs to the tool (space = pause)
+	for (QCheckBox* c : {m_split, m_keepFirst, m_showPlanes, m_mergeAuto, m_cornerNew, m_clickOrder, m_frameEstimated, m_roomCeiling, m_spotFromGround,
+	                     m_terrainOn, m_pipeArms, m_pipeWires, m_beamTwo})
+		c->setFocusPolicy(Qt::NoFocus);
 	m_defaults = win::snapshot(m_settingsDlg, false);
 	loadSettings();
 	updateMode();
@@ -1477,16 +1505,25 @@ void EdgeTool::updatePanels()
 {
 	const int t = currentTool();
 	// straight / traced also decides whether the bottom of an outline follows the terrain or only joins its corners
-	m_edgePanel->setVisible(t == T_EDGE || (t == T_SHAPE && exterior()));
+	const bool straightOrTraced = t == T_EDGE || (t == T_SHAPE && exterior());
+	m_edgePanel->setVisible(t == T_EDGE || t == T_SHAPE);
+	m_straightRow->setVisible(straightOrTraced);
+	m_tolRow->setVisible(straightOrTraced && m_modeTraced->isChecked());
+	m_splitRow->setVisible(t == T_EDGE);
 	m_cornerNew->setVisible(t == T_EDGE);
-	m_shapePanel->setVisible(t == T_SHAPE && m_objManual->isChecked());
+	m_keepFirst->setText(QString::fromUtf8(t == T_SHAPE ? "Ponechať podlahu a strop pre ďalší útvar" : "Ponechať prvú rovinu pre ďalšiu hranu"));
+	m_shapePanel->setVisible(t == T_SHAPE);
+	m_roomPanel->setVisible(t == T_ROOM);
+	m_openPanel->setVisible(t == T_OPEN);
+	m_precisionRow->setVisible(m_family == F_PLANES || m_family == F_DEV);
+	m_terrainOn->setVisible(m_family == F_PLANES && exterior());
 	m_framePanel->setVisible(t == T_FRAME);
 	m_planPanel->setVisible(t == T_PLAN);
 	m_devPanel->setVisible(t == T_DEV);
 	m_tracePanel->setVisible(t == T_TRACE);
 	m_sectionPanel->setVisible(t == T_SECTION);
 	m_spotPanel->setVisible(t == T_SPOT);
-	m_pipePanel->setVisible(t == T_POLE || t == T_BEAM);
+	m_pipePanel->setVisible(t == T_PIPE || t == T_POLE || t == T_BEAM);
 	if (auto* pf = qobject_cast<QFormLayout*>(m_pipePanel->layout()))
 	{
 		// poles: their shape; beams: the size and 2 clicks
@@ -1496,6 +1533,8 @@ void EdgeTool::updatePanels()
 				l->setVisible(on);
 		};
 		show(m_pipeShape, t == T_POLE);
+		show(m_pipeArms, t == T_POLE);
+		show(m_pipeWires, t == T_POLE);
 		show(m_beamSize, t == T_BEAM);
 		show(m_beamDims, t == T_BEAM && m_beamSize->currentIndex() == 1);
 		show(m_beamTwo, t == T_BEAM);
@@ -1508,6 +1547,7 @@ void EdgeTool::updatePanels()
 	m_btnRemove->setVisible(list);
 	m_selTitle->setText(t == T_FRAME || t == T_ROOM ? QString::fromUtf8("Vybrané steny") : QString::fromUtf8("Vybrané roviny"));
 	m_mergeNext->setVisible(t == T_FRAME || t == T_EDGE || t == T_SHAPE || t == T_OPEN || t == T_DEV);
+	m_mergeAuto->setVisible(t == T_EDGE || t == T_SHAPE || t == T_DEV); // the others always do it
 	m_mergeNext->setChecked(false);
 	m_groundInfo->setVisible((m_family == F_PLANES && exterior()) || t == T_SPOT);
 	m_btnFragments->setVisible(m_family == F_LINES);
@@ -1616,12 +1656,9 @@ void EdgeTool::openSettings()
 	const int t = currentTool();
 	const bool planes = m_family == F_PLANES || m_family == F_DEV;
 	const std::vector<std::pair<int, bool>> pages = {{P_PLANES, planes},
-	                                                 {P_EDGE, t == T_EDGE || t == T_SHAPE},
-	                                                 {P_FRAME, t == T_FRAME},
-	                                                 {P_ROOM, t == T_ROOM || t == T_OPEN || t == T_PLAN},
 	                                                 {P_TRACE, t == T_TRACE},
 	                                                 {P_TRACE_OUT, t == T_TRACE},
-	                                                 {P_SECTION, t == T_SECTION || t == T_SPOT},
+	                                                 {P_SPOT, t == T_SPOT},
 	                                                 {P_WIRE, t == T_WIRE || t == T_SIGN},
 	                                                 {P_PIPE, m_family == F_PIPES},
 	                                                 {P_CLOUD, true},
@@ -1630,7 +1667,7 @@ void EdgeTool::openSettings()
 	for (const auto& p : pages)
 	{
 		m_settingsDlg->showPage(p.first, p.second);
-		if (p.second && (first < 0 || (first == P_PLANES && p.first < P_CLOUD)))
+		if (p.second && first < 0)
 			first = p.first;
 	}
 	m_settingsDlg->selectPage(first);
@@ -1648,7 +1685,6 @@ void EdgeTool::openSettings()
 	}
 	else
 		before();
-	m_shapePanel->setVisible(t == T_SHAPE && m_objManual->isChecked());
 	fitPanel();
 }
 

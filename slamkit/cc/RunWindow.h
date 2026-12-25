@@ -1,6 +1,6 @@
 #pragma once
 // slamkit: window of the tools that are set up and run (normals, terrain, intensity): head, cloud,
-// the few choices of every run, what is missing or what came out, Spustiť / Zavrieť. It stays open in
+// the few choices of every run, what is missing or what came out, Spustiť; Ukončiť is in the head. It stays open in
 // the corner of the 3D view and blocks nothing, so the clouds are kept by their unique IDs and
 // looked up again before every use. No class here needs moc.
 

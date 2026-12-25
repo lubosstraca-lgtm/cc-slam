@@ -35,7 +35,8 @@ strany, takže znížený obrubník pri vjazde sa sleduje ďalej, ale rovina za 
 
 **Okno** (všetky tri nástroje V2 rovnako): hore je len to, čo treba pri práci – pri vedení *Nájsť všetky vodiče*,
 režim **Auto / Poloauto / Manuál / Úpravy** (Poloauto = doterajšie *Krokovanie* šípkami, klávesy A / K / M / U ostali)
-a *Pri krížení*. Pod textom s aktuálnym stavom sú tlačidlá len na to, čo sa práve dá urobiť, každé aj so svojím
+a *Pri krížení*. Priamo v paneli je aj to, čo sa často mení: *Najkratší vodič*, *Preklenúť medzery do*, *oboma smermi*, čo sa k vodiču
+uloží (nosné lano, vešiaky, stĺpy) a ako sa čiara uloží s jej toleranciou. Pod textom s aktuálnym stavom sú tlačidlá len na to, čo sa práve dá urobiť, každé aj so svojím
 klávesom: krok ďalej / späť, druhý koniec, vetvy pri krížení (s farbou ako v náhľade), úpravy vrcholu, úpravy vodiča pri
 hľadaní všetkých. Všetko ostatné je v okne **Nastavenia…** (Sledovanie, Hľadanie všetkých, Čo sa uloží, Vlastnosti
 mračna; *Predvolené hodnoty*). Tabuľka a CSV vodičov sú v časti *Merania*, ktorá sa rozbalí kliknutím.
@@ -73,7 +74,7 @@ objekt so všetkými stanicami sa už neukladá, dá sa zapnúť v Nastaveniach.
 | **Enter** | uloží všetky (TROLEJ, NOSNE_LANO, POMOCNE_LANO, VEDENIE + vešiaky, stĺpy, merania troleja a vodičov) |
 | **Esc** | zruší výber, potom dvakrát = zahodí všetky |
 
-V Nastaveniach: *Najkratší vodič* (10 m) vynechá krátke kusy, *Od výšky nad terénom* (3,5 m) je výška, od ktorej sa hľadá.
+*Najkratší vodič* (10 m, v paneli) vynechá krátke kusy, *Od výšky nad terénom* (3,5 m, v Nastaveniach) je výška, od ktorej sa hľadá.
 
 **Pri krížení** (výber v paneli):
 - **Prejsť samo, opýtať sa pri neistote (nové)** – smer sa určuje z posledných 8 m vodiča (priamka v pôdoryse, parabola vo výške), preto ho
