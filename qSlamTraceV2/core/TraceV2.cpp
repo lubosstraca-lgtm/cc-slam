@@ -2254,16 +2254,18 @@ std::vector<double> packGroups(const VecFit& f)
 {
 	std::vector<double> e(f.gx);
 	e.insert(e.end(), f.gy.begin(), f.gy.end());
+	e.push_back(f.rot);
 	return e;
 }
 VecFit unpackGroups(const std::vector<double>& e, size_t nG)
 {
 	VecFit f;
 	f.ok = true;
-	if (e.size() == 2 * nG)
+	if (e.size() == 2 * nG + 1)
 	{
 		f.gx.assign(e.begin(), e.begin() + std::ptrdiff_t(nG));
-		f.gy.assign(e.begin() + std::ptrdiff_t(nG), e.end());
+		f.gy.assign(e.begin() + std::ptrdiff_t(nG), e.end() - 1);
+		f.rot = e.back();
 	}
 	else
 		f.gx.assign(nG, 0.0), f.gy.assign(nG, 0.0);
@@ -2283,17 +2285,24 @@ double profileSharpness(const std::vector<edgecore::SectionPt>& pts, const VecPr
 		Pl.groups[k].dxMin = Pl.groups[k].dxMax = gx;
 		Pl.groups[k].dyMin = Pl.groups[k].dyMax = gy;
 	}
-	double other = 0;
+	Pl.tiltMin = Pl.tiltMax = f.rot;
+	double other = 0, otherCost = 1e300;
+	const double own = edgecore::fitVecProfile(pts, Pl, f, 0.0, 0.0, tol, false).cost;
 	for (int sg : {-1, 1})
 	{
 		VecFit g = f;
 		g.da = f.da + sg * d;
 		const VecFit h = edgecore::fitVecProfile(pts, Pl, g, 0.0, 0.03, tol, false);
 		if (h.ok)
-			other = std::max(other, h.coverage);
+			other = std::max(other, h.coverage), otherCost = std::min(otherCost, h.cost);
 	}
 	const double rmsOk = std::clamp(1.5 - f.rms / tol, 0.0, 1.0); // a loose fit is less sure
-	return rmsOk * std::clamp((f.coverage - other) / std::max(0.05, 1.0 - other), 0.0, 1.0);
+	// a low step (a kerb of 2 - 5 cm) hardly changes what is covered, but the points then lie worse
+	double y0 = 1e300, y1 = -1e300;
+	for (const auto& q : edgecore::vecApply(P, f))
+		y0 = std::min(y0, q[1]), y1 = std::max(y1, q[1]);
+	const double low = !P.partial && y1 - y0 < 0.07 && otherCost < 1e299 && otherCost > 0 ? std::clamp(1.0 - own / otherCost, 0.0, 1.0) : 0.0;
+	return rmsOk * std::max(0.7 * low, std::clamp((f.coverage - other) / std::max(0.05, 1.0 - other), 0.0, 1.0));
 }
 
 Match fitAt(const PointSource& src, const VecProfile& P, const VecFit& prev, const Vertex& c, const Vertex& dir, double gate, double minCov, double slab, double tol)
@@ -2302,7 +2311,11 @@ Match fitAt(const PointSource& src, const VecProfile& P, const VecFit& prev, con
 	const double half = P.extent() + gate + 0.08;
 	// a sparse cloud: a thicker slice until the profile has enough points along it
 	std::vector<edgecore::SectionPt> pts = edgecore::sectionPoints(src, c, dir, half, slab);
-	const size_t want = size_t(std::max(40.0, 2.0 * (P.extent() + 0.1) / 0.01));
+	double size = 0; // (two rails: what is of them, not the space between)
+	for (size_t k = 0; k < P.segments(); ++k)
+		if (!P.v[k].gap)
+			size += std::hypot(P.v[(k + 1) % P.v.size()].x - P.v[k].x, P.v[(k + 1) % P.v.size()].y - P.v[k].y);
+	const size_t want = size_t(std::max(40.0, 2.0 * (std::min(size, P.extent()) + 0.1) / 0.01));
 	for (double s2 = 2 * slab; pts.size() < want && s2 <= 0.12 + 1e-9; s2 *= 2)
 		pts = edgecore::sectionPoints(src, c, dir, half, s2);
 	M.points = pts.size();
@@ -2317,6 +2330,8 @@ Match fitAt(const PointSource& src, const VecProfile& P, const VecFit& prev, con
 	if (!f.ok)
 		return M;
 	M.conf = float(f.coverage);
+	if (P.partial) // measured against what was seen at the clicks: less than ~60 % of it is something else
+		M.conf = float(std::max(0.0, 1.0 - 1.45 * (1.0 - f.coverage)));
 	M.sharp = float(profileSharpness(pts, P, f, tol));
 	M.da = f.da, M.db = f.db;
 	M.extra = packGroups(f);
@@ -2333,7 +2348,20 @@ void buildSections(ProfileResult& R, const VecProfile& P)
 	R.length = 0;
 	for (size_t k = 0; k < R.st.size(); ++k)
 	{
-		const size_t k0 = k == 0 ? 0 : k - 1, k1 = std::min(R.st.size() - 1, k + 1);
+		size_t k0 = k == 0 ? 0 : k - 1, k1 = std::min(R.st.size() - 1, k + 1);
+		// neighbours a few centimetres away (an end found by halving) say little about the direction: up to
+		// 0.4 m each way, as long as the line does not turn there
+		{
+			const Vertex u = unit(sub(R.st[k1].pos, R.st[k0].pos));
+			auto on = [&](size_t i, size_t j) {
+				const Vertex w = sub(R.st[j].pos, R.st[i].pos);
+				return R.st[i].piece == R.st[j].piece && (norm(w) < 0.06 || norm(sub(R.st[k1].pos, R.st[k0].pos)) < 0.06 || dot(unit(w), u) > 0.9);
+			};
+			while (k0 > 0 && norm(sub(R.st[k].pos, R.st[k0].pos)) < 0.4 && on(k0 - 1, k0))
+				--k0;
+			while (k1 + 1 < R.st.size() && norm(sub(R.st[k].pos, R.st[k1].pos)) < 0.4 && on(k1, k1 + 1))
+				++k1;
+		}
 		Vertex d = R.st.size() > 1 && R.st[k0].piece == R.st[k1].piece ? sub(R.st[k1].pos, R.st[k0].pos) : R.st[k].dir;
 		if (norm(d) < 1e-6)
 			d = R.st[k].dir;
@@ -2356,6 +2384,219 @@ void buildSections(ProfileResult& R, const VecProfile& P)
 }
 } // namespace
 
+namespace
+{
+//! where on the profile a click may have landed: its vertices and points every ~15 cm between them
+//! (profile coordinates, with the shape of `f`), none closer than 6 cm to another one
+std::vector<std::array<double, 2>> clickPoints(const VecProfile& P, VecFit f)
+{
+	f.da = f.db = 0;
+	const auto V = edgecore::vecApply(P, f);
+	std::vector<std::array<double, 2>> out;
+	auto put = [&](double x, double y) {
+		for (const auto& q : out)
+			if (std::hypot(q[0] - x, q[1] - y) < 0.06)
+				return;
+		out.push_back({x, y});
+	};
+	for (size_t k = 0; k < V.size(); ++k)
+	{
+		const bool before = (k > 0 || P.closed) && !P.v[k ? k - 1 : V.size() - 1].gap, after = (k + 1 < V.size() || P.closed) && !P.v[k].gap;
+		if (before || after) // (the axis of a track is no place to click on)
+			put(V[k][0], V[k][1]);
+	}
+	for (size_t k = 0; k < P.segments(); ++k)
+	{
+		const auto &p = V[k], &q = V[(k + 1) % V.size()];
+		const int n = P.v[k].gap ? 1 : std::max(1, int(std::ceil(std::hypot(q[0] - p[0], q[1] - p[1]) / 0.15)));
+		for (int i = 1; i < n; ++i)
+			put(p[0] + (q[0] - p[0]) * i / n, p[1] + (q[1] - p[1]) * i / n);
+	}
+	return out;
+}
+
+//! how far from a click on the profile its other points may be
+double reachOf(const VecProfile& P)
+{
+	double x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+	for (const auto& q : P.v)
+		x0 = std::min(x0, q.x), x1 = std::max(x1, q.x), y0 = std::min(y0, q.y), y1 = std::max(y1, q.y);
+	double g = 0;
+	for (const auto& q : P.groups)
+		g = std::max({g, std::fabs(q.dxMin), std::fabs(q.dxMax), std::fabs(q.dyMin), std::fabs(q.dyMax)});
+	return std::max(x1 - x0, y1 - y0) + g;
+}
+
+bool symmetric(const VecProfile& P)
+{
+	if (!P.groups.empty())
+		return false;
+	for (const auto& q : P.v)
+	{
+		bool has = false;
+		for (const auto& r : P.v)
+			has = has || (std::fabs(q.x + r.x) < 1e-4 && std::fabs(q.y - r.y) < 1e-4);
+		if (!has)
+			return false;
+	}
+	return true;
+}
+
+//! of the parts of the profile (split at its gaps: the two rails) the one least seen
+double leastPart(const std::vector<edgecore::SectionPt>& pts, const VecProfile& P, const VecFit& f, double tol)
+{
+	const auto s = edgecore::vecSegmentsSeen(pts, P, f, tol);
+	double least = 1, seen = 0, len = 0;
+	for (size_t k = 0; k <= P.segments(); ++k)
+	{
+		if (k == P.segments() || P.v[k].gap)
+		{
+			if (len > 0)
+				least = std::min(least, seen / len);
+			seen = len = 0;
+			continue;
+		}
+		const auto &p = P.v[k], &q = P.v[(k + 1) % P.v.size()];
+		const double L = std::hypot(q.x - p.x, q.y - p.y);
+		seen += s[k] * L, len += L;
+	}
+	return least;
+}
+
+struct Placed
+{
+	bool ok = false;
+	VecProfile P;
+	VecFit fit;
+	bool mirrored = false;
+	double score = -1;
+};
+//! the profile put onto a section round a click: the click may be anywhere on the object, the profile
+//! either way round; `search`: how far from the click the profile's origin is also looked for
+Placed placeProfile(const std::vector<edgecore::SectionPt>& pts, const VecProfile& Pin, double search, bool allowMirror, double tol)
+{
+	Placed best;
+	// the rough places are tried with a part of the points
+	std::vector<edgecore::SectionPt> few;
+	{
+		const double reach = reachOf(Pin) + 0.2;
+		for (const auto& q : pts)
+			if (std::fabs(q.a) < reach && std::fabs(q.b) < reach)
+				few.push_back(q);
+		const size_t want = Pin.empty.empty() ? 700 : 3000; // (small shapes: few points on them anyway)
+		if (few.size() > want)
+		{
+			std::vector<edgecore::SectionPt> t;
+			for (double k = 0; k < double(few.size()); k += double(few.size()) / double(want))
+				t.push_back(few[size_t(k)]);
+			few.swap(t);
+		}
+	}
+	const double minShare = !Pin.empty.empty() ? 0.5 : Pin.partial ? 0.28 : 0.3;
+	const bool gaps = std::any_of(Pin.v.begin(), Pin.v.end(), [](const edgecore::VecVertex& q) { return q.gap; });
+	for (int m = 0; m < (allowMirror && !symmetric(Pin) ? 2 : 1); ++m)
+	{
+		const VecProfile Q = m ? Pin.mirrored() : Pin;
+		std::vector<VecFit> cand;
+		cand.push_back(edgecore::fitVecProfile(pts, Q, VecFit{}, search, search, tol, search > 0.08));
+		if (search > 0.08)
+		{
+			std::vector<VecFit> rough;
+			for (const auto& c : clickPoints(Q, VecFit{}))
+			{
+				if (std::hypot(c[0], c[1]) < 0.15)
+					continue; // the search round the origin covers it
+				VecFit f0;
+				f0.da = -c[0], f0.db = -c[1];
+				const VecFit f = edgecore::fitVecProfile(few, Q, f0, 0.12, 0.12, tol, true);
+				if (f.ok && f.coverage >= minShare)
+					rough.push_back(f);
+			}
+			if (!Q.empty.empty())
+			{
+				// a small shape in the middle of rough ground (a rail; the click perhaps on its web or foot):
+				// the best place in a wide window is easily a piece of the ground, so many narrow ones,
+				// round every part of the profile
+				std::vector<std::array<double, 2>> parts;
+				for (const auto& c : clickPoints(Q, VecFit{}))
+					if (std::none_of(parts.begin(), parts.end(), [&](const auto& q) { return std::hypot(q[0] - c[0], q[1] - c[1]) < 0.15; }))
+						parts.push_back(c);
+				for (const auto& c : parts)
+					for (double da = -search + 0.06; da <= search; da += 0.12)
+						for (double db = -0.06; db <= search; db += 0.12)
+						{
+							VecFit f0;
+							f0.da = da - c[0], f0.db = db - c[1];
+							const VecFit f = edgecore::fitVecProfile(few, Q, f0, 0.06, 0.06, tol, true);
+							if (f.ok && f.coverage >= minShare)
+								rough.push_back(f);
+						}
+			}
+			std::sort(rough.begin(), rough.end(), [](const VecFit& a, const VecFit& b) { return a.coverage > b.coverage; });
+			std::vector<VecFit> tried;
+			for (size_t k = 0; k < rough.size() && tried.size() < 4; ++k)
+			{
+				const VecFit& r = rough[k];
+				if (std::any_of(tried.begin(), tried.end(), [&](const VecFit& q) { return std::hypot(q.da - r.da, q.db - r.db) < 0.01 && std::fabs(q.rot - r.rot) < 0.01 && q.gx == r.gx && q.gy == r.gy; }))
+					continue;
+				tried.push_back(r);
+				cand.push_back(edgecore::fitVecProfile(pts, Q, r, 0.03, 0.03, tol, false));
+			}
+		}
+		for (const VecFit& f : cand)
+		{
+			if (!f.ok)
+				continue;
+			const double sh = profileSharpness(pts, Q, f, tol);
+			double cov = f.coverage;
+			if (gaps) // both rails have to be there, not one of them and some ballast
+				cov = std::min(cov, 1.3 * leastPart(pts, Q, f, tol));
+			// (a shape alike from both sides: the side seen is the one with the origin)
+			const double score = cov * (0.3 + sh) + 0.01 * edgecore::vecSegmentsSeen(pts, Q, f, tol).front();
+			if (cov >= minShare && sh >= 0.2 && score > best.score)
+				best.score = score, best.fit = f, best.P = Q, best.mirrored = m == 1, best.ok = true;
+		}
+	}
+	return best;
+}
+
+//! a profile normally seen only in part: what is not seen at the clicks is not asked for on the way
+//! (`fits`: the sections at the clicks and the profile in them); false = too little of it is seen
+bool learnSeen(VecProfile& P, const std::vector<std::pair<std::vector<edgecore::SectionPt>, VecFit>>& fits, double tol)
+{
+	P.unseen.clear();
+	P.expect = 1;
+	if (!P.partial)
+		return true;
+	const size_t n = P.segments();
+	std::vector<double> share(n, 0.0);
+	for (const auto& [pts, f] : fits)
+	{
+		const auto s = edgecore::vecSegmentsSeen(pts, P, f, tol);
+		for (size_t k = 0; k < n; ++k)
+			share[k] = std::max(share[k], s[k]);
+	}
+	P.unseen.assign(n, 0);
+	double seenLen = 0, len = 0, asked = 0;
+	for (size_t k = 0; k < n; ++k)
+	{
+		if (P.v[k].gap)
+			continue;
+		const auto &p = P.v[k], &q = P.v[(k + 1) % P.v.size()];
+		const double L = std::hypot(q.x - p.x, q.y - p.y);
+		len += L;
+		if (share[k] < 0.5)
+			P.unseen[k] = 1;
+		else
+			asked += L, seenLen += share[k] * L;
+	}
+	if (asked < 0.05 || seenLen < 0.38 * len)
+		return false;
+	P.expect = std::clamp(seenLen / asked, 0.5, 1.0);
+	return true;
+}
+} // namespace
+
 ProfileResult traceProfile(const PointSource& src, const VecProfile& Pin, const Vertex& a, const Vertex& b, const Params& p, double tol, double placeSearch, bool allowMirror)
 {
 	ProfileResult R;
@@ -2370,54 +2611,123 @@ ProfileResult traceProfile(const PointSource& src, const VecProfile& Pin, const 
 		R.error = "clicks too close";
 		return R;
 	}
-	const Vertex dir = unit(ab);
+	Vertex dir = unit(ab);
 	const double slab = p.slab > 0 ? p.slab : 0.03;
 	const size_t nG = Pin.groups.size();
+	const bool anywhere = placeSearch > 0.08; // rough clicks: each of them anywhere on the object
+	if (anywhere && std::fabs(dir[2]) > 0.15)
+	{
+		dir[2] = 0; // one click low on the object, the other one high
+		if (norm(dir) < 0.3)
+		{
+			R.error = "clicks too close";
+			return R;
+		}
+		dir = unit(dir);
+	}
 	// placement at b: as drawn or mirrored, whichever fits better
 	VecProfile P = Pin;
 	VecFit best;
+	Vertex oa0 = a, ob = b; // the profile's origin at both clicks
 	{
-		const double half = Pin.extent() + placeSearch + 0.1;
-		const auto pts = edgecore::sectionPoints(src, b, dir, half, 0.06);
+		const double half = std::max(Pin.extent(), anywhere ? reachOf(Pin) : 0.0) + placeSearch + 0.1;
+		auto pts = edgecore::sectionPoints(src, b, dir, half, 0.06);
 		if (pts.size() < 20)
 		{
 			R.error = "no points";
 			return R;
 		}
-		double bestScore = -1;
-		for (int m = 0; m < (allowMirror ? 2 : 1); ++m)
+		Placed B = placeProfile(pts, Pin, placeSearch, allowMirror, tol);
+		if (!B.ok || (!Pin.partial && B.fit.coverage < p.minConf))
 		{
-			const VecProfile Q = m ? Pin.mirrored() : Pin;
-			const VecFit f = edgecore::fitVecProfile(pts, Q, VecFit{}, placeSearch, placeSearch, tol, placeSearch > 0.08);
-			if (!f.ok)
-				continue;
-			const double sh = profileSharpness(pts, Q, f, tol);
-			const double score = f.coverage * (0.3 + sh);
-			if (sh >= 0.2 && score > bestScore)
-				bestScore = score, best = f, P = Q, R.mirrored = m == 1;
-		}
-		R.placeCoverage = best.coverage;
-		if (bestScore < 0 || !best.ok || best.coverage < p.minConf)
-		{
+			R.placeCoverage = B.fit.coverage;
 			R.error = "not found";
 			return R;
 		}
+		P = B.P, best = B.fit, R.mirrored = B.mirrored;
+		auto originOf = [&](const Vertex& c, const VecFit& f) {
+			Vertex h, v;
+			edgecore::sectionFrame(dir, h, v);
+			return add(c, add(mul(h, f.da), mul(v, f.db)));
+		};
+		ob = originOf(b, best);
+		oa0 = originOf(a, best);
+		std::vector<std::pair<std::vector<edgecore::SectionPt>, VecFit>> at{{pts, best}};
+		VecFit firstA;
+		if (anywhere)
+		{
+			// the first click may be on another part of the object than the second one: placed there too, the
+			// direction is then the one between the two origins
+			auto pa = edgecore::sectionPoints(src, a, dir, half, 0.06);
+			const Placed A = pa.size() >= 20 ? placeProfile(pa, P, placeSearch, false, tol) : Placed{};
+			if (A.ok && A.fit.coverage >= 0.6 * best.coverage)
+			{
+				const Vertex qa = originOf(a, A.fit), d = sub(ob, qa);
+				const Vertex dn = unit(d);
+				if (norm(d) > 0.08 && dot(dn, dir) > std::cos(40.0 * kPi / 180.0) && std::fabs(dn[2]) < 0.25)
+				{
+					dir = dn, oa0 = qa;
+					// both again in sections across the true direction
+					auto again = [&](Vertex& o, VecFit f, std::vector<edgecore::SectionPt>& q) {
+						f.da = f.db = 0;
+						q = edgecore::sectionPoints(src, o, dir, half, std::max(slab, 0.03));
+						const VecFit g = edgecore::fitVecProfile(q, P, f, 0.05, 0.05, tol, false);
+						if (!g.ok)
+							return f;
+						o = originOf(o, g);
+						return g;
+					};
+					const VecFit fa = again(oa0, A.fit, pa);
+					best = again(ob, best, pts);
+					// (the shift is in the origins now, the sections are round the old ones)
+					at = {{pts, best}, {pa, fa}};
+					firstA = fa;
+				}
+			}
+		}
+		R.placeCoverage = best.coverage;
+		// what is seen here - then the fit again without the rest, which pulled it aside
+		for (int k = 0; k < (Pin.partial ? 3 : 1); ++k)
+		{
+			if (!learnSeen(P, at, tol))
+			{
+				R.error = "not found";
+				return R;
+			}
+			if (k == 2 || !Pin.partial)
+				break;
+			for (auto& [q, f] : at)
+			{
+				VecProfile whole = P;
+				whole.expect = 1;
+				const VecFit g = edgecore::fitVecProfile(q, whole, f, 0.03, 0.03, tol, false);
+				if (g.ok)
+					f = g;
+			}
+		}
+		if (Pin.partial)
+		{
+			// (the origins: moved as the fits did)
+			Vertex h, v;
+			edgecore::sectionFrame(dir, h, v);
+			const VecFit& nb = at[0].second;
+			ob = add(ob, add(mul(h, nb.da - best.da), mul(v, nb.db - best.db)));
+			const VecFit& na = at.back().second;
+			if (at.size() == 2)
+				oa0 = add(oa0, add(mul(h, na.da - firstA.da), mul(v, na.db - firstA.db)));
+			else
+				oa0 = add(oa0, add(mul(h, nb.da - best.da), mul(v, nb.db - best.db)));
+			best = nb;
+		}
 	}
 	const VecProfile Mp = P.mirrored();
-	auto toForward = [](VecFit f) {
-		f.da = -f.da;
-		for (double& g : f.gx)
-			g = -g;
-		return f;
-	};
+	auto toForward = [](const VecFit& f) { return edgecore::vecFlip(f); };
 	// the clicked stretch: stations from a to b
 	std::vector<Station> mid;
 	{
 		Vertex h, v;
 		edgecore::sectionFrame(dir, h, v);
-		const Vertex ob = add(b, add(mul(h, best.da), mul(v, best.db)));
-		const Vertex oa0 = add(a, add(mul(h, best.da), mul(v, best.db)));
-		const double L = norm(ab);
+		const double L = norm(sub(ob, oa0));
 		const int n = std::max(2, int(std::ceil(L / std::min(p.stepMax, 0.25))) + 1);
 		VecFit prev = best;
 		for (int k = 0; k < n; ++k)
@@ -2527,33 +2837,50 @@ ProfileResult extendProfile(const PointSource& src, const ProfileResult& cur, co
 	const size_t nG = P.groups.size();
 	const Station& E = atFront ? cur.st.back() : cur.st.front();
 	const Vertex endDir = atFront ? E.dir : mul(E.dir, -1);
-	const Vertex d = sub(click, E.pos);
-	Vertex dir = unit(endDir);
-	if (norm(d) > 0.3)
-	{
-		double t0, g0, t1, g1;
-		headingOf(dir, t0, g0);
-		headingOf(unit(d), t1, g1);
-		if (std::fabs(std::remainder(t1 - t0, 2 * kPi)) > 75.0 * kPi / 180.0)
-		{
-			why = "the click is not ahead of the end";
-			return R;
-		}
-		dir = unit(d);
-	}
 	// seen from the end looking outwards: at the back the profile is mirrored
 	const VecProfile Q = atFront ? P : P.mirrored();
-	auto flip = [](VecFit f) {
-		f.da = -f.da;
-		for (double& g : f.gx)
-			g = -g;
-		return f;
-	};
+	auto flip = [](const VecFit& f) { return edgecore::vecFlip(f); };
 	VecFit prev = unpackGroups(E.extra, nG);
 	if (!atFront)
 		prev = flip(prev);
 	const double slab = p.slab > 0 ? p.slab : 0.03;
-	const Match M = fitAt(src, Q, prev, click, dir, std::max(0.05, 2 * p.search), p.minConf, slab, tol);
+	// the click may be on any part of the object: the origin is where the profile then fits best
+	Match M;
+	Vertex from = click, dir = unit(endDir);
+	bool ahead = false;
+	{
+		Vertex h, v;
+		edgecore::sectionFrame(unit(endDir), h, v);
+		auto places = clickPoints(Q, prev);
+		places.insert(places.begin(), {0.0, 0.0});
+		for (size_t k = 0; k < places.size(); ++k)
+		{
+			const auto& c = places[k];
+			if (k && std::hypot(c[0], c[1]) < 0.06)
+				continue;
+			const Vertex o = add(click, add(mul(h, -c[0]), mul(v, -c[1])));
+			const Vertex d = sub(o, E.pos);
+			Vertex dd = unit(endDir);
+			if (norm(d) > 0.3)
+			{
+				double t0, g0, t1, g1;
+				headingOf(dd, t0, g0);
+				headingOf(unit(d), t1, g1);
+				if (std::fabs(std::remainder(t1 - t0, 2 * kPi)) > 75.0 * kPi / 180.0 || (k && std::fabs(g1 - g0) > 0.2))
+					continue;
+				dd = unit(d);
+			}
+			ahead = true;
+			const Match X = fitAt(src, Q, prev, o, dd, std::max(0.05, 2 * p.search), p.minConf, slab, tol);
+			if (k == 0 || (X.good && (!M.good || X.conf * X.sharp > 1.1 * M.conf * M.sharp)))
+				M = X, from = o, dir = dd;
+		}
+	}
+	if (!ahead)
+	{
+		why = "the click is not ahead of the end";
+		return R;
+	}
 	if (!M.good)
 	{
 		why = M.noPoints ? "no points at the click" : "the profile does not fit at the click";
@@ -2561,7 +2888,7 @@ ProfileResult extendProfile(const PointSource& src, const ProfileResult& cur, co
 	}
 	Vertex h, v;
 	edgecore::sectionFrame(dir, h, v);
-	const Vertex snapped = add(click, add(mul(h, M.da), mul(v, M.db)));
+	const Vertex snapped = add(from, add(mul(h, M.da), mul(v, M.db)));
 	std::vector<Vertex> hist;
 	if (atFront)
 		for (const Station& s : cur.st)
@@ -2664,12 +2991,9 @@ ProfileResult extendProfile(const PointSource& src, const ProfileResult& cur, co
 
 namespace
 {
-VecFit flipFit(VecFit f)
+VecFit flipFit(const VecFit& f)
 {
-	f.da = -f.da;
-	for (double& g : f.gx)
-		g = -g;
-	return f;
+	return edgecore::vecFlip(f);
 }
 
 SideMaker profileSides(const PointSource& src, const VecProfile& P, double tol)
@@ -3055,6 +3379,7 @@ bool profileFromSection(const std::vector<edgecore::SectionPt>& pts, const std::
 		}
 		origin = picks[order.front()];
 		out = edgecore::VecProfile();
+		out.cutEnds = true; // (the margins beyond the outer picks: the surface goes on there)
 		out.name = "z rezu";
 		for (size_t m = 0; m < V.size(); ++m)
 		{

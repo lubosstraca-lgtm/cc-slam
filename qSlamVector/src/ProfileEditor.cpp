@@ -1,5 +1,7 @@
 #include "ProfileEditor.h"
 
+#include "ProfilePresets.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -22,6 +24,7 @@
 #include <QSettings>
 #include <QSpinBox>
 #include <QSplitter>
+#include <QStandardItemModel>
 #include <QTableWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -81,6 +84,23 @@ public:
 protected:
 	QPointF toScreen(double x, double y) const { return QPointF(width() / 2.0 + (x - m_centre.x()) * m_scale, height() / 2.0 - (y - m_centre.y()) * m_scale); }
 	QPointF toWorld(const QPointF& s) const { return QPointF(m_centre.x() + (s.x() - width() / 2.0) / m_scale, m_centre.y() - (s.y() - height() / 2.0) / m_scale); }
+
+	//! the vertices joined in order, but where the profile has a gap (two rails)
+	QPainterPath outline(const std::vector<std::array<double, 2>>& V) const
+	{
+		QPainterPath path;
+		for (size_t k = 0; k < V.size(); ++k)
+		{
+			const QPointF q = toScreen(V[k][0], V[k][1]);
+			if (k == 0 || (p && k <= p->v.size() && p->v[k - 1].gap))
+				path.moveTo(q);
+			else
+				path.lineTo(q);
+		}
+		if (p && p->closed && !V.empty())
+			path.lineTo(toScreen(V[0][0], V[0][1]));
+		return path;
+	}
 
 	int vertexAt(const QPointF& s) const
 	{
@@ -151,11 +171,7 @@ protected:
 		// test fit
 		if (fitted.size() >= 2)
 		{
-			QPainterPath path(toScreen(fitted[0][0], fitted[0][1]));
-			for (size_t k = 1; k < fitted.size(); ++k)
-				path.lineTo(toScreen(fitted[k][0], fitted[k][1]));
-			if (p && p->closed)
-				path.closeSubpath();
+			const QPainterPath path = outline(fitted);
 			g.setBrush(Qt::NoBrush);
 			g.setPen(QPen(QColor(0, 170, 60), 2, Qt::DashLine));
 			g.drawPath(path);
@@ -169,11 +185,10 @@ protected:
 			return;
 		}
 		// profile
-		QPainterPath path(toScreen(p->v[0].x, p->v[0].y));
-		for (size_t k = 1; k < p->v.size(); ++k)
-			path.lineTo(toScreen(p->v[k].x, p->v[k].y));
-		if (p->closed)
-			path.closeSubpath();
+		std::vector<std::array<double, 2>> own;
+		for (const auto& q : p->v)
+			own.push_back({q.x, q.y});
+		const QPainterPath path = outline(own);
 		g.setBrush(Qt::NoBrush);
 		g.setPen(QPen(QColor(30, 90, 200), 2));
 		g.drawPath(path);
@@ -348,10 +363,113 @@ void ProfileEditor::libraryRemove(const QString& name)
 }
 
 // =====================================================================================
+// list with pictures
+
+QPixmap ProfileEditor::picture(const edgecore::VecProfile& P, const QSize& size, const QColor& color)
+{
+	const qreal dpr = 2; // sharp also on a scaled display
+	QPixmap pm(size * int(dpr));
+	pm.setDevicePixelRatio(dpr);
+	pm.fill(Qt::transparent);
+	if (P.v.size() < 2)
+		return pm;
+	double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300;
+	for (const auto& q : P.v)
+		x0 = std::min(x0, q.x), x1 = std::max(x1, q.x), y0 = std::min(y0, q.y), y1 = std::max(y1, q.y);
+	QPainter g(&pm);
+	g.setRenderHint(QPainter::Antialiasing);
+	const double m = 3, w = size.width() - 2 * m, h = size.height() - 2 * m;
+	const double sc = std::min(w / std::max(0.05, x1 - x0), h / std::max(0.05, y1 - y0));
+	std::vector<QPointF> at;
+	for (const auto& q : P.v)
+		at.push_back(QPointF(m + w / 2 + (q.x - 0.5 * (x0 + x1)) * sc, m + h / 2 - (q.y - 0.5 * (y0 + y1)) * sc));
+	// small parts far apart (two rails) would be dots: each of them drawn larger, where it is
+	for (size_t a = 0, b = 0; a < P.v.size(); a = b)
+	{
+		for (b = a + 1; b < P.v.size() && !P.v[b - 1].gap; ++b)
+			;
+		QRectF r(at[a], QSizeF(0, 0));
+		for (size_t k = a; k < b; ++k)
+			r = r.united(QRectF(at[k], QSizeF(0.01, 0.01)));
+		const double f = b - a > 1 ? std::max(1.0, 11.0 / std::max(r.width(), r.height())) : 1.0;
+		if (b - a == P.v.size())
+			break;
+		QPointF c = r.center();
+		const QPointF to(std::clamp(c.x(), m + f * r.width() / 2, m + w - f * r.width() / 2), m + h / 2);
+		for (size_t k = a; k < b; ++k)
+			at[k] = to + f * (at[k] - c);
+	}
+	QPainterPath path;
+	for (size_t k = 0; k < P.v.size(); ++k)
+		if (k == 0 || P.v[k - 1].gap)
+			path.moveTo(at[k]);
+		else
+			path.lineTo(at[k]);
+	if (P.closed)
+		path.lineTo(at[0]);
+	g.setPen(QPen(color, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+	g.drawPath(path);
+	// what becomes a line
+	g.setPen(Qt::NoPen);
+	g.setBrush(QColor(255, 140, 0));
+	for (const size_t k : P.followed())
+		g.drawEllipse(at[k], 1.8, 1.8);
+	return pm;
+}
+
+void ProfileEditor::fillList(QComboBox* box, bool ready)
+{
+	box->setIconSize(QSize(44, 26));
+	const QColor ink = box->palette().color(QPalette::Text);
+	auto heading = [box](const QString& text) {
+		box->addItem(text);
+		if (auto* M = qobject_cast<QStandardItemModel*>(box->model()))
+			if (QStandardItem* it = M->item(box->count() - 1))
+			{
+				it->setFlags(Qt::NoItemFlags);
+				QFont f = box->font();
+				f.setBold(true);
+				it->setFont(f);
+			}
+	};
+	const QStringList own = libraryNames();
+	if (!own.isEmpty() && ready)
+		heading(QString::fromUtf8("Moje profily"));
+	for (const QString& n : own)
+	{
+		edgecore::VecProfile p;
+		libraryLoad(n, p);
+		box->addItem(QIcon(picture(p, box->iconSize(), ink)), n, "own:" + n);
+	}
+	if (!ready)
+		return;
+	std::string group;
+	for (const auto& q : edgecore::profilePresets())
+	{
+		if (q.group != group)
+			heading(QString::fromStdString(q.group));
+		group = q.group;
+		box->addItem(QIcon(picture(q.P, box->iconSize(), ink)), QString::fromStdString(q.name), "preset:" + QString::fromStdString(q.id));
+		box->setItemData(box->count() - 1, QString::fromStdString(q.note), Qt::ToolTipRole);
+	}
+}
+
+bool ProfileEditor::loadKey(const QString& key, edgecore::VecProfile& p)
+{
+	if (key.startsWith("own:"))
+		return libraryLoad(key.mid(4), p);
+	const edgecore::ProfilePreset* q = key.startsWith("preset:") ? edgecore::findPreset(key.mid(7).toStdString()) : nullptr;
+	if (q)
+		p = q->P;
+	return q != nullptr;
+}
+
+// =====================================================================================
 // dialog
 
-ProfileEditor::ProfileEditor(QWidget* parent)
+ProfileEditor::ProfileEditor(QWidget* parent, bool templates)
     : QDialog(parent)
+    , m_templates(templates)
 {
 	setWindowTitle(QString::fromUtf8("Editor profilu"));
 	auto* split = new QSplitter;
@@ -368,8 +486,9 @@ ProfileEditor::ProfileEditor(QWidget* parent)
 	auto* libBox = new QGroupBox(QString::fromUtf8("Knižnica profilov"));
 	auto* lv = new QHBoxLayout(libBox);
 	m_lib = new QComboBox;
-	m_lib->addItem(QString::fromUtf8("(nový)"));
-	m_lib->addItems(libraryNames());
+	fillLibrary();
+	if (m_templates)
+		m_lib->setToolTip(QString::fromUtf8("Hotový prvok sa dá vziať ako základ: uprav ho a ulož pod vlastným názvom."));
 	auto* bSave = new QPushButton(QString::fromUtf8("Uložiť"));
 	auto* bSaveAs = new QPushButton(QString::fromUtf8("Uložiť ako…"));
 	auto* bDel = new QToolButton;
@@ -382,7 +501,7 @@ ProfileEditor::ProfileEditor(QWidget* parent)
 	sv->addWidget(libBox);
 	connect(m_lib, QOverload<int>::of(&QComboBox::activated), this, [this](int k) {
 		edgecore::VecProfile p;
-		if (k > 0 && libraryLoad(m_lib->itemText(k), p))
+		if (k > 0 && loadKey(m_lib->itemData(k).toString(), p))
 			setProfile(p);
 		else if (k == 0)
 			setProfile(edgecore::VecProfile{});
@@ -390,15 +509,16 @@ ProfileEditor::ProfileEditor(QWidget* parent)
 	auto saveAs = [this]() {
 		bool ok = false;
 		const QString n = QInputDialog::getText(this, QString::fromUtf8("Uložiť profil"), QString::fromUtf8("Názov profilu:"), QLineEdit::Normal,
-		                                        currentName().isEmpty() ? QString::fromUtf8("Obrubník") : currentName(), &ok)
+		                                        !currentName().isEmpty()                                     ? currentName()
+		                                        : m_lib->currentData().toString().startsWith("preset:") ? m_lib->currentText() + QString::fromUtf8(" – môj")
+		                                                                                                : QString::fromUtf8("Obrubník"),
+		                                        &ok)
 		                      .trimmed();
 		if (!ok || n.isEmpty())
 			return;
 		m_p.name = n.toStdString();
 		librarySave(n, m_p);
-		m_lib->clear();
-		m_lib->addItem(QString::fromUtf8("(nový)"));
-		m_lib->addItems(libraryNames());
+		fillLibrary();
 		selectName(n);
 	};
 	connect(bSaveAs, &QPushButton::clicked, this, saveAs);
@@ -448,7 +568,7 @@ ProfileEditor::ProfileEditor(QWidget* parent)
 	connect(bAdd, &QPushButton::clicked, this, [this]() {
 		edgecore::VecVertex v;
 		if (!m_p.v.empty())
-			v = m_p.v.back(), v.x += 0.05, v.follow = false;
+			v = m_p.v.back(), v.x += 0.05, v.follow = false, v.gap = false, v.name.clear();
 		m_p.v.push_back(v);
 		changed(false);
 	});
@@ -545,6 +665,8 @@ ProfileEditor::ProfileEditor(QWidget* parent)
 	connect(bMove, &QPushButton::clicked, this, [this, dx, dy]() {
 		for (auto& v : m_p.v)
 			v.x += dx->value(), v.y += dy->value();
+		for (auto& e : m_p.empty)
+			e[0] += dx->value(), e[1] += dx->value(), e[2] += dy->value(), e[3] += dy->value();
 		changed(false);
 	});
 	connect(bRot, &QPushButton::clicked, this, [this, ang]() {
@@ -554,12 +676,17 @@ ProfileEditor::ProfileEditor(QWidget* parent)
 			const double x = c * v.x - s * v.y, y = s * v.x + c * v.y;
 			v.x = x, v.y = y;
 		}
+		if (std::fabs(a) > 1e-6)
+			m_p.empty.clear(); // (upright rectangles)
 		changed(false);
 	});
 	connect(bScale, &QPushButton::clicked, this, [this, scale]() {
 		const double f = scale->value() / 100.0;
 		for (auto& v : m_p.v)
 			v.x *= f, v.y *= f;
+		for (auto& e : m_p.empty)
+			for (double& q : e)
+				q *= f;
 		changed(false);
 	});
 	connect(bMirror, &QPushButton::clicked, this, [this]() {
@@ -573,6 +700,8 @@ ProfileEditor::ProfileEditor(QWidget* parent)
 		const double ox = m_p.v[size_t(r)].x, oy = m_p.v[size_t(r)].y;
 		for (auto& v : m_p.v)
 			v.x -= ox, v.y -= oy;
+		for (auto& e : m_p.empty)
+			e[0] -= ox, e[1] -= ox, e[2] -= oy, e[3] -= oy;
 		changed(false);
 	});
 
@@ -633,13 +762,25 @@ ProfileEditor::ProfileEditor(QWidget* parent)
 
 QString ProfileEditor::currentName() const
 {
-	return m_lib->currentIndex() > 0 ? m_lib->currentText() : QString();
+	const QString key = m_lib->currentData().toString();
+	return key.startsWith("own:") ? key.mid(4) : QString(); // (a ready-made one is only a template)
+}
+
+void ProfileEditor::fillLibrary()
+{
+	m_lib->clear();
+	m_lib->addItem(QString::fromUtf8("(nový)"));
+	fillList(m_lib, m_templates);
 }
 
 void ProfileEditor::selectName(const QString& name)
 {
-	const int k = m_lib->findText(name);
-	m_lib->setCurrentIndex(std::max(0, k));
+	m_lib->setCurrentIndex(std::max(0, m_lib->findData("own:" + name)));
+}
+
+void ProfileEditor::selectPreset(const QString& id)
+{
+	m_lib->setCurrentIndex(std::max(0, m_lib->findData("preset:" + id)));
 }
 
 void ProfileEditor::setProfile(const edgecore::VecProfile& p)

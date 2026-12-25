@@ -12,6 +12,7 @@
 #include <vector>
 
 class QCheckBox;
+class QColor;
 class QComboBox;
 class QLabel;
 class QTableWidget;
@@ -20,13 +21,15 @@ class ProfileCanvas;
 class ProfileEditor : public QDialog
 {
 public:
-	explicit ProfileEditor(QWidget* parent = nullptr);
+	//! `templates`: the ready-made profiles are offered too, to start a new one from
+	explicit ProfileEditor(QWidget* parent = nullptr, bool templates = false);
 
 	void setProfile(const edgecore::VecProfile& p);
 	edgecore::VecProfile profile() const { return m_p; }
 	//! name in the library of the profile being edited (empty = not saved)
 	QString currentName() const;
 	void selectName(const QString& name);
+	void selectPreset(const QString& id);
 
 	//! section of the cloud for the background ("Zachytiť rez"): points in the section frame;
 	//! empty function = no button
@@ -38,6 +41,13 @@ public:
 	static void librarySave(const QString& name, const edgecore::VecProfile& p);
 	static void libraryRemove(const QString& name);
 
+	// ---- a list of profiles to choose from: under headings, with small pictures
+	//! own profiles (item data "own:<name>") and the ready-made ones ("preset:<id>")
+	static void fillList(QComboBox* box, bool ready);
+	//! the profile of an item of such a list
+	static bool loadKey(const QString& key, edgecore::VecProfile& p);
+	static QPixmap picture(const edgecore::VecProfile& p, const QSize& size, const QColor& color);
+
 private:
 	void toTable();
 	void fromTable();
@@ -47,6 +57,7 @@ private:
 	void transform(int what);
 	void importDxf();
 	void testFit();
+	void fillLibrary();
 
 	edgecore::VecProfile m_p;
 	std::vector<edgecore::SectionPt> m_section;
@@ -57,4 +68,5 @@ private:
 	QCheckBox* m_closed = nullptr;
 	QLabel* m_info = nullptr;
 	bool m_sync = false;
+	bool m_templates = false;
 };

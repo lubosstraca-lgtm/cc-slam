@@ -31,6 +31,44 @@ druhý medzerník pokračuje tam, kde si skončil. V textovom poli (napr. čísl
 konci posunie bod len čiastočne. Pri profile sa porovnáva napasovaný profil s tým istým profilom posunutým do
 strany, takže znížený obrubník pri vjazde sa sleduje ďalej, ale rovina za koncom obrubníka už nie.
 
+## Hotové prvky: koľajnice, zvodidlá, jersey, obrubníky (25. 12.)
+
+**Sledovať = Celý prvok (koľajnica, zvodidlo, obrubník…)** ponúka zoznam hotových profilov s obrázkami; vlastné
+profily z Editora sú v ňom navrchu. Netreba nič kresliť: vyber prvok, klikni naň dvakrát (druhý raz ďalej po ňom)
+a sleduje sa celý oboma smermi. Kliknúť sa dá kamkoľvek na prvok, nemusí to byť hrana, a na ktorúkoľvek stranu.
+Uložia sa pomenované línie (*Päta*, *Horná hrana*, *Temeno 1. koľajnice*, *Os koľaje*…), v „Uložiť“ sa dá zvoliť aj
+celý profil alebo plocha.
+
+| Skupina | Prvky | Čo sa prispôsobí |
+|---|---|---|
+| Koľajnice | koľaj 1435 mm (49E1, 60E1): obe koľajnice + os; samostatná koľajnica 49E1 (S49), 60E1 (UIC60), R65 | prevýšenie koľaje do 7° |
+| Oceľové zvodidlá | zvodnica 310 × 80 mm (profil A, B), NH4 350 × 94 mm | náklon do 8° |
+| Betónové zvodidlá | jersey 0,80 / 1,00 / 1,20 m obojstranné, 1,00 / 1,20 m jednostranné | šírka −5 až +7 cm, náklon do 5° |
+| Obrubníky | cestný 15 cm (nad cestou 2 až 18 cm), nízky (2 až 7 cm), s prídlažbou 25 cm | výška |
+| Ostatné | múrik / podmurovka, betónová žľabovka 60 cm | výška 20 až 120 cm a šírka 15 až 50 cm; hĺbka |
+
+- **Koľajnica** sa sleduje podľa hlavy (temeno a boky). Stojina a päta sú často v tieni alebo v štrku a výsledok by
+  ťahali nabok. Pri celej koľaji daj oba kliky na **tú istú** koľajnicu.
+- **Čo zo skenu nevidno** (druhá strana jersey, zadná hrana), sa dopočíta z tvaru. Nástroj to napíše a línia má v názve
+  „(dopočítané z tvaru)“. Šírka jersey sa dá zmerať, len ak vidno aj vzdialenú hornú hranu.
+- **Iný rozmer**: *Editor…* otvorí vybraný prvok ako základ, uprav ho a ulož pod vlastným názvom.
+- Vlny zvodnice (medzi hranami) a hĺbka žľabovky sú približné, katalógy uvádzajú len vonkajšie rozmery.
+- **Vyber správny typ**: zvodnica sa dá „napasovať“ aj na vrch betónového zvodidla. Žliabková (električková)
+  koľajnica v ceste v ponuke nie je, zo zarovnanej koľajnice nie je v reze vidno tvar.
+
+Rozmery: ArcelorMittal Transport Rails (49E1, 60E1, R65), TPV 167 (NH4), TPV MEISER (A, B), TPV PREFA a CS-BETON
+(šírka v päte a výšky zvodidiel), sklony New Jersey 7,5 cm / 55° / 84° z americkej predlohy, katalógové listy
+obrubníkov a žľaboviek (Hornbach, Presbeton, CS-BETON).
+
+Jadro: `qSlamVector/core/ProfilePresets` (zoznam), `VecProfile` má navyše medzeru medzi časťami (dve koľajnice),
+náklon, „môže byť vidno len časť“ a miesta, kde nesmú byť body (vedľa hlavy a nad ňou). `fitVecProfile` meria oboma
+smermi: body na profil aj profil na body.
+
+Overené len na syntetických skenoch (`tests/v2/run_presets_v2.cpp`: oblúk R 120 m, sklon 2 %, šum 6 mm, rozostup 12 mm,
+tiene, štrk, stĺpiky, náhodné kliky): 76 zo 76 trás nájdených celých, línie do 1 až 5 mm, vzdialená horná hrana jersey do
+1,5 cm; holá zem vedľa prvku sa odmietne. Pri šume 10 mm a rozostupe 20 mm koľajnice do 6 mm. V CloudCompare 2.14.0
+preklikaná ulica s koľajou, jersey, zvodnicou a obrubníkom. **Na skutočných skenoch zatiaľ neoverené.**
+
 ## Nové okno a menej vrcholov vodiča (23. 12.)
 
 **Okno** (všetky tri nástroje V2 rovnako): hore je len to, čo treba pri práci – pri vedení *Nájsť všetky vodiče*,
@@ -203,7 +241,7 @@ Samostatný nástroj **Vedenie V2** (SLAM → Vektorizácia a meranie), sledovan
   klik ho posunie (najbližší bod na klik). Sleduje sa ako objekt (`traceProfile`, umiestnenie ±3 cm, bez otočenia),
   výsledok = línia za každý bod, vrstva LINIE.
 - **Uložiť profil do knižnice…** (tlačidlo pri profile): do spoločnej knižnice s Editorom profilov (aj V1); nabudúce
-  Sledovať = **Profil z knižnice (celý objekt)** a 2 hrubé kliky. V Editore sa dá doplniť premenlivá skupina (vjazd).
+  Sledovať = **Celý prvok** (predtým *Profil z knižnice*) a 2 hrubé kliky. V Editore sa dá doplniť premenlivá skupina (vjazd).
   (Predlohy „Uložený profil“ z V1 majú iný formát – vo V2 nie sú.)
 - **Profil s novým ovládaním**: Krokovanie (↑ ↓ Tab), Manuál (klik = stanica profilu v mieste kliku, bez sledovania),
   oprava klikom (klik na hociktorý vrchol objektu), neisté úseky (N / V), za rohom (R, 1–3), Úpravy (výber kliknutím na
@@ -283,8 +321,8 @@ kliky na hranu, pätu aj vrch idú po múre a zastavia na rohu, nič neodbieha d
 
 1. Vyber mračno, *SLAM → Vektorizácia a meranie → Sledovanie línií V2*.
 2. **Sledovať**: *Automaticky* (schod povrchu = hrana, inak kontrast = značenie), *Hrana povrchov*,
-   *Vodorovné značenie*, *Rozhranie*, alebo *Nakreslený profil* (vyber profil z knižnice, *Editor…* – spoločná
-   knižnica s pôvodnou vektorizáciou).
+   *Vodorovné značenie*, *Rozhranie*, alebo *Celý prvok* (vyber hotový prvok – koľajnica, zvodidlo, jersey,
+   obrubník – alebo vlastný profil; *Editor…* – spoločná knižnica s pôvodnou vektorizáciou).
 3. Klikni **2 body na línii** (smer sledovania = od 1. k 2., 20 cm až pár metrov). Línia sa sleduje oboma smermi.
    Náhľad: oranžová línia, body staníc zafarbené podľa vlastnosti, ktorá tam viedla
    (oranžová tvar, zelená sklon, fialová intenzita, modrá farba, sivá preskočená medzera).

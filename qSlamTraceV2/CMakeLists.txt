@@ -29,6 +29,8 @@ if( PLUGIN_STANDARD_QSLAMTRACEV2 )
 			${VEC}/core/LineCore.cpp
 			${VEC}/core/ProfileCore.h
 			${VEC}/core/ProfileCore.cpp
+			${VEC}/core/ProfilePresets.h
+			${VEC}/core/ProfilePresets.cpp
 			${VEC}/include/EdgeExport.h
 			${VEC}/src/EdgeExport.cpp
 			${VEC}/include/ProfileEditor.h

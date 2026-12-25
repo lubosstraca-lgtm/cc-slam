@@ -199,7 +199,9 @@ private:
 	int what() const;
 	edgecore::PointSource* source();
 	void fillFields();
-	void fillProfiles();
+	void fillProfiles(const QString& select = QString()); //!< own and ready-made profiles; `select`: key of the item
+	void noteProfile();
+	void profilePicked();
 	void editProfile();
 	void updateUi();
 	void loadSettings(bool defaults = false); //!< defaults: the values of the settings dialog as shipped
@@ -285,6 +287,7 @@ private:
 	QComboBox* m_what = nullptr;
 	QWidget* m_profileBox = nullptr;
 	QComboBox* m_profile = nullptr;
+	QLabel* m_profileNote = nullptr; //!< dimensions of a ready-made profile, where to click
 	QComboBox* m_profileOut = nullptr;
 	QWidget* m_markBox = nullptr;
 	QComboBox* m_markOut = nullptr;

@@ -7,6 +7,7 @@
 #include "EdgeExport.h"
 #include "ArcMeta.h"
 #include "ProfileEditor.h"
+#include "ProfilePresets.h"
 #include "ProfileView.h"
 #include "RunProgress.h"
 #include "SlamClip.h"
@@ -302,7 +303,7 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 			m_what->addItem(QString::fromUtf8("Automaticky (hrana / rozhranie)"), int(W_AUTO));
 			m_what->addItem(QString::fromUtf8("Hrana povrchov (obrubník, päta steny)"), int(W_EDGE));
 			m_what->addItem(QString::fromUtf8("Rozhranie (asfalt / tráva, švy)"), int(W_BOUNDARY));
-			m_what->addItem(QString::fromUtf8("Profil z knižnice (celý objekt)"), int(W_PROFILE));
+			m_what->addItem(QString::fromUtf8("Celý prvok (koľajnica, zvodidlo, obrubník…)"), int(W_PROFILE));
 		}
 		m_what->setToolTip(QString::fromUtf8("Automaticky: v kliknutých bodoch sa zistí, či je tam schod povrchu alebo stena (hrana), inak sa sleduje\n"
 		                                     "rozhranie (asfalt / tráva). Vodorovné značenie má vlastný nástroj „Vodorovné značenie V2“."));
@@ -319,11 +320,16 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 		auto* prow = new QHBoxLayout;
 		m_profile = new QComboBox;
 		m_profile->setMinimumWidth(150);
+		m_profile->setMaxVisibleItems(26);
+		m_profile->setToolTip(QString::fromUtf8("Hotové prvky s bežnými rozmermi a tvoje vlastné profily z Editora. Oranžové bodky = línie, ktoré vzniknú."));
 		auto* ed = new QPushButton(QString::fromUtf8("Editor…"));
-		ed->setToolTip(QString::fromUtf8("Nakresliť / upraviť profil (spoločná knižnica s pôvodnou vektorizáciou)"));
+		ed->setToolTip(QString::fromUtf8("Nakresliť vlastný profil alebo upraviť hotový prvok (spoločná knižnica s pôvodnou vektorizáciou)"));
 		prow->addWidget(m_profile, 1);
 		prow->addWidget(ed);
-		f->addRow(QString::fromUtf8("Profil:"), prow);
+		f->addRow(QString::fromUtf8("Prvok:"), prow);
+		m_profileNote = new QLabel;
+		m_profileNote->setWordWrap(true);
+		f->addRow(m_profileNote);
 		m_profileOut = new QComboBox;
 		m_profileOut->addItem(QString::fromUtf8("Len označené body profilu"));
 		m_profileOut->addItem(QString::fromUtf8("Celý profil (línia v každom vrchole)"));
@@ -333,6 +339,7 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 		                                           " • len línie bodov označených na sledovanie\n • línie všetkých vrcholov\n • aj plochu (mesh) natiahnutú po profile"));
 		f->addRow(QString::fromUtf8("Uložiť:"), m_profileOut);
 		connect(ed, &QPushButton::clicked, this, &TraceV2Tool::editProfile);
+		connect(m_profile, QOverload<int>::of(&QComboBox::activated), this, [this](int) { profilePicked(); });
 	}
 	tv->addWidget(m_profileBox);
 
@@ -468,7 +475,7 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 		r->setContentsMargins(0, 0, 0, 0);
 		auto* b = new QPushButton(QString::fromUtf8("Uložiť profil do knižnice…"));
 		b->setToolTip(QString::fromUtf8("Profil sledovaného objektu (napr. z bodov vybraných v reze) uložiť do knižnice profilov.\n"
-		                                "Nabudúce: Sledovať = Profil z knižnice, vybrať ho a stačia 2 hrubé kliky pozdĺž objektu.\n"
+		                                "Nabudúce: Sledovať = Celý prvok, vybrať ho a stačia 2 hrubé kliky pozdĺž objektu.\n"
 		                                "V Editore profilov sa dá ďalej upraviť (napr. premenlivá výška obrubníka pri vjazde)."));
 		connect(b, &QPushButton::clicked, this, [this] { saveProfile(); });
 		r->addWidget(b);
@@ -712,6 +719,8 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 
 	connect(m_what, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
 		updateUi();
+		if (m_cloud && !m_cur.active && m_stage == 0)
+			setInfo(startHint());
 		fitPanel();
 	});
 
@@ -873,7 +882,7 @@ void TraceV2Tool::saveSettings() const
 	for (int c = 0; c < v2::CUE_COUNT; ++c)
 		cues |= m_cue[c]->isChecked() ? (1 << c) : 0;
 	s.setValue("cues", cues);
-	s.setValue("profile", m_profile->currentText());
+	s.setValue("profile", m_profile->currentData().toString());
 }
 
 int TraceV2Tool::what() const
@@ -924,26 +933,54 @@ void TraceV2Tool::fillFields()
 	m_intField->blockSignals(false);
 }
 
-void TraceV2Tool::fillProfiles()
+void TraceV2Tool::fillProfiles(const QString& select)
 {
 	QSettings s;
-	const QString want = m_profile->count() ? m_profile->currentText() : s.value("qSlamTraceV2/profile").toString();
+	QString want = !select.isEmpty() ? select : m_profile->count() ? m_profile->currentData().toString() : s.value("qSlamTraceV2/profile").toString();
 	m_profile->clear();
-	for (const QString& n : ProfileEditor::libraryNames())
-		m_profile->addItem(n);
-	const int i = m_profile->findText(want);
-	if (i >= 0)
-		m_profile->setCurrentIndex(i);
+	ProfileEditor::fillList(m_profile, true);
+	int i = m_profile->findData(want);
+	if (i < 0 && !want.isEmpty())
+		i = m_profile->findData("own:" + want); // (saved by an older version: the name alone)
+	for (int k = 0; k < m_profile->count() && i < 0; ++k)
+		if (!m_profile->itemData(k).toString().isEmpty()) // (not a heading)
+			i = k;
+	m_profile->setCurrentIndex(i);
+	if (want.isEmpty())
+		profilePicked(); // (the first one, never chosen before)
+	noteProfile();
+}
+
+void TraceV2Tool::noteProfile()
+{
+	const QString key = m_profile->currentData().toString();
+	const edgecore::ProfilePreset* q = key.startsWith("preset:") ? edgecore::findPreset(key.mid(7).toStdString()) : nullptr;
+	m_profileNote->setText(q ? QString::fromStdString(q->note) : QString());
+	m_profileNote->setVisible(q != nullptr);
+}
+
+//! another profile chosen in the list
+void TraceV2Tool::profilePicked()
+{
+	noteProfile();
+	// a ready-made one has the lines that matter marked (the top of a rail, not each of its corners)
+	if (m_profile->currentData().toString().startsWith("preset:"))
+		m_profileOut->setCurrentIndex(0);
+	fitPanel();
 }
 
 void TraceV2Tool::editProfile()
 {
-	ProfileEditor dlg(this);
+	ProfileEditor dlg(this, true);
 	edgecore::VecProfile P;
-	if (m_profile->count() && ProfileEditor::libraryLoad(m_profile->currentText(), P))
+	const QString key = m_profile->currentData().toString();
+	if (ProfileEditor::loadKey(key, P))
 	{
 		dlg.setProfile(P);
-		dlg.selectName(m_profile->currentText());
+		if (key.startsWith("own:"))
+			dlg.selectName(key.mid(4));
+		else
+			dlg.selectPreset(key.mid(7));
 	}
 	// the section across the current line (or across the two clicks) in the background
 	dlg.captureSection = [this](QString& info) {
@@ -960,15 +997,28 @@ void TraceV2Tool::editProfile()
 		info = QString::fromUtf8("Rez v strede línie: %1 bodov").arg(pts.size());
 		return pts;
 	};
-	dlg.exec();
-	fillProfiles();
-	const QString n = dlg.currentName();
-	if (!n.isEmpty())
+	const bool use = dlg.exec() == QDialog::Accepted;
+	QString n = dlg.currentName();
+	if (use && n.isEmpty())
 	{
-		const int i = m_profile->findText(n);
-		if (i >= 0)
-			m_profile->setCurrentIndex(i);
+		// drawn or changed from a ready-made one, not saved yet
+		const edgecore::VecProfile E = dlg.profile();
+		if (E.v.size() >= 2 && edgecore::vecProfileToText(E) != edgecore::vecProfileToText(P))
+		{
+			bool ok = false;
+			n = QInputDialog::getText(this, QString::fromUtf8("Uložiť profil"), QString::fromUtf8("Názov, pod ktorým sa upravený profil uloží medzi moje profily:"),
+			                          QLineEdit::Normal, key.startsWith("preset:") ? m_profile->currentText() + QString::fromUtf8(" – môj") : QString::fromUtf8("Môj profil"), &ok)
+			        .trimmed();
+			if (!ok)
+				n.clear();
+			if (!n.isEmpty() && ProfileEditor::libraryNames().contains(n) &&
+			    QMessageBox::question(this, QString::fromUtf8("Uložiť profil"), QString::fromUtf8("Profil „%1“ už v knižnici je. Prepísať?").arg(n)) != QMessageBox::Yes)
+				n.clear();
+			if (!n.isEmpty())
+				ProfileEditor::librarySave(n, E);
+		}
 	}
+	fillProfiles(n.isEmpty() ? QString() : "own:" + n);
 }
 
 // ------------------------------------------------------------------------------------------- start / stop
@@ -1338,14 +1388,14 @@ void TraceV2Tool::traceNew(const Vertex& a, const Vertex& b, bool fixedAnchor, c
 	else if (C.profile)
 	{
 		edgecore::VecProfile P;
-		if (!m_profile->count() || !ProfileEditor::libraryLoad(m_profile->currentText(), P))
-			err = QString::fromUtf8("Nie je vybraný profil – nakresli ho v Editore.");
+		if (!ProfileEditor::loadKey(m_profile->currentData().toString(), P))
+			err = QString::fromUtf8("Nie je vybraný prvok.");
 		else
 		{
 			C.profileName = m_profile->currentText();
 			C.prof = v2::traceProfile(*src, P, a, b, p, m_tol->value());
 			if (!C.prof.ok)
-				err = QString::fromUtf8("Profil „%1“ sa pri kliknutiach nenašiel (%2). Klikni bližšie k prvku alebo skontroluj profil (Editor → Zachytiť rez).")
+				err = QString::fromUtf8("„%1“ sa pri kliknutiach nenašlo (%2). Klikni dvakrát na ten istý prvok, alebo skús iný typ či rozmer (Editor → Zachytiť rez ukáže, ako sedí).")
 				          .arg(C.profileName, whyText(C.prof.error));
 		}
 	}
@@ -1530,7 +1580,9 @@ void refreshLine(v2::Result& R)
 QString TraceV2Tool::startHint() const
 {
 	return m_kind == K_WIRE ? QString::fromUtf8("Klikni na <b>vodič</b> v mračne, alebo nechaj <b>Nájsť všetky vodiče</b>.")
-	                        : QString::fromUtf8("Klikni <b>prvý bod</b> na línii, potom druhý v smere sledovania.");
+	       : what() == W_PROFILE
+	           ? QString::fromUtf8("Klikni <b>na prvok</b>, potom ešte raz ďalej po ňom. Netreba trafiť hranu.")
+	           : QString::fromUtf8("Klikni <b>prvý bod</b> na línii, potom druhý v smere sledovania.");
 }
 
 QString TraceV2Tool::modeHint() const
@@ -1624,9 +1676,13 @@ void TraceV2Tool::addProfileStationAt(const Vertex& P)
 		const auto& sec = m_cur.prof.section[e];
 		size_t vi = 0;
 		double bd = 1e300;
+		// the click seen from the end, across the line (of two rails the one clicked)
+		const Vertex& D = st[e].dir;
+		const double al = (P[0] - st[e].pos[0]) * D[0] + (P[1] - st[e].pos[1]) * D[1];
+		const Vertex c{P[0] - al * D[0], P[1] - al * D[1], P[2]};
 		for (size_t j = 0; j < sec.size(); ++j)
 		{
-			const double d = std::fabs(sec[j][2] - st[e].pos[2] - (P[2] - st[e].pos[2])) + 0.2 * std::hypot(sec[j][0] - st[e].pos[0], sec[j][1] - st[e].pos[1]);
+			const double d = std::fabs(sec[j][2] - c[2]) + 0.2 * std::hypot(sec[j][0] - c[0], sec[j][1] - c[1]);
 			if (d < bd)
 				bd = d, vi = j;
 		}
@@ -3414,14 +3470,12 @@ void TraceV2Tool::saveProfile(const QString& forcedName)
 	}
 	edgecore::VecProfile P = m_cur.prof.used;
 	P.name = name.toStdString();
+	P.unseen.clear(), P.expect = 1; // (learned for this one object)
 	ProfileEditor::librarySave(name, P);
-	fillProfiles();
-	const int i = m_profile->findText(name);
-	if (i >= 0)
-		m_profile->setCurrentIndex(i);
+	fillProfiles("own:" + name);
 	m_cur.profileName = name;
 	setInfo(summary() + QString::fromUtf8("<br>Profil <b>%1</b> uložený do knižnice (%2 vrcholov, %3 sledovaných). Nabudúce: Sledovať = "
-	                                      "<b>Profil z knižnice</b> → „%1“ a stačia 2 hrubé kliky pozdĺž objektu.")
+	                                      "<b>Celý prvok</b> → „%1“ a stačia 2 hrubé kliky pozdĺž objektu.")
 	                            .arg(name)
 	                            .arg(P.v.size())
 	                            .arg(P.followed().size()));
@@ -3788,7 +3842,25 @@ Vertex TraceV2Tool::originAt(const Vertex& click) const
 	const int k = nearestStation(click, d, &vi);
 	if (k < 0 || vi < 0)
 		return click;
-	const Vertex& q = m_cur.prof.section[size_t(k)][size_t(vi)];
+	const auto& sec = m_cur.prof.section[size_t(k)];
+	Vertex q = sec[size_t(vi)];
+	if (vdist(q, click) > 0.12)
+	{
+		// between two far vertices (the face of a barrier): the nearest point of the outline
+		const auto& U = m_cur.prof.used;
+		double best = vdist(q, click);
+		for (size_t j = 0; j < U.segments() && j < sec.size(); ++j)
+		{
+			if (U.segGap(j))
+				continue;
+			const Vertex &a = sec[j], &b = sec[(j + 1) % sec.size()], ab = vsub(b, a), ac = vsub(click, a);
+			const double l2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+			const double t = l2 > 0 ? std::clamp((ab[0] * ac[0] + ab[1] * ac[1] + ab[2] * ac[2]) / l2, 0.0, 1.0) : 0.0;
+			const Vertex c{a[0] + t * ab[0], a[1] + t * ab[1], a[2] + t * ab[2]};
+			if (vdist(c, click) < best)
+				best = vdist(c, click), q = c;
+		}
+	}
 	const Vertex& o = m_cur.prof.st[size_t(k)].pos;
 	return {click[0] + o[0] - q[0], click[1] + o[1] - q[1], click[2] + o[2] - q[2]};
 }
@@ -3905,6 +3977,15 @@ void TraceV2Tool::commit()
 				verts.push_back(k);
 		static const ccColor::Rgba cols[] = {ccColor::Rgba(255, 120, 0, 255), ccColor::Rgba(0, 200, 255, 255), ccColor::Rgba(255, 0, 200, 255),
 		                                     ccColor::Rgba(120, 255, 0, 255)};
+		// the name of the line of a vertex: what it is where the profile says so
+		auto nameOf = [&R](size_t vi) {
+			const auto& pv = R.used.v[vi];
+			QString n = QString::fromStdString(pv.name);
+			if (n.isEmpty())
+				return QString::fromUtf8("Vrchol %1 (%2 / %3 cm)").arg(vi + 1).arg(pv.x * 100, 0, 'f', 1).arg(pv.y * 100, 0, 'f', 1);
+			n[0] = n[0].toUpper();
+			return R.used.vertexUnseen(vi) ? n + QString::fromUtf8(" (dopočítané z tvaru)") : n;
+		};
 		// one polyline per vertex and piece
 		for (size_t f = 0; f < verts.size(); ++f)
 		{
@@ -3914,16 +3995,14 @@ void TraceV2Tool::commit()
 			{
 				if (k && R.st[k].piece != R.st[k - 1].piece)
 				{
-					if (ccPolyline* pl = outputPolyline(L, false, QString::fromUtf8("Vrchol %1").arg(vi + 1), QColor(cols[f % 4].r, cols[f % 4].g, cols[f % 4].b), layer))
+					if (ccPolyline* pl = outputPolyline(L, false, nameOf(vi), QColor(cols[f % 4].r, cols[f % 4].g, cols[f % 4].b), layer))
 						holder->addChild(pl);
 					L.clear();
 				}
 				if (vi < R.section[k].size())
 					L.push_back(R.section[k][vi]);
 			}
-			const auto& pv = R.used.v[vi];
-			if (ccPolyline* pl = outputPolyline(L, false, QString::fromUtf8("Vrchol %1 (%2 / %3 cm)").arg(vi + 1).arg(pv.x * 100, 0, 'f', 1).arg(pv.y * 100, 0, 'f', 1),
-			                                    QColor(cols[f % 4].r, cols[f % 4].g, cols[f % 4].b), layer))
+			if (ccPolyline* pl = outputPolyline(L, false, nameOf(vi), QColor(cols[f % 4].r, cols[f % 4].g, cols[f % 4].b), layer))
 				holder->addChild(pl);
 		}
 		if (out == 2 && R.section.size() >= 2)
@@ -3946,6 +4025,8 @@ void TraceV2Tool::commit()
 					continue;
 				for (size_t j = 0; j < segs; ++j)
 				{
+					if (R.used.segGap(j))
+						continue;
 					const unsigned a0 = unsigned((k - 1) * nv + j), a1 = unsigned((k - 1) * nv + (j + 1) % nv);
 					const unsigned b0 = unsigned(k * nv + j), b1 = unsigned(k * nv + (j + 1) % nv);
 					mesh->addTriangle(a0, b0, b1);
@@ -4323,11 +4404,24 @@ void TraceV2Tool::showPreview()
 					continue;
 				if (int(k) != m_sel)
 					acc = 0;
-				if (ccPolyline* pl = makePolyline(R.section[k], R.used.closed, "V2 section", int(k) == m_sel ? ccColor::Rgba(255, 0, 255, 255) : ccColor::Rgba(255, 255, 255, 255),
-				                                  QString(), *m_cloud))
+				// (in parts where the profile has gaps: two rails)
+				std::vector<Vertex> part;
+				bool whole = true;
+				for (size_t j = 0; j < R.section[k].size(); ++j)
 				{
-					pl->setWidth(1);
-					m_prevLines.push_back(pl);
+					part.push_back(R.section[k][j]);
+					const bool last = j + 1 == R.section[k].size();
+					if (!last && !R.used.segGap(j))
+						continue;
+					whole = whole && last;
+					if (part.size() >= 2)
+						if (ccPolyline* pl = makePolyline(part, R.used.closed && whole, "V2 section",
+						                                  int(k) == m_sel ? ccColor::Rgba(255, 0, 255, 255) : ccColor::Rgba(255, 255, 255, 255), QString(), *m_cloud))
+						{
+							pl->setWidth(1);
+							m_prevLines.push_back(pl);
+						}
+					part.clear();
 				}
 			}
 		}
@@ -4542,6 +4636,15 @@ QString TraceV2Tool::summary() const
 		if (nd)
 			html += QString::fromUtf8("<br><font color='#c03030'><b>Neisté úseky: %1</b></font> (červené)").arg(nd);
 	}
+	if (m_cur.profile && !m_cur.fromSection)
+	{
+		QStringList un;
+		for (const size_t vi : m_cur.prof.followed)
+			if (vi < m_cur.prof.used.v.size() && m_cur.prof.used.vertexUnseen(vi))
+				un << QString::fromStdString(m_cur.prof.used.v[vi].name);
+		if (!un.isEmpty())
+			html += QString::fromUtf8("<br>Zo skenu nevidno: %1. Dopočítané z tvaru prvku.").arg(un.join(", "));
+	}
 	if (m_cur.fromSection)
 		html += QString::fromUtf8("<br>Body z rezu sa sledujú spolu – <b>Uložiť profil do knižnice</b> = nabudúce len 2 kliky.");
 	return html;
@@ -4723,9 +4826,14 @@ void TraceV2Tool::runTestScript()
 		if (nt.size() == 2 && edgecore::vecProfileFromText(QString(nt[1]).replace('/', '\n').toStdString(), P))
 		{
 			ProfileEditor::librarySave(nt[0], P);
-			fillProfiles();
-			m_profile->setCurrentIndex(m_profile->findText(nt[0]));
+			fillProfiles("own:" + nt[0]);
 		}
+	}
+	// _PRESET = id of a ready-made profile
+	if (const char* pr = std::getenv("SLAMKIT_TRACEV2_TEST_PRESET"))
+	{
+		m_profile->setCurrentIndex(m_profile->findData(QString("preset:") + pr));
+		profilePicked();
 	}
 	if (const char* po = std::getenv("SLAMKIT_TRACEV2_TEST_PROFILE_OUT"))
 		m_profileOut->setCurrentIndex(atoi(po));
