@@ -9,10 +9,10 @@ P=qSlamPano/core
 mkdir -p "$OUT"
 CXX="${CXX:-g++} -O2 -std=c++17 -pthread -Wall -Wextra -Werror -Islamkit/core"
 SK=slamkit/core
-N=qSlamNormals/core V=qSlamVector/core G=qSlamGround/core H=qGhostFilter/core T=qTreeSeg/core T2=qTreeSegV2/core W=qSlamTraceV2/core I=qSlamIntensity/core
+N=qSlamNormals/core V=qSlamVector/core G=qSlamGround/core H=qGhostFilter/core T=qTreeSeg/core T2=qTreeSegV2/core W=qSlamTraceV2/core I=qSlamIntensity/core B=qSlamBrush/core
 
 # the shared engine sources are compiled once (objects), the tests only link them
-obj() { local o="$OUT/$(echo "$1" | tr '/' '_').o"; [ "$o" -nt "$1" ] || $CXX -c "$1" -I$V -I$N -I$G -I$H -I$T -I$T2 -I$C -I$P -I$W -I$I -o "$o"; echo "$o"; }
+obj() { local o="$OUT/$(echo "$1" | tr '/' '_').o"; [ "$o" -nt "$1" ] || $CXX -c "$1" -I$V -I$N -I$G -I$H -I$T -I$T2 -I$C -I$P -I$W -I$I -I$B -o "$o"; echo "$o"; }
 build() {
 	local name=$1; shift; echo "--- $name"
 	local args=()
@@ -52,6 +52,9 @@ run tracev2_profsec -I$V -I$W tests/v2/run_profsec_v2.cpp $W/TraceV2.cpp $W/Wire
 run tracev2_wire -I$V -I$W tests/v2/run_wire_v2.cpp $W/TraceV2.cpp $W/WireNet.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run tracev2_wirenet -I$V -I$W tests/v2/run_wirenet.cpp $W/TraceV2.cpp $W/WireNet.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run tracev2_profile -I$V -I$W tests/v2/run_profile_v2.cpp $W/TraceV2.cpp $W/WireNet.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
+# The highlighter (brush_file needs data: built only)
+run brush -I$V -I$W -I$B -Itests/brush tests/brush/run_brush.cpp $B/BrushCore.cpp $W/TraceV2.cpp $W/WireNet.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $V/TraceCore.cpp $SK/RunIndex.cpp
+build brush_file -I$V -I$W -I$B -Itests/brush tests/brush/brush_file.cpp $B/BrushCore.cpp $W/TraceV2.cpp $W/WireNet.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $V/TraceCore.cpp $SK/RunIndex.cpp
 # SLAM intensity (raw XT32 pcap reader, normalisation over passes; intensity_file needs data: built only)
 run intensity -I$I tests/intensity/run_intensity.cpp $I/HesaiRaw.cpp $I/IntensityCore.cpp $SK/Trajectory.cpp
 build intensity_file -I$I tests/intensity/intensity_file.cpp $I/HesaiRaw.cpp $I/IntensityCore.cpp $SK/Trajectory.cpp

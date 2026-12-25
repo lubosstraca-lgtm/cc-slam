@@ -43,6 +43,11 @@ bool depthPick(ccGLWindowInterface* win, int x, int y, CCVector3d& P, const std:
 	return false;
 }
 
+bool depthAt(ccGLWindowInterface* win, int glX, int glY, CCVector3d& P)
+{
+	return win && (win->*GLWinAccess::click3DPos())(glX, glY, P, false);
+}
+
 void pauseMessage(ccGLWindowInterface* win, bool paused)
 {
 	if (!win)

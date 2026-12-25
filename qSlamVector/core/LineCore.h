@@ -83,6 +83,7 @@ public:
 		size_t n = 0;
 		std::function<float(size_t)> intensity;          //!< empty = none
 		std::function<void(size_t, uint8_t[3])> color;   //!< empty = none
+		std::function<bool(size_t)> skip;                //!< points left out (hidden by a clip); empty = none
 	};
 	explicit TileSource(Access a, double voxel = 0.01, double tile = 6.0, size_t maxTiles = 40);
 	void query(const Vertex& c, double r, std::vector<TracePt>& out) const override;

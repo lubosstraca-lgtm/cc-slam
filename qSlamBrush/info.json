@@ -1,0 +1,8 @@
+{
+	"type": "Standard",
+	"name": "SLAM highlighter",
+	"icon": ":/CC/plugin/qSlamBrush/images/icon.png",
+	"description": "One tool for drawing lines: a rough stroke over the cloud, as with a highlighter on paper. The plugin recognises by itself whether there is a kerb, an edge of two surfaces, a wire, a pipe or pole, or a painted line under it, and draws its exact line measured from the points. Nothing is drawn where nothing is recognised.",
+	"authors": [ { "name": "lubosstraca-lgtm" } ],
+	"maintainers": [ { "name": "lubosstraca-lgtm" } ]
+}

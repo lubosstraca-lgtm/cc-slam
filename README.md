@@ -11,6 +11,7 @@ zdieľajú kód (knižnica `slamkit`) a jeden spôsob zápisu výsledkov do mra�
 | **SLAM terén** (`QSLAMGROUND_PLUGIN`) | SLAM → Terén a stromy | klasifikácia terénu (trieda 2, výška nad terénom), model terénu (mesh, DXF vrstevnice, LandXML) | [docs/ground.md](docs/ground.md) |
 | **SLAM vektorizácia** (`QSLAMVECTOR_PLUGIN`) | SLAM → Vektorizácia a meranie | hrany, kostra budovy, útvary, miestnosti, otvory, pôdorys, línie, rezy, kóty, potrubia, odchýlky, orez výšky a orez útvarom, DXF | [docs/vector.md](docs/vector.md) |
 | **Sledovanie línií V2** (`QSLAMTRACEV2_PLUGIN`) | SLAM → Vektorizácia a meranie | prerobené sledovanie línií a celých profilov: adaptívny krok, presné konce, všetky vlastnosti mračna v každom bode (pôvodné sledovanie ostáva) | [docs/tracev2.md](docs/tracev2.md) |
+| **Zvýrazňovač** (`QSLAMBRUSH_PLUGIN`) | SLAM → Vektorizácia a meranie | hrubý ťah štetcom po mračne: plugin sám spozná obrubník, roh, vodič, rúru alebo čiaru na ceste a nakreslí ju presne | [docs/brush.md](docs/brush.md) |
 | **Ghosty** (`QGHOSTFILTER_PLUGIN`) | SLAM → Príprava mračna | odrazy zo zrkadiel, vody a skla | [docs/ghosts.md](docs/ghosts.md) |
 | **X-ray** (`QXRAY_PLUGIN`) | SLAM → Zobrazenie, export v SLAM → Export výsledkov | röntgenový pohľad, export obrazu s world súborom | [docs/xray.md](docs/xray.md) |
 | **TreeSeg** (`QTREESEG_PLUGIN`) | SLAM → Terén a stromy | segmentácia stromov, DXF, PDF | [docs/treeseg.md](docs/treeseg.md) |
@@ -28,7 +29,7 @@ v poradí, v akom sa zákazka robí, a sú všade rovnaké:
 | Zobrazenie | X-ray pohľad, panorámy, lišta Orez výšky, orez útvarom so zoznamom orezov |
 | Príprava mračna | normály, intenzita, ghosty |
 | Terén a stromy | klasifikácia a model terénu, segmentácia a editor stromov, dávka |
-| Vektorizácia a meranie | roviny a útvary, línie / značenie / vedenie, potrubia a valce, rezy, kóty |
+| Vektorizácia a meranie | zvýrazňovač, roviny a útvary, línie / značenie / vedenie, potrubia a valce, rezy, kóty |
 | Kontrola presnosti | GCP, mapa odchýlok od roviny |
 | Export výsledkov | DXF, stromy DXF / CSV, obraz X-ray, [DGN V8](docs/dgn.md) |
 
@@ -96,7 +97,7 @@ nástrojov nemaže mračno, trajektória a GPS čas sa hľadajú rovnako (pole `
 
 ```
 slamkit/          spoločný kód (core = čisté C++, cc = CloudCompare / Qt), slamkit.cmake
-qSlamNormals/  qSlamGround/  qSlamVector/  qSlamTraceV2/  qGhostFilter/  qXRay/  qTreeSeg/  qSlamCheck/  qSlamPano/    pluginy
+qSlamNormals/  qSlamGround/  qSlamVector/  qSlamTraceV2/  qSlamBrush/  qGhostFilter/  qXRay/  qTreeSeg/  qSlamCheck/  qSlamPano/    pluginy
 tests/            testy jadier bez CloudCompare: tests/run_all.sh
 docs/             návody k pluginom
 ```

@@ -23,6 +23,9 @@ namespace slamkit
 bool depthPick(ccGLWindowInterface* win, int x, int y, CCVector3d& P, const std::function<bool(const CCVector3d&)>& accept = {},
                int radiusPx = 4);
 
+//! the visible 3D point at exactly one pixel of the depth buffer (device pixels, y down)
+bool depthAt(ccGLWindowInterface* win, int glX, int glY, CCVector3d& P);
+
 //! the "paused" banner of a tracing tool in the 3D view (Space: clicks trace nothing until Space again)
 void pauseMessage(ccGLWindowInterface* win, bool paused);
 

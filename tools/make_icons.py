@@ -130,6 +130,16 @@ def g_mark_v2(d, c):
     text(d, 32, 16, 'V2', 22, c.F)
 
 
+def g_brush(d, c):
+    # a wide highlighter stroke with the exact thin line in it, and the pen that drew it
+    pts = [(6, 52), (18, 45), (30, 43), (44, 36)]
+    d.line(P(pts), fill=c.S, width=LW(15), joint='curve')
+    dots(d, [pts[0], pts[-1]], c.S, 7.5) if len(c.S) == 4 and c.S[3] == 255 else None
+    d.line(P(pts), fill=c.A, width=LW(3.5), joint='curve')
+    d.polygon(P([(40, 31), (49, 38), (45, 41), (37, 37)]), fill=c.A)
+    d.polygon(P([(41, 27), (53, 35), (62, 13), (52, 6)]), fill=c.F)
+
+
 def g_wire_v2(d, c):
     # two poles with a sagging contact wire and its messenger, a "V2" mark
     d.line(P([(8, 60), (8, 18)]), fill=c.F, width=LW(3.5))
@@ -373,6 +383,7 @@ ICONS = [  # path, group, glyph, label
     ('qSlamVector/images/dxf.png', 'vec', g_dxf, 'Export DXF'),
     ('qSlamTraceV2/images/icon.png', 'vec', g_line_v2, 'Sledovanie línií V2'),
     ('qSlamTraceV2/images/marking.png', 'vec', g_mark_v2, 'Vodorovné značenie V2'),
+    ('qSlamBrush/images/icon.png', 'vec', g_brush, 'Zvýrazňovač'),
     ('qSlamTraceV2/images/wire.png', 'vec', g_wire_v2, 'Vedenie V2'),
     ('qTreeSeg/images/icon.png', 'tree', g_treeseg, 'Segmentácia stromov'),
     ('qTreeSeg/images/export.png', 'tree', g_tree_export, 'Export stromov'),

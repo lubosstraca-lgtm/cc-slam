@@ -541,6 +541,8 @@ void TileSource::build(int tx, int ty) const
 	std::vector<std::vector<std::pair<uint64_t, size_t>>> keyed(want.size());
 	const float* X = m_a.xyz;
 	auto take = [&](size_t i, size_t s, int ix, int iy) {
+		if (m_a.skip && m_a.skip(i))
+			return;
 		const double x = X[3 * i], y = X[3 * i + 1], z = X[3 * i + 2];
 		const uint64_t vx = uint64_t(int64_t(std::floor((x - ix * m_tile) / m_voxel)) & 0xFFFFF);
 		const uint64_t vy = uint64_t(int64_t(std::floor((y - iy * m_tile) / m_voxel)) & 0xFFFFF);
