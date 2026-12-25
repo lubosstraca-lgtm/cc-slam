@@ -2213,7 +2213,8 @@ double naturalCut(const std::vector<double>& s, double lowest)
 	for (size_t i = 2; i < end; ++i)
 	{
 		const double next = i < s.size() ? s[i] : lowest;
-		if (s[i - 1] - next > gap && s[i - 1] > 0.5)
+		// many continuous scores above the gap are a mixture already (posts of a crash barrier and the barrier)
+		if (s[i - 1] - next > std::max(gap, i > 50 ? 0.12 : 0.0) && s[i - 1] > 0.5)
 			gap = s[i - 1] - next, cut = 0.5 * (s[i - 1] + next);
 	}
 	return std::max(lowest, cut);

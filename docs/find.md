@@ -36,7 +36,7 @@ Pri ďalšom vzore tej istej veci (napr. nižšia lampa) sa už zakreslené kusy
 - Rozmery obrysu sú zo vzoru, poloha sa meria na každom kuse zvlášť (kruh stĺpa z jeho bodov, stred poklopu alebo čiary z jeho
   okraja). V umelom teste je chyba polohy do 1,5 cm.
 - Percento podobnosti nie je pravdepodobnosť. Keď hranica nie je zreteľná, nástroj navrhne len to nad 85 % a zvyšok treba prejsť.
-- Dve rôzne veci rovnakého tvaru (stĺpik zvodidla a zvodidlo bez stĺpika) sa môžu pomiešať, preto je kontrola pred zakreslením.
+- Dve rôzne veci rovnakého tvaru (stĺpik zvodidla a zvodidlo bez stĺpika) sa môžu pomiešať, preto je kontrola pred zakreslením. Pri veci zrastenej s niečím dlhým (stĺpik v zvodidle) vyznač čo najmenej okolia.
 
 ## Na čom je to overené
 
