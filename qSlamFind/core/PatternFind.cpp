@@ -105,9 +105,9 @@ struct Near
 		for (int k = 0; k < 3; ++k)
 			o[k] = a[k], n[k] = int((b[k] - a[k]) / c) + 1;
 		start.assign(size_t(n[0]) * size_t(n[1]) * size_t(n[2]) + 1, 0);
-		auto at = [&](const P3& q) {
-			return (size_t((q.z - o[2]) / cell) * size_t(n[1]) + size_t((q.y - o[1]) / cell)) * size_t(n[0]) + size_t((q.x - o[0]) / cell);
-		};
+		// never past the last cell: the size above and the place here may round differently
+		auto along = [&](double v, int k) { return size_t(std::max(0, std::min(n[k] - 1, int((v - o[k]) / cell)))); };
+		auto at = [&](const P3& q) { return (along(q.z, 2) * size_t(n[1]) + along(q.y, 1)) * size_t(n[0]) + along(q.x, 0); };
 		for (const P3& q : p)
 			++start[at(q) + 1];
 		for (size_t k = 1; k < start.size(); ++k)
