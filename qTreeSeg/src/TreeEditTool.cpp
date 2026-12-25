@@ -629,6 +629,7 @@ void TreeEditTool::stop(bool accepted)
 			pc->unallocateColors();
 		std::vector<ccColor::Rgba>().swap(m_colorBackup);
 		pc->unallocateVisibilityArray();
+		slamclip::applyTo(pc);
 		pc->popDisplayState();
 		pc->setEnabled(m_wasEnabled);
 		if (m_sfId)
@@ -845,6 +846,7 @@ void TreeEditTool::updateVisibility()
 		}
 		vis[i] = v ? CCCoreLib::POINT_VISIBLE : CCCoreLib::POINT_HIDDEN;
 	}
+	slamclip::applyTo(m_cloud); // the clips of the toolbar on top of the chosen view
 	updateLabels();
 }
 

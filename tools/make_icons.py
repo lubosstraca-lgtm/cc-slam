@@ -173,6 +173,15 @@ def g_clip(d, c):
     d.line(P([(4, 41), (60, 41)]), fill=c.A, width=LW(3.5))
 
 
+def g_shapeclip(d, c):
+    dots(d, [(9, 14), (14, 50), (56, 30), (53, 55), (34, 7), (8, 32)], c.S, 1.8)
+    ring = [(17, 22), (38, 13), (51, 32), (39, 51), (20, 44)]
+    d.polygon(P(ring), fill=c.S)
+    dots(d, [(25, 27), (35, 22), (42, 31), (31, 35), (38, 42), (25, 39)], c.F, 2.6)
+    d.line(P(ring + ring[:2]), fill=c.A, width=LW(3.5), joint='curve')
+    dots(d, ring, c.A, 3.4)
+
+
 def page(d, c, x0=14, y0=6, x1=50, y1=58):
     d.polygon(P([(x0, y0), (x1 - 10, y0), (x1, y0 + 10), (x1, y1), (x0, y1)]), fill=c.P, outline=c.F, width=LW(2.5))
     d.line(P([(x1 - 10, y0), (x1 - 10, y0 + 10), (x1, y0 + 10)]), fill=c.F, width=LW(2))
@@ -360,6 +369,7 @@ ICONS = [  # path, group, glyph, label
     ('qSlamVector/images/pipe.png', 'vec', g_pipe_elbow, 'Potrubia / stĺpy'),
     ('qSlamVector/images/dev.png', 'check', g_dev, 'Odchýlky od roviny'),
     ('qSlamVector/images/clip.png', 'view', g_clip, 'Orez výšky'),
+    ('qSlamVector/images/shapeclip.png', 'view', g_shapeclip, 'Orez útvarom'),
     ('qSlamVector/images/dxf.png', 'vec', g_dxf, 'Export DXF'),
     ('qSlamTraceV2/images/icon.png', 'vec', g_line_v2, 'Sledovanie línií V2'),
     ('qSlamTraceV2/images/marking.png', 'vec', g_mark_v2, 'Vodorovné značenie V2'),

@@ -24,6 +24,7 @@ V menu *Plugins → SLAM vektorizácia* sú:
 | **Potrubia a valce** | os valca s priemerom |
 | **Odchýlky od roviny** | farebná mapa odchýlok + protokol |
 | **Lišta Orez výšky** | zobrazí / skryje lištu orezu (skryje strechu / strop vo všetkých mračnách, kým ho nevypneš) |
+| **Orez útvarom, zoznam orezov** | dočasný orez mračna polygónom, kruhom alebo vybranou čiarou, zoznam orezov so zapínaním |
 | **Export do DXF…** | všetky výsledky do DXF s vrstvami |
 
 ## Spoločné ovládanie nástrojov
@@ -74,6 +75,27 @@ podlahu) nastaví spodok 0,2 m pod podlahu a vrch o výšku podlažia vyššie. 
 berie z viditeľných bodov (z hĺbky obrazu), takže pod odrezaným stropom sa dajú klikať steny a podlaha
 a vyklikať vnútorné hrany miestností. Orez platí aj pre X-ray a pre okno rezu. Natívne nástroje CloudCompare
 (napr. body a štítky) ho pri vyberaní bodov ignorujú. Clipping box CloudCompare po skončení orez zruší.
+
+**Orez útvarom (dočasný):** tlačidlo **Orez útvarom** v lište *Orez výšky* alebo *SLAM → Zobrazenie → Orez útvarom, zoznam
+orezov*. Okno sa otvorí v ľavom hornom rohu 3D pohľadu, takže môže ostať otvorené pri ktoromkoľvek nástroji.
+
+- **Boundary** nechá len to, čo je v obryse (jeden stĺp, jeden dom). Zapnutých môže byť viac naraz, vidno potom všetky.
+  **Mask** to, čo je v obryse, skryje (strom pred domom).
+- Obrys: **Polygón** (ľavý klik = roh, pravý klik, dvojklik alebo Enter = uzavrieť, Backspace = posledný bod späť),
+  **Obdĺžnik** (dva protiľahlé rohy), **Kruh** (stred a okraj). Orezáva sa v smere pohľadu do celej hĺbky, dom alebo stĺp je
+  preto najlepšie obkresliť pri pohľade zhora. Pred prvým bodom sa pohľad normálne otáča. Medzi bodmi sa dá posúvať pravým
+  tlačidlom a približovať kolieskom, ak je pohľad rovnobežný (nie perspektíva).
+- **Z vybranej čiary:** obrys sa vezme z čiary, útvaru alebo skupiny vybranej v DB strome. Pôdorys oreže zvislo, obrys na stene
+  vodorovne cez stenu. *Presah* pridá pás okolo čiary, aby na nej body steny neostali rozrezané.
+- Ďalší nakreslený obrys v režime boundary oreže to, čo je práve vidno (napr. z domu jednu stenu). Predošlý orez sa tým v
+  zozname vypne, zapnúť sa dá kedykoľvek.
+- **Zoznam orezov:** zaškrtnutie orez zapne a vypne, dvojklik na názov ho premenuje, dvojklik na *boundary* / *mask* režim
+  prepne. *Celé mračno* na chvíľu ukáže všetko a druhým klikom orezy vráti. Ten istý zoznam je pod šípkou tlačidla v lište.
+
+Orezy platia spolu s orezom výšky vo všetkých nástrojoch, v okne rezu aj v X-ray, kým ich nevypneš alebo nezavrieš CloudCompare
+(do súboru sa neukladajú). Mračno sa nemení, body sa len skryjú: výpočty nad celým mračnom (normály, terén, export) berú aj
+skryté body, uložené mračno je celé. Nožnice CloudCompare strihajú len viditeľné body. Ich príkaz „potvrdiť a zmazať skryté body“
+zmaže aj body skryté orezom, preto pred ním orezy vypni.
 
 ## Roviny a útvary
 

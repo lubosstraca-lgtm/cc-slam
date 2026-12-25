@@ -7,6 +7,7 @@
 #include "EdgeExport.h"
 #include "EdgeTool.h"
 #include "RunProgress.h"
+#include "ShapeClip.h"
 #include "SlamClip.h"
 #include "Voxel.h"
 
@@ -99,6 +100,15 @@ QList<QAction*> qSlamVector::getActions()
 			}
 		});
 
+		m_shapeClipAction = new QAction(QString::fromUtf8("Orez útvarom, zoznam orezov"), this);
+		m_shapeClipAction->setToolTip(QString::fromUtf8("Dočasne oreže mračno polygónom, kruhom alebo vybranou čiarou (napr. len jeden stĺp alebo dom).\n"
+		                                                "Orezy ostanú v zozname a dajú sa jednotlivo zapínať a vypínať, platia aj počas nástrojov SLAM."));
+		m_shapeClipAction->setIcon(QIcon(QStringLiteral(":/CC/plugin/qSlamVector/images/shapeclip.png")));
+		connect(m_shapeClipAction, &QAction::triggered, this, [this]() {
+			if (auto* a = m_app->getMainWindow()->findChild<QAction*>(QString::fromLatin1(slamclip::kShapeAction)))
+				a->trigger();
+		});
+
 		m_dxfAction = new QAction("Export do DXF…", this);
 		m_dxfAction->setToolTip("Hrany a útvary (vybrané objekty, inak všetky skupiny „Hrany – …“) do DXF s vrstvami");
 		m_dxfAction->setIcon(QIcon(QStringLiteral(":/CC/plugin/qSlamVector/images/dxf.png")));
@@ -126,8 +136,8 @@ QList<QAction*> qSlamVector::getActions()
 	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_DRAW, 40, {m_lineAction});
 	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_CHECK, 20, {m_devAction});
 	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_EXPORT, 10, {m_dxfAction});
-	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_VIEW, 30, {m_clipAction});
-	return {m_edgeAction, m_lineAction, m_pipeAction, m_devAction, m_clipAction, m_dxfAction};
+	slamkit::ui::addActions(m_app, nullptr, slamkit::ui::G_VIEW, 30, {m_clipAction, m_shapeClipAction});
+	return {m_edgeAction, m_lineAction, m_pipeAction, m_devAction, m_clipAction, m_shapeClipAction, m_dxfAction};
 }
 
 void qSlamVector::doEdgeTool(int family)

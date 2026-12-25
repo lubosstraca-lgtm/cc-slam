@@ -35,6 +35,7 @@ private:
 	QAction* m_pipeAction = nullptr;  //!< Potrubia a valce
 	QAction* m_devAction = nullptr;   //!< Odchýlky od roviny
 	QAction* m_clipAction = nullptr;  //!< permanent height clip
+	QAction* m_shapeClipAction = nullptr; //!< clips by an outline (window with the list)
 	QAction* m_dxfAction = nullptr;
 	EdgeTool* m_edgeTool = nullptr;
 	//! working index of the edge tool (2 cm voxels + normals), reused while the cloud does not change

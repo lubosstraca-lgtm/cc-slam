@@ -1193,7 +1193,7 @@ bool EdgeTool::start()
 	fillTraceFields();
 	presetFill();
 	refreshResults();
-	if (slamclip::active())
+	if (slamclip::active() || slamclip::shapesActive())
 		slamclip::apply(m_app); // clouds loaded since the clip was set
 	onToolChanged();
 	blockAppDelete(true);
@@ -5621,7 +5621,7 @@ void EdgeTool::openProfile(const edgecore::Vertex& a, const edgecore::Vertex& b)
 			const double u = dx * tx + dy * ty;
 			if (u < u0 || u > u1)
 				return;
-			if (std::fabs(-dx * ty + dy * tx) > slab || X[3 * i + 2] < clipLo || X[3 * i + 2] > clipHi)
+			if (std::fabs(-dx * ty + dy * tx) > slab || X[3 * i + 2] < clipLo || X[3 * i + 2] > clipHi || slamclip::hiddenByShape(m_cloud, unsigned(i)))
 				return;
 			unsigned c = 0xD0D0D0u;
 			if (rgb)

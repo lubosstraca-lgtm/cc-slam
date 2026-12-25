@@ -1,3 +1,4 @@
+#include "SlamClip.h"
 #include "ccXRayFilter.h"
 #include "BuildInfo.h"
 #include "XRayExport.h"
@@ -1029,6 +1030,11 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 		const int greyIdx = (S.color == 4) ? pc->getScalarFieldIndexByName(S.sfName.toStdString()) : -1;
 		const CCCoreLib::ScalarField* greySf = greyIdx >= 0 ? rawSf(pc->getScalarField(greyIdx)) : nullptr;
 		QString key = QString("%1|%2").arg(S.color).arg(S.colorEpoch);
+		// points hidden by the clips of the SLAM tools or by a tool are left out
+		const auto& vis = pc->getTheVisibilityArray();
+		const bool hidden = pc->isVisibilityTableInstantiated() && vis.size() == pc->size();
+		if (hidden)
+			key += QString("|vis%1").arg(slamclip::shapesRevision());
 		if (shownSf)
 			key += QString("|%1|%2|%3").arg(quintptr(shownSf)).arg(double(shownSf->saturationRange().start())).arg(double(shownSf->saturationRange().stop()));
 		if (greySf)
@@ -1041,8 +1047,11 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 		const size_t n = pc->size();
 		if (n == 0)
 			continue;
-		const size_t stride = (n + share - 1) / share;
-		const size_t m = (n + stride - 1) / stride;
+		size_t shown = n;
+		if (hidden)
+			shown = std::max<size_t>(1, size_t(std::count(vis.begin(), vis.end(), static_cast<unsigned char>(CCCoreLib::POINT_VISIBLE))));
+		const size_t stride = (shown + share - 1) / share; // the budget goes to what is seen
+		const size_t m = (shown + stride - 1) / stride;
 		std::vector<GpuPoint> buf;
 		try
 		{
@@ -1053,9 +1062,14 @@ void ccXRayFilter::shade(unsigned, unsigned texColor, ViewportParameters&)
 			continue;
 		}
 		const bool nr = pc->hasNormals(), cl = pc->hasColors();
-		size_t k = 0;
-		for (size_t i = 0; i < n && k < m; i += stride, ++k)
+		size_t k = 0, skip = 0;
+		for (size_t i = 0; i < n && k < m; i += hidden ? 1 : stride, ++k)
 		{
+			if (hidden && (vis[i] != CCCoreLib::POINT_VISIBLE || skip++ % stride))
+			{
+				--k;
+				continue;
+			}
 			const CCVector3* P = pc->getPoint(unsigned(i));
 			GpuPoint& g = buf[k];
 			g.x = P->x, g.y = P->y, g.z = P->z;

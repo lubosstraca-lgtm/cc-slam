@@ -9,7 +9,7 @@ zdieľajú kód (knižnica `slamkit`) a jeden spôsob zápisu výsledkov do mra�
 | **SLAM normály** (`QSLAMNORMALS_PLUGIN`) | SLAM → Príprava mračna | normály ostré na hranách, orientované k skeneru | [docs/normals.md](docs/normals.md) |
 | **SLAM intenzita** (`QSLAMINTENSITY_PLUGIN`) | SLAM → Príprava mračna | vyrovnanie intenzity medzi prechodmi (vzdialenosť, uhol dopadu, zo surových dát OmniSLAM aj zatienenie krytom), nové pole `Intensity_norm` | [docs/intensity.md](docs/intensity.md) |
 | **SLAM terén** (`QSLAMGROUND_PLUGIN`) | SLAM → Terén a stromy | klasifikácia terénu (trieda 2, výška nad terénom), model terénu (mesh, DXF vrstevnice, LandXML) | [docs/ground.md](docs/ground.md) |
-| **SLAM vektorizácia** (`QSLAMVECTOR_PLUGIN`) | SLAM → Vektorizácia a meranie | hrany, kostra budovy, útvary, miestnosti, otvory, pôdorys, línie, rezy, kóty, potrubia, odchýlky, orez výšky, DXF | [docs/vector.md](docs/vector.md) |
+| **SLAM vektorizácia** (`QSLAMVECTOR_PLUGIN`) | SLAM → Vektorizácia a meranie | hrany, kostra budovy, útvary, miestnosti, otvory, pôdorys, línie, rezy, kóty, potrubia, odchýlky, orez výšky a orez útvarom, DXF | [docs/vector.md](docs/vector.md) |
 | **Sledovanie línií V2** (`QSLAMTRACEV2_PLUGIN`) | SLAM → Vektorizácia a meranie | prerobené sledovanie línií a celých profilov: adaptívny krok, presné konce, všetky vlastnosti mračna v každom bode (pôvodné sledovanie ostáva) | [docs/tracev2.md](docs/tracev2.md) |
 | **Ghosty** (`QGHOSTFILTER_PLUGIN`) | SLAM → Príprava mračna | odrazy zo zrkadiel, vody a skla | [docs/ghosts.md](docs/ghosts.md) |
 | **X-ray** (`QXRAY_PLUGIN`) | SLAM → Zobrazenie, export v SLAM → Export výsledkov | röntgenový pohľad, export obrazu s world súborom | [docs/xray.md](docs/xray.md) |
@@ -25,7 +25,7 @@ v poradí, v akom sa zákazka robí, a sú všade rovnaké:
 
 | Skupina | Nástroje |
 |---|---|
-| Zobrazenie | X-ray pohľad, panorámy, lišta Orez výšky |
+| Zobrazenie | X-ray pohľad, panorámy, lišta Orez výšky, orez útvarom so zoznamom orezov |
 | Príprava mračna | normály, intenzita, ghosty |
 | Terén a stromy | klasifikácia a model terénu, segmentácia a editor stromov, dávka |
 | Vektorizácia a meranie | roviny a útvary, línie / značenie / vedenie, potrubia a valce, rezy, kóty |
@@ -78,6 +78,7 @@ Pole a metadáta mračna, ktoré pluginy zapisujú a čítajú:
 | `Classification` 3–5 (vegetácia), `TreeID`, `TreeClass` | TreeSeg | – |
 | `Classification` 7 / 18 (šum), `Ghost` | Ghosty | SLAM terén (vynechá šum), TreeSeg (šum nie je strom) |
 | *Orez výšky* (lišta, Spodok / Vrch / podlažie ▲▼) | lišta, spoločná pre všetky pluginy | všetky pluginy (klikanie cez hĺbku obrazu), X-ray |
+| *Orez útvarom* (boundary / mask, zoznam orezov): bit 0x40 v tabuľke viditeľnosti mračna, `slamkit/cc/SlamClip.h` | okno *Orez útvarom*, spoločné pre všetky pluginy | všetky pluginy, X-ray, okno rezu |
 | polyline v DB (DXF z *File → Open*, hrany, línie, stromy) | SLAM vektorizácia, TreeSeg, CloudCompare, SLAM panorámy (kresba, skupina s `SN_results` a `SN_layer`) | SLAM panorámy (v panoráme so zákrytom a odchýlkou), DXF export vektorizácie (kresba z panorám) |
 | `Classification` (štetec v panoráme) | SLAM panorámy | Terén, Ghosty, TreeSeg |
 | skupina *GCP kontrola* | SLAM kontrola | SLAM panorámy (body v panoráme) |

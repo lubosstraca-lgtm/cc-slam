@@ -1430,6 +1430,7 @@ void GhostTool::updateVisibility()
 	{
 		m_cloud->unallocateVisibilityArray();
 	}
+	slamclip::applyTo(m_cloud); // the clips of the toolbar stay
 	m_cloud->prepareDisplayForRefresh();
 	if (m_associatedWin)
 		m_associatedWin->redraw(false, false);

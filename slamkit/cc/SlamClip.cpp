@@ -1,5 +1,6 @@
 #include "SlamClip.h"
 #include "ScreenPick.h"
+#include "ShapeClip.h"
 
 #include <QApplication>
 #include <QVariantMap>
@@ -8,10 +9,15 @@
 #include <ccHObject.h>
 #include <ccMainAppInterface.h>
 #include <ccPointCloud.h>
+#include <ccPolyline.h>
 #include <ccShiftedObject.h>
 
 // Qt
 #include <QCheckBox>
+#include <QDataStream>
+#include <QFileDialog>
+#include <QHash>
+#include <QIODevice>
 #include <QDoubleSpinBox>
 #include <QLabel>
 #include <QAction>
@@ -21,6 +27,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <thread>
 
 namespace slamclip
 {
@@ -31,6 +38,7 @@ namespace
 {
 const char* kProp = "slamkit.slamclip";
 const char* kPickProp = "slamkit.slamclip.pick";
+const char* kShapesProp = "slamkit.slamclip.shapes";
 ccMainAppInterface* s_app = nullptr;
 int s_rev = -1;
 
@@ -90,6 +98,150 @@ bool passes(double z)
 	return (!s.useBottom || z >= s.bottom) && (!s.useTop || z <= s.top);
 }
 
+// ---- clips by an outline: shared the same way (the list as bytes + a revision)
+namespace
+{
+void put(QDataStream& d, const slamkit::ClipRegion& r)
+{
+	for (double x : r.prism.m)
+		d << x;
+	d << r.prism.margin << quint32(r.prism.poly.size());
+	for (const auto& p : r.prism.poly)
+		d << p[0] << p[1];
+	d << quint32(r.within.size());
+	for (const auto& w : r.within)
+		put(d, w);
+}
+
+void get(QDataStream& d, slamkit::ClipRegion& r)
+{
+	for (double& x : r.prism.m)
+		d >> x;
+	quint32 n = 0;
+	d >> r.prism.margin >> n;
+	r.prism.poly.clear();
+	for (quint32 i = 0; i < n && d.status() == QDataStream::Ok; ++i)
+	{
+		std::array<double, 2> p{};
+		d >> p[0] >> p[1];
+		r.prism.poly.push_back(p);
+	}
+	r.prism.prepare();
+	d >> n;
+	r.within.clear();
+	for (quint32 i = 0; i < n && d.status() == QDataStream::Ok; ++i)
+	{
+		r.within.emplace_back();
+		get(d, r.within.back());
+	}
+}
+
+//! the points of a line or of a label: results stay whole, only clouds and meshes are clipped
+bool verticesOfLine(ccPointCloud* pc)
+{
+	if (pc->getParent() && pc->getParent()->isKindOf(CC_TYPES::POLY_LINE))
+		return true;
+	for (unsigned i = 0; i < pc->getChildrenNumber(); ++i)
+		if (auto* pl = dynamic_cast<ccPolyline*>(pc->getChild(i)))
+			if (pl->getAssociatedCloud() == static_cast<CCCoreLib::GenericIndexedCloudPersist*>(pc))
+				return true;
+	return false;
+}
+
+//! removes our bit from the visibility table; a table that hides nothing more goes away
+void clearShapes(ccPointCloud* pc)
+{
+	if (!pc->isVisibilityTableInstantiated())
+		return;
+	bool other = false;
+	for (unsigned char& v : pc->getTheVisibilityArray())
+	{
+		v = static_cast<unsigned char>(v & ~kHiddenBit);
+		other |= v != 0;
+	}
+	if (!other)
+		pc->unallocateVisibilityArray();
+}
+
+slamkit::ClipSet clipsFor(const ccPointCloud* pc, const Shapes& s)
+{
+	slamkit::ClipSet out;
+	const double scale = 1.0 / pc->getGlobalScale();
+	const CCVector3d sh = pc->getGlobalShift();
+	const double shift[3] = {-sh.x, -sh.y, -sh.z};
+	for (const ShapeClip& c : s.clips)
+		if (s.on && c.on)
+			(c.mask ? out.hide : out.keep).push_back(c.region.forLocal(scale, shift));
+	return out;
+}
+} // namespace
+
+int shapesRevision()
+{
+	return qApp ? qApp->property(kShapesProp).toMap().value("rev", 0).toInt() : 0;
+}
+
+Shapes shapes()
+{
+	static Shapes s;
+	static int rev = 0;
+	const QVariantMap m = qApp ? qApp->property(kShapesProp).toMap() : QVariantMap();
+	const int now = m.value("rev", 0).toInt();
+	if (now == rev)
+		return s;
+	rev = now;
+	s = Shapes();
+	QDataStream d(m.value("data").toByteArray());
+	d.setVersion(QDataStream::Qt_5_12);
+	qint32 next = 1;
+	quint32 n = 0;
+	d >> s.on >> next >> n;
+	s.nextId = next;
+	for (quint32 i = 0; i < n && d.status() == QDataStream::Ok; ++i)
+	{
+		ShapeClip c;
+		qint32 id = 0;
+		d >> id >> c.name >> c.on >> c.mask;
+		c.id = id;
+		get(d, c.region);
+		s.clips.push_back(c);
+	}
+	return s;
+}
+
+void setShapes(ccMainAppInterface* app, const Shapes& s)
+{
+	QByteArray data;
+	{
+		QDataStream d(&data, QIODevice::WriteOnly);
+		d.setVersion(QDataStream::Qt_5_12);
+		d << s.on << qint32(s.nextId) << quint32(s.clips.size());
+		for (const ShapeClip& c : s.clips)
+		{
+			d << qint32(c.id) << c.name << c.on << c.mask;
+			put(d, c.region);
+		}
+	}
+	QVariantMap m;
+	m["rev"] = shapesRevision() + 1;
+	m["data"] = data;
+	if (qApp)
+		qApp->setProperty(kShapesProp, m);
+	apply(app);
+}
+
+bool shapesActive()
+{
+	const Shapes s = shapes();
+	return s.any(false) || s.any(true);
+}
+
+bool hiddenByShape(const ccPointCloud* pc, unsigned i)
+{
+	const auto& vis = pc->getTheVisibilityArray();
+	return i < vis.size() && (vis[i] & kHiddenBit);
+}
+
 void applyTo(ccHObject* obj)
 {
 	if (!obj)
@@ -97,22 +249,51 @@ void applyTo(ccHObject* obj)
 	if (!obj->isKindOf(CC_TYPES::POINT_CLOUD) && !obj->isKindOf(CC_TYPES::MESH))
 		return;
 	obj->removeAllClipPlanes();
-	if (!active())
-		return;
-	auto* sh = dynamic_cast<ccShiftedObject*>(obj);
-	auto local = [sh](double z) { return sh ? sh->toLocal3d(CCVector3d(0, 0, z)).z : z; };
-	const State& s = state();
-	if (s.useBottom)
-	{
+	auto plane = [obj](double a, double b, double c, double d) {
 		ccClipPlane p;
-		p.equation = Tuple4Tpl<double>(0, 0, 1, -local(s.bottom));
+		p.equation = Tuple4Tpl<double>(a, b, c, d);
 		obj->addClipPlanes(p);
+	};
+	if (active())
+	{
+		auto* sh = dynamic_cast<ccShiftedObject*>(obj);
+		auto local = [sh](double z) { return sh ? sh->toLocal3d(CCVector3d(0, 0, z)).z : z; };
+		const State& s = state();
+		if (s.useBottom)
+			plane(0, 0, 1, -local(s.bottom));
+		if (s.useTop)
+			plane(0, 0, -1, local(s.top));
 	}
-	if (s.useTop)
+	auto* pc = dynamic_cast<ccPointCloud*>(obj);
+	if (!pc || pc->size() == 0)
+		return;
+	const Shapes s = shapes();
+	if (!(s.any(false) || s.any(true)) || verticesOfLine(pc))
 	{
-		ccClipPlane p;
-		p.equation = Tuple4Tpl<double>(0, 0, -1, local(s.top));
-		obj->addClipPlanes(p);
+		clearShapes(pc);
+		return;
+	}
+	if (pc->getTheVisibilityArray().size() != pc->size() && !pc->resetVisibilityArray())
+		return; // not enough memory: stays whole
+	auto& vis = pc->getTheVisibilityArray();
+	const int threads = std::max(1, std::min(32, int(std::thread::hardware_concurrency())));
+	const slamkit::ClipCount c =
+	    slamkit::markClipped(reinterpret_cast<const float*>(pc->getPoint(0)), pc->size(), clipsFor(pc, s), kHiddenBit, vis.data(), threads);
+	if (c.visible == pc->size())
+	{
+		pc->unallocateVisibilityArray(); // nothing hidden: the faster way of drawing
+		return;
+	}
+	// planes around what is left: CloudCompare then skips the hidden parts already when it chooses what to
+	// draw (a single pole of a large cloud would otherwise fill in slowly). With the height clip 6 planes,
+	// the number every graphics card has.
+	if (c.visible && s.any(false))
+	{
+		const double e = 0.01;
+		plane(1, 0, 0, -(double(c.lo[0]) - e));
+		plane(-1, 0, 0, double(c.hi[0]) + e);
+		plane(0, 1, 0, -(double(c.lo[1]) - e));
+		plane(0, -1, 0, double(c.hi[1]) + e);
 	}
 }
 
@@ -130,9 +311,97 @@ void apply(ccMainAppInterface* app)
 	root->filterChildren(all, true, CC_TYPES::POINT_CLOUD, false);
 	root->filterChildren(all, true, CC_TYPES::MESH, false);
 	for (ccHObject* o : all)
+	{
 		applyTo(o);
+		o->prepareDisplayForRefresh();
+	}
 	app->refreshAll();
 }
+
+namespace
+{
+bool s_saving = false; //!< a file is being saved: the clouds are whole
+
+//! what the clip of a cloud was computed from
+struct Seen
+{
+	int rev = -1, shapesRev = -1;
+	unsigned size = 0;
+	const void* points = nullptr;
+	CCVector3d lo, shift;
+	bool table = false;
+	bool operator==(const Seen& o) const
+	{
+		return rev == o.rev && shapesRev == o.shapesRev && size == o.size && points == o.points && (lo - o.lo).norm2() == 0 &&
+		       (shift - o.shift).norm2() == 0;
+	}
+};
+
+//! clouds loaded, changed or stripped of their visibility table (by CloudCompare's scissors) since the last
+//! apply() get the clip again; a cloud loaded with points hidden by a clip of another session is made whole.
+//! CloudCompare writes the visibility table into BIN files, so it goes away while a file is being saved.
+void syncClouds(ccMainAppInterface* app)
+{
+	static QHash<unsigned, Seen> seen;
+	ccHObject* root = app->dbRootObject();
+	if (!root)
+		return;
+	if (QWidget* modal = QApplication::activeModalWidget())
+	{
+		auto* f = qobject_cast<QFileDialog*>(modal); // the native dialog of Windows has this object too
+		if (f && f->acceptMode() == QFileDialog::AcceptSave && !s_saving && shapesActive())
+		{
+			s_saving = true;
+			ccHObject::Container clouds;
+			root->filterChildren(clouds, true, CC_TYPES::POINT_CLOUD, false);
+			for (ccHObject* o : clouds)
+				if (auto* pc = dynamic_cast<ccPointCloud*>(o))
+					clearShapes(pc);
+		}
+		return; // also the progress window of the saving
+	}
+	if (s_saving)
+	{
+		s_saving = false;
+		apply(app);
+	}
+	const bool shaped = shapesActive(), any = shaped || active();
+	ccHObject::Container all;
+	root->filterChildren(all, true, CC_TYPES::POINT_CLOUD, false);
+	QHash<unsigned, Seen> now;
+	bool changed = false;
+	for (ccHObject* o : all)
+	{
+		auto* pc = dynamic_cast<ccPointCloud*>(o);
+		if (!pc || !pc->size())
+			continue;
+		Seen k;
+		k.rev = revision();
+		k.shapesRev = shapesRevision();
+		k.size = pc->size();
+		k.points = pc->getPoint(0);
+		k.lo = pc->getOwnBB().minCorner().toDouble();
+		k.shift = pc->getGlobalShift();
+		const auto it = seen.constFind(pc->getUniqueID());
+		const bool known = it != seen.constEnd();
+		const bool same = known && *it == k;
+		const bool lost = same && it->table && !pc->isVisibilityTableInstantiated();
+		// the clips were applied when they were set; only what happened to the cloud since then matters here
+		const bool cloudChanged = !known || it->size != k.size || it->points != k.points || (it->lo - k.lo).norm2() > 0 || (it->shift - k.shift).norm2() > 0;
+		if ((any && (cloudChanged || lost)) || (!any && !known && pc->isVisibilityTableInstantiated()))
+		{
+			applyTo(pc);
+			pc->prepareDisplayForRefresh();
+			changed = true;
+		}
+		k.table = shaped && pc->isVisibilityTableInstantiated();
+		now.insert(pc->getUniqueID(), k);
+	}
+	seen = now;
+	if (changed)
+		app->refreshAll();
+}
+} // namespace
 
 // =====================================================================================
 
@@ -143,6 +412,8 @@ int revision()
 
 void setFromClick(int mode, double z)
 {
+	if (mode < 1 || mode > 3)
+		return; // kDrawing
 	State& s = state();
 	if (mode == 1)
 		s.top = z, s.useTop = true;
@@ -238,6 +509,8 @@ void installToolBar(ccMainAppInterface* app, const QIcon& icon)
 	up->setToolTip(QString::fromUtf8("Orez o podlažie vyššie"));
 	QAction* pickStorey = tb->addAction(QString::fromUtf8("Podlažie klikom"));
 	pickStorey->setToolTip(QString::fromUtf8("Klik na podlahu: spodok 0,2 m pod ňou, vrch o výšku podlažia vyššie"));
+	tb->addSeparator();
+	installShapeClip(app, tb);
 	mw->addToolBar(Qt::TopToolBarArea, tb);
 
 	// ---- state <-> widgets
@@ -365,6 +638,7 @@ void installToolBar(ccMainAppInterface* app, const QIcon& icon)
 			refresh();
 		if (!pendingPick() && saved->size() == 3)
 			stopListening(), refresh(); // taken by a tool
+		syncClouds(app);
 	});
 	poll->start(400);
 	refresh();

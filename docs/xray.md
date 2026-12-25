@@ -18,7 +18,7 @@ Plugin je súčasťou balíka SLAM pluginov – návod na inštaláciu je v [REA
 4. Polylínie (hrany, línie, obrysy) sa kreslia navrch.
 
 Body sa do grafickej karty pošlú raz (rovnomerne zriedené na *max. počet bodov*, ~20 B na bod) a znova len pri
-zmene mračna, budgetu alebo farieb. Orezové roviny mračien (clipping) platia aj v X-ray.
+zmene mračna, budgetu alebo farieb. Orezové roviny mračien (clipping) platia aj v X-ray, rovnako body skryté orezom útvarom.
 
 ## Nastavenia
 
