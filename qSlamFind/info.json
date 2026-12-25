@@ -1,0 +1,16 @@
+{
+	"type": "Standard",
+	"name": "SLAM find (drawing by example)",
+	"icon": ":/CC/plugin/qSlamFind/images/icon.png",
+	"description": "Search by example: one object (manhole cover, post, lamp, sign, road marking) is marked in the cloud and all similar ones are found without any trained model, checked in a list and drawn into a layer as points, outlines and axes.",
+	"authors": [
+		{
+			"name": "lubosstraca-lgtm"
+		}
+	],
+	"maintainers": [
+		{
+			"name": "lubosstraca-lgtm"
+		}
+	]
+}

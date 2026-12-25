@@ -369,6 +369,17 @@ def g_intensity(d, c):
     d.line(P([(4, 56), (61, 56)]), fill=c.F, width=LW(2))
 
 
+def g_find(d, c):
+    # one marked post and the same ones found in a row, one of them being drawn
+    d.polygon(P([(4, 58), (60, 58), (60, 50), (4, 50)]), fill=c.S)
+    for x, h, col in ((14, 34, c.A), (33, 30, c.F), (50, 26, c.F)):
+        d.line(P([(x, 54), (x, 54 - h)]), fill=col, width=LW(4))
+        d.ellipse(P([(x - 5, 49 - h), (x + 5, 59 - h)]), fill=col)
+    d.ellipse(P([(3, 10), (25, 32)]), outline=c.A, width=LW(3))
+    d.line(P([(28, 12), (52, 12)]), fill=c.A, width=LW(3))
+    arrow(d, 44, 12, 58, 12, c.A, 3.5, 7)
+
+
 ICONS = [  # path, group, glyph, label
     ('qSlamNormals/images/icon.png', 'proc', g_normals, 'SLAM normály'),
     ('qSlamGround/images/icon.png', 'proc', g_ground_house, 'Klasifikácia terénu'),
@@ -385,6 +396,7 @@ ICONS = [  # path, group, glyph, label
     ('qSlamTraceV2/images/marking.png', 'vec', g_mark_v2, 'Vodorovné značenie V2'),
     ('qSlamBrush/images/icon.png', 'vec', g_brush, 'Zvýrazňovač'),
     ('qSlamTraceV2/images/wire.png', 'vec', g_wire_v2, 'Vedenie V2'),
+    ('qSlamFind/images/icon.png', 'vec', g_find, 'Kreslenie podľa vzoru'),
     ('qTreeSeg/images/icon.png', 'tree', g_treeseg, 'Segmentácia stromov'),
     ('qTreeSeg/images/export.png', 'tree', g_tree_export, 'Export stromov'),
     ('qTreeSeg/images/edit.png', 'tree', g_tree_edit, 'Editor stromov'),
