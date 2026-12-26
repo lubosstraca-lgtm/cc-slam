@@ -16,8 +16,9 @@ Mračno nemusí mať normály. Čiary na ceste potrebujú intenzitu (alebo farby
 |---|---|
 | Uložiť | ďalší ťah, **Enter** alebo *Ukončiť* |
 | Nesedí, má to byť iná čiara | **Tab** alebo **1 – 5** (zoznam v okne) |
+| Uložiť viac nájdených naraz | **+** pri čiare v zozname (alebo Ctrl + klik); myš nad riadkom ukáže čiaru bielou v pohľade |
 | Zahodiť | **Esc** (keď nie je čo zahodiť, ukončí nástroj) |
-| Späť | **Backspace**: zahodí nájdenú čiaru, inak odstráni naposledy uloženú |
+| Späť | **Backspace**: zahodí nájdenú čiaru, inak odstráni naposledy uloženú (čiary uložené spolu naraz) |
 | Šírka štetca | **+** a **−** |
 | Otáčať | **Ctrl + ľavé tlačidlo**; posun pravým a priblíženie kolieskom ako vždy |
 | Voľne otáčať dlhšie | **medzerník** = pauza |
@@ -54,13 +55,17 @@ Všetko ide do skupiny „SLAM – mračno“, takže čiary vidí panel vrstiev
 Ťah chytá len to, čo je v pohľade vidno, takže *Orez výšky* a *Orez útvarom* pomáhajú dostať sa k čiare zakrytej
 niečím iným. Pri rozpoznaní sa najprv použijú aj skryté body, aby sa okraj orezu nebral ako hrana; ak sa tak nič
 nenájde, skúsi sa to ešte raz len z viditeľných bodov (napr. orezaný krík pred obrubníkom).
-Pri vodiči pred stenou či stromom sa oplatí natočiť pohľad tak, aby za ním bolo voľno.
+Za vodičom nemusí byť voľno, musí byť len pod štetcom. Keď je tam vodičov viac (napr. trolej pod nosným lanom),
+ponúkne ich všetky.
 
 ## Ako presné to je
 
 V skúške na umelej ulici so známymi rozmermi, 4000 bodov/m² a so šumom: obrubník do 1 mm, rohy a rúry
 do 0,5 mm, čiary na ceste asi 4 mm, vodič asi 11 mm. Pri riedkom mračne (900 bodov/m²) môže byť spodná alebo horná
 hrana obrubníka vedľa až o 3 cm.
+
+Vodiče: náhodné ťahy (rôzna vzdialenosť, smer pohľadu, aj s pozadím) po vodičoch v D1d4 a LMRK, 330 ťahov: správny
+vodič je hneď prvý v 96 % a v ďalších 3 % ho treba vybrať zo zoznamu.
 
 Na skutočných mračnách zatiaľ **nespozná**: obrubník, hneď za ktorým rastú kríky alebo tráva; vrch múru s oplechovaním;
 koľajnice; strmé kotviace lano; stupňovitý stĺp; veľmi vyblednutú krajnicu.

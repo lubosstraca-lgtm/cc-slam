@@ -1,7 +1,7 @@
 #pragma once
 // The highlighter in the 3D view: a rough stroke with the left button -> what is under it is recognised
 // (core/BrushCore) and its exact line shown. The next stroke or Enter keeps it ("SLAM – cloud", the DXF
-// layer by its kind), Tab / 1..5 = another reading of the stroke, Esc throws it away, Backspace undoes.
+// layer by its kind), Tab / 1..5 = another reading of the stroke (more of them with "+"), Esc throws it away, Backspace undoes.
 // A stroke that goes on from a saved line makes that line longer instead of adding another one.
 // Turning the view: Ctrl + left button (or the pause); shifting and zooming as always.
 
@@ -35,7 +35,6 @@ class QMouseEvent;
 class QPushButton;
 class QScrollArea;
 class QSpinBox;
-class QToolButton;
 class QVBoxLayout;
 
 class BrushTool : public ccOverlayDialog
@@ -61,6 +60,7 @@ private:
 	{
 		brush::Found what;
 		int number = 0;
+		int batch = 0;   //!< saved together, undone together
 		unsigned id = 0; //!< its object in the DB
 		std::shared_ptr<Done> before;
 	};
@@ -75,16 +75,19 @@ private:
 	brush::Stroke strokeOf(const std::vector<QPointF>& path) const;
 	brush::Params params() const;
 
-	void choose(int option);
+	void choose(int option, bool also = false); //!< also = added to / taken from the chosen ones
+	void showChosen();
+	std::vector<brush::Found> chosen() const;
 	bool active() const { return m_option >= 0 && size_t(m_option) < m_options.size(); }
 	void commit();
+	QString save(const brush::Found& f); //!< what was done, empty = nothing
 	void discard();
 	void undo();
 	unsigned addToDb(const brush::Found& f, int number);
 	QString textOf(const brush::Found& f) const;    //!< "Obrubník, v. 5 cm, 6,72 m"
 	std::vector<brush::Line> linesOf(const brush::Found& f) const; //!< the ones chosen in the panel (kerb edges)
 
-	void showPreview();
+	void showPreview(int hint = -1); //!< hint = an option under the mouse, shown in white
 	void clearPreview();
 	void updateUi();
 	void setInfo(const QString& html);
@@ -108,9 +111,11 @@ private:
 
 	std::vector<brush::Found> m_options;
 	int m_option = -1;
+	std::vector<char> m_on; //!< the options that will be saved (more of them when wanted)
 	std::vector<Done> m_done;
 	unsigned m_groupId = 0;
 	int m_counter = 0;
+	int m_batch = 0;
 
 	slamkit::DeleteGuard m_delGuard;
 	slamkit::KeyCatcher* m_keys = nullptr;
@@ -124,7 +129,7 @@ private:
 	slamkit::win::InfoBox* m_info = nullptr;
 	QWidget* m_optBox = nullptr;
 	QVBoxLayout* m_optLay = nullptr;
-	std::vector<QToolButton*> m_optBtn;
+	std::vector<QWidget*> m_optRow;
 	QPushButton* m_bSave = nullptr;
 	QPushButton* m_bUndo = nullptr;
 	QPushButton* m_bDrop = nullptr;

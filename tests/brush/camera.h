@@ -107,6 +107,15 @@ struct Camera
 		}
 		// the visible points under the brush, on a grid of 3 pixels
 		std::vector<char> done(size_t(w) * size_t(h), 0);
+		std::vector<std::array<int, 2>> empty;
+		size_t asked = 0;
+		auto read = [&](int u, int v, std::vector<brush::Stroke::Hit>& to) {
+			if (u >= w || v >= h || who[size_t(v) * size_t(w) + size_t(u)] == 0xffffffffu)
+				return false;
+			const float* p = xyz + 3 * size_t(who[size_t(v) * size_t(w) + size_t(u)]);
+			to.push_back({{p[0], p[1], p[2]}, double(u), double(v)});
+			return true;
+		};
 		for (const auto& q : S.px)
 			for (double a = -radius; a <= radius; a += 3)
 				for (double b = -radius; b <= radius; b += 3)
@@ -115,12 +124,18 @@ struct Camera
 					if (u < 0 || v < 0 || u >= w || v >= h || std::hypot(u - q[0], v - q[1]) > radius)
 						continue;
 					const size_t k = size_t(v) * size_t(w) + size_t(u);
-					if (done[k] || who[k] == 0xffffffffu)
+					if (done[k])
 						continue;
-					done[k] = 1;
-					const float* p = xyz + 3 * size_t(who[k]);
-					S.hits.push_back({{p[0], p[1], p[2]}, double(u), double(v)});
+					done[k] = 1, ++asked;
+					if (!read(u, v, S.hits))
+						empty.push_back({u, v});
 				}
+		// mostly the sky: the pixels between too (as the tool does)
+		if (double(empty.size()) > 0.6 * double(asked))
+			for (const auto& e : empty)
+				for (int o = 1; o < 9; ++o)
+					if (read(e[0] + o % 3, e[1] + o / 3, S.thin))
+						break;
 		const Camera* C = this;
 		S.project = [C](const Vertex& p, double& x, double& y) { return C->project(p, x, y); };
 		double x = 0, y = 0;

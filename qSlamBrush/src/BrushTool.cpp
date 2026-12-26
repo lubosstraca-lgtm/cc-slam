@@ -137,10 +137,15 @@ public:
 	double radius = 12;
 	bool cursorOn = false;
 	QPointF cursor;
-	QString label;
-	Vertex labelAt{0, 0, 0};
-	std::vector<std::vector<Vertex>> lines; //!< the found line, in the coordinates of the cloud
-	QColor color;
+	//! a found line, in the coordinates of the cloud
+	struct Shown
+	{
+		std::vector<std::vector<Vertex>> lines;
+		QColor color;
+		QString label;
+		Vertex labelAt{0, 0, 0};
+	};
+	std::vector<Shown> shown;
 	ccGLWindowInterface* win = nullptr;
 
 	//! the camera has moved since the last painting
@@ -148,7 +153,7 @@ public:
 	{
 		ccGLCameraParameters c;
 		win->getGLCameraParameters(c);
-		return !lines.empty() && (!std::equal(c.modelViewMat.data(), c.modelViewMat.data() + 16, m_cam.modelViewMat.data()) ||
+		return !shown.empty() && (!std::equal(c.modelViewMat.data(), c.modelViewMat.data() + 16, m_cam.modelViewMat.data()) ||
 		                          !std::equal(c.projectionMat.data(), c.projectionMat.data() + 16, m_cam.projectionMat.data()));
 	}
 
@@ -160,7 +165,57 @@ protected:
 		if (win)
 			win->getGLCameraParameters(m_cam);
 		// over the points, so that they never hide it
-		for (const auto& l : lines)
+		for (const Shown& v : shown)
+			drawLines(p, v);
+		p.setBrush(Qt::NoBrush);
+		if (!path.empty())
+		{
+			QPainterPath q(path.front());
+			for (size_t i = 1; i < path.size(); ++i)
+				q.lineTo(path[i]);
+			if (path.size() == 1)
+				q.lineTo(path.front() + QPointF(0.1, 0));
+			p.strokePath(q, QPen(QColor(255, 235, 0, 110), 2 * radius, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		}
+		if (cursorOn)
+		{
+			p.setPen(QPen(QColor(0, 0, 0, 120), 3));
+			p.drawEllipse(cursor, radius, radius);
+			p.setPen(QPen(QColor(255, 235, 0), 1.5));
+			p.drawEllipse(cursor, radius, radius);
+		}
+		QFont f = font();
+		f.setBold(true);
+		f.setPointSizeF(std::max(9.0, f.pointSizeF()));
+		p.setFont(f);
+		std::vector<QRectF> used;
+		for (const Shown& v : shown)
+		{
+			QPointF at;
+			if (v.label.isEmpty() || !onScreen(v.labelAt, at))
+				continue;
+			QRectF r = QFontMetricsF(f).boundingRect(v.label).adjusted(-8, -5, 8, 5);
+			r.moveCenter(at + QPointF(0, -radius - r.height()));
+			r.moveLeft(std::clamp(r.left(), 4.0, std::max(4.0, width() - r.width() - 4)));
+			r.moveTop(std::clamp(r.top(), 4.0, std::max(4.0, height() - r.height() - 4)));
+			// under the ones already there
+			for (size_t i = 0; i < used.size(); ++i)
+				for (const QRectF& u : used)
+					if (u.intersects(r))
+						r.moveTop(u.bottom() + 2);
+			used.push_back(r);
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(20, 20, 20, 200));
+			p.drawRoundedRect(r, 5, 5);
+			p.setPen(QColor(255, 235, 0));
+			p.drawText(r, Qt::AlignCenter, v.label);
+		}
+	}
+
+private:
+	void drawLines(QPainter& p, const Shown& s) const
+	{
+		for (const auto& l : s.lines)
 			for (size_t i = 1; i < l.size(); ++i)
 			{
 				// in parts: what is behind the camera is left out
@@ -179,56 +234,18 @@ protected:
 					a = b, have = ok;
 				}
 				p.strokePath(q, QPen(QColor(0, 0, 0, 150), 4.5));
-				p.strokePath(q, QPen(color, 2.5));
+				p.strokePath(q, QPen(s.color, 2.5));
 			}
-		for (const auto& l : lines)
+		p.setPen(QPen(QColor(0, 0, 0, 180), 1));
+		p.setBrush(s.color);
+		for (const auto& l : s.lines)
 			for (const Vertex& v : l)
 			{
 				QPointF a;
 				if (onScreen(v, a))
-				{
-					p.setPen(QPen(QColor(0, 0, 0, 180), 1));
-					p.setBrush(color);
 					p.drawRect(QRectF(a.x() - 3, a.y() - 3, 6, 6));
-				}
 			}
-		p.setBrush(Qt::NoBrush);
-		if (!path.empty())
-		{
-			QPainterPath q(path.front());
-			for (size_t i = 1; i < path.size(); ++i)
-				q.lineTo(path[i]);
-			if (path.size() == 1)
-				q.lineTo(path.front() + QPointF(0.1, 0));
-			p.strokePath(q, QPen(QColor(255, 235, 0, 110), 2 * radius, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-		}
-		if (cursorOn)
-		{
-			p.setPen(QPen(QColor(0, 0, 0, 120), 3));
-			p.drawEllipse(cursor, radius, radius);
-			p.setPen(QPen(QColor(255, 235, 0), 1.5));
-			p.drawEllipse(cursor, radius, radius);
-		}
-		QPointF at;
-		if (!label.isEmpty() && onScreen(labelAt, at))
-		{
-			QFont f = font();
-			f.setBold(true);
-			f.setPointSizeF(std::max(9.0, f.pointSizeF()));
-			p.setFont(f);
-			QRectF r = QFontMetricsF(f).boundingRect(label).adjusted(-8, -5, 8, 5);
-			r.moveCenter(at + QPointF(0, -radius - r.height()));
-			r.moveLeft(std::clamp(r.left(), 4.0, std::max(4.0, width() - r.width() - 4)));
-			r.moveTop(std::clamp(r.top(), 4.0, std::max(4.0, height() - r.height() - 4)));
-			p.setPen(Qt::NoPen);
-			p.setBrush(QColor(20, 20, 20, 200));
-			p.drawRoundedRect(r, 5, 5);
-			p.setPen(QColor(255, 235, 0));
-			p.drawText(r, Qt::AlignCenter, label);
-		}
 	}
-
-private:
 	bool onScreen(const Vertex& v, QPointF& at) const
 	{
 		CCVector3d o;
@@ -293,7 +310,7 @@ BrushTool::BrushTool(ccMainAppInterface* app, QWidget* parent)
 	m_optLay = new QVBoxLayout(m_optBox);
 	m_optLay->setContentsMargins(0, 0, 0, 0);
 	m_optLay->setSpacing(3);
-	m_optLay->addWidget(new slamkit::win::Hint(T("Ak to má byť iná čiara (Tab alebo číslo):")));
+	m_optLay->addWidget(new slamkit::win::Hint(T("Ak to má byť iná čiara (Tab alebo číslo), <b>+</b> pridá ďalšiu:")));
 	v->addWidget(m_optBox);
 
 	v->addWidget(slamkit::win::line());
@@ -352,7 +369,7 @@ BrushTool::BrushTool(ccMainAppInterface* app, QWidget* parent)
 		if (m_over)
 			m_over->radius = 0.5 * w, m_over->update();
 	});
-	connect(m_kerb, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { choose(m_option); });
+	connect(m_kerb, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { if (active()) showChosen(); });
 	updateUi();
 }
 
@@ -535,6 +552,10 @@ void BrushTool::stop(bool accepted)
 
 bool BrushTool::eventFilter(QObject* obj, QEvent* e)
 {
+	if (e->type() == QEvent::Enter || e->type() == QEvent::Leave)
+		for (size_t i = 0; i < m_optRow.size(); ++i)
+			if (obj == m_optRow[i]) // the mouse over an option: it is shown in the view
+				showPreview(e->type() == QEvent::Enter ? int(i) : -1);
 	if (obj != m_view || !m_over)
 		return ccOverlayDialog::eventFilter(obj, e);
 	switch (e->type())
@@ -661,18 +682,36 @@ brush::Stroke BrushTool::strokeOf(const std::vector<QPointF>& path) const
 					under[size_t(r) * size_t(cols) + size_t(c)] = 1;
 			}
 	}
+	auto read = [&](int x, int y, std::vector<brush::Stroke::Hit>& to) {
+		CCVector3d P;
+		if (x < 0 || y < 0 || x >= W || y >= int(H) || !slamkit::depthAt(m_associatedWin, x, y, P))
+			return false;
+		to.push_back({{P.x, P.y, P.z}, double(x), double(y)});
+		return true;
+	};
+	std::vector<size_t> empty;
+	size_t asked = 0;
 	for (int r = 0; r < rows; ++r)
 		for (int c = 0; c < cols; ++c)
 		{
-			if (!under[size_t(r) * size_t(cols) + size_t(c)])
+			const size_t k = size_t(r) * size_t(cols) + size_t(c);
+			if (!under[k])
 				continue;
-			const int x = int(std::lround(x0 - R + c * step)), y = int(std::lround(y0 - R + r * step));
-			if (x < 0 || y < 0 || x >= W || y >= int(H))
-				continue;
-			CCVector3d P;
-			if (slamkit::depthAt(m_associatedWin, x, y, P))
-				S.hits.push_back({{P.x, P.y, P.z}, double(x), double(y)});
+			++asked;
+			if (!read(int(std::lround(x0 - R + c * step)), int(std::lround(y0 - R + r * step)), S.hits))
+				empty.push_back(k);
 		}
+	// mostly the sky: a thin wire slips through the grid, so the pixels between are read too
+	if (step > 1 && double(empty.size()) > 0.6 * double(asked))
+	{
+		size_t left = 16000;
+		for (size_t k : empty)
+		{
+			bool have = false;
+			for (int o = 1; o < step * step && !have && left; ++o, --left)
+				have = read(int(std::lround(x0 - R + double(k % size_t(cols)) * step)) + o % step, int(std::lround(y0 - R + double(k / size_t(cols)) * step)) + o / step, S.thin);
+		}
+	}
 	return S;
 }
 
@@ -727,7 +766,9 @@ void BrushTool::finishStroke()
 		// a click, not a stroke: the line that is shown stays
 		done();
 		if (active())
-			choose(m_option);
+			showChosen();
+		else
+			setInfo(T("<b>Klik nestačí.</b> Drž ľavé tlačidlo a prejdi po čiare aspoň krátky kus."));
 		return;
 	}
 	// what was shown is right when the work goes on
@@ -834,56 +875,102 @@ std::vector<Line> BrushTool::linesOf(const Found& f) const
 	return out;
 }
 
-void BrushTool::choose(int option)
+void BrushTool::choose(int option, bool also)
 {
 	if (option < 0 || size_t(option) >= m_options.size())
 	{
 		updateUi();
 		return;
 	}
-	m_option = option;
-	for (QToolButton* b : m_optBtn)
-		m_optLay->removeWidget(b), b->hide(), b->deleteLater();
-	m_optBtn.clear();
+	const size_t k = size_t(option);
+	if (!also)
+	{
+		m_on.assign(m_options.size(), 0);
+		m_on[k] = 1;
+	}
+	else if (!m_on[k] || std::count(m_on.begin(), m_on.end(), char(1)) > 1) // one stays always
+		m_on[k] = !m_on[k];
+	m_option = m_on[k] ? option : int(std::find(m_on.begin(), m_on.end(), char(1)) - m_on.begin());
+	showChosen();
+}
+
+void BrushTool::showChosen()
+{
+	for (QWidget* w : m_optRow)
+		m_optLay->removeWidget(w), w->hide(), w->deleteLater();
+	m_optRow.clear();
 	for (size_t i = 0; m_options.size() > 1 && i < m_options.size(); ++i)
 	{
+		auto* row = new QWidget;
+		auto* h = new QHBoxLayout(row);
+		h->setContentsMargins(0, 0, 0, 0);
+		h->setSpacing(3);
 		QToolButton* b = slamkit::win::toggle(QString("%1   %2").arg(i + 1).arg(textOf(m_options[i])));
 		b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-		b->setChecked(int(i) == option);
-		connect(b, &QToolButton::clicked, this, [this, i] { QTimer::singleShot(0, this, [this, i] { choose(int(i)); }); });
-		m_optLay->addWidget(b);
-		m_optBtn.push_back(b);
+		b->setChecked(m_on[i]);
+		connect(b, &QToolButton::clicked, this, [this, i] {
+			const bool also = QApplication::keyboardModifiers() & Qt::ControlModifier;
+			QTimer::singleShot(0, this, [this, i, also] { choose(int(i), also); });
+		});
+		h->addWidget(b, 1);
+		QToolButton* p = slamkit::win::toggle(m_on[i] ? T("✓") : QString("+"), m_on[i] ? T("Túto čiaru neuložiť") : T("Uložiť aj túto čiaru, spolu s vybranými"));
+		p->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+		p->setFixedWidth(30);
+		p->setChecked(m_on[i]);
+		connect(p, &QToolButton::clicked, this, [this, i] { QTimer::singleShot(0, this, [this, i] { choose(int(i), true); }); });
+		h->addWidget(p);
+		row->installEventFilter(this);
+		m_optLay->addWidget(row);
+		m_optRow.push_back(row);
 	}
-	const Found& f = m_options[size_t(option)];
-	QString s = QString("<b>%1</b>").arg(textOf(f));
-	s += T("<br>Nová čiara: rovno ďalší ťah, táto sa uloží sama. <b>Esc</b> ju zahodí.");
-	if (f.coverage < 0.8)
-		s += T("<br><span style='color:#606060'>Zreteľná je na %1 % ťahu, skontroluj ju.</span>").arg(int(std::lround(100 * f.coverage)));
+	const std::vector<Found> all = chosen();
+	QString s;
+	for (const Found& f : all)
+		s += QString("%1<b>%2</b>").arg(s.isEmpty() ? "" : "<br>").arg(textOf(f));
+	s += all.size() > 1 ? T("<br>Rovno ďalší ťah ich uloží všetky. <b>Esc</b> ich zahodí.") : T("<br>Nová čiara: rovno ďalší ťah, táto sa uloží sama. <b>Esc</b> ju zahodí.");
+	if (all.size() == 1 && all.front().coverage < 0.8)
+		s += T("<br><span style='color:#606060'>Zreteľná je na %1 % ťahu, skontroluj ju.</span>").arg(int(std::lround(100 * all.front().coverage)));
 	showPreview();
 	setInfo(s);
 }
 
-void BrushTool::showPreview()
+std::vector<Found> BrushTool::chosen() const
+{
+	std::vector<Found> out;
+	for (size_t i = 0; i < m_options.size() && i < m_on.size(); ++i)
+		if (m_on[i])
+			out.push_back(m_options[i]);
+	return out;
+}
+
+void BrushTool::showPreview(int hint)
 {
 	clearPreview();
 	if (!m_over || !active())
 		return;
-	const Found& f = m_options[size_t(m_option)];
-	const ccColor::Rgba c = lookOf(f.kind).color;
-	m_over->color = QColor(c.r, c.g, c.b);
-	for (const Line& l : linesOf(f))
-	{
-		m_over->lines.insert(m_over->lines.end(), l.pieces.begin(), l.pieces.end());
-		if (!l.stations.empty())
-			m_over->label = textOf(f), m_over->labelAt = l.stations[l.stations.size() / 2];
-	}
+	auto add = [this](const Found& f, bool onlyHint) {
+		StrokeView::Shown v;
+		const ccColor::Rgba c = lookOf(f.kind).color;
+		v.color = onlyHint ? QColor(255, 255, 255) : QColor(c.r, c.g, c.b);
+		for (const Line& l : linesOf(f))
+		{
+			v.lines.insert(v.lines.end(), l.pieces.begin(), l.pieces.end());
+			if (!l.stations.empty())
+				v.label = textOf(f), v.labelAt = l.stations[l.stations.size() / 2];
+		}
+		m_over->shown.push_back(std::move(v));
+	};
+	for (const Found& f : chosen())
+		add(f, false);
+	if (hint >= 0 && size_t(hint) < m_options.size())
+		add(m_options[size_t(hint)], true);
 	m_over->update();
 }
 
 void BrushTool::clearPreview()
 {
 	if (m_over)
-		m_over->label.clear(), m_over->lines.clear(), m_over->update();
+		m_over->shown.clear(), m_over->update();
 }
 
 // ------------------------------------------------------------------------------------------- saving
@@ -967,25 +1054,39 @@ void BrushTool::commit()
 {
 	if (!active())
 		return;
-	Done d;
-	d.what = m_options[size_t(m_option)];
-	d.what.lines = linesOf(d.what);
+	const std::vector<Found> all = chosen();
 	m_options.clear();
 	m_option = -1;
 	clearPreview();
-	ccHObject* root = m_app ? m_app->dbRootObject() : nullptr;
-	if (d.what.lines.empty() || !root || !cloud())
+	++m_batch;
+	QString s;
+	for (const Found& f : all)
+		s += save(f);
+	if (s.isEmpty())
 	{
 		updateUi();
 		return;
 	}
+	setInfo(s + hintText());
+	m_app->updateUI();
+}
+
+QString BrushTool::save(const Found& f)
+{
+	Done d;
+	d.batch = m_batch;
+	d.what = f;
+	d.what.lines = linesOf(d.what);
+	ccHObject* root = m_app ? m_app->dbRootObject() : nullptr;
+	if (d.what.lines.empty() || !root || !cloud())
+		return QString();
 	// does it go on from a line saved before? (the last ones first)
 	int from = -1;
 	Found joined;
 	for (int i = int(m_done.size()) - 1; m_join->isChecked() && i >= 0 && from < 0 && i > int(m_done.size()) - 30; --i)
 	{
 		const Found& o = m_done[size_t(i)].what;
-		if (o.kind != d.what.kind || o.lines.size() != d.what.lines.size() || !root->find(m_done[size_t(i)].id))
+		if (m_done[size_t(i)].batch == m_batch || o.kind != d.what.kind || o.lines.size() != d.what.lines.size() || !root->find(m_done[size_t(i)].id))
 			continue;
 		if ((o.kind == brush::K_KERB || o.kind == brush::K_PIPE || o.kind == brush::K_MARKING) && std::fabs(o.size - d.what.size) > 0.02 + 0.35 * std::max(o.size, d.what.size))
 			continue;
@@ -1034,19 +1135,15 @@ void BrushTool::commit()
 			d.before = std::make_shared<Done>(old);
 			m_done.erase(m_done.begin() + from);
 			m_done.push_back(d);
-			setInfo(T("Predĺžené: <b>%1</b>.<br>").arg(textOf(d.what)) + hintText());
-			m_app->updateUI();
-			return;
+			return T("Predĺžené: <b>%1</b>.<br>").arg(textOf(d.what));
 		}
 	}
 	d.number = ++m_counter;
 	d.id = addToDb(d.what, d.number);
-	if (d.id)
-	{
-		m_done.push_back(d);
-		setInfo(T("Uložené: <b>%1</b>.<br>").arg(text) + hintText());
-	}
-	m_app->updateUI();
+	if (!d.id)
+		return QString();
+	m_done.push_back(d);
+	return T("Uložené: <b>%1</b>.<br>").arg(text);
 }
 
 void BrushTool::discard()
@@ -1066,13 +1163,18 @@ void BrushTool::undo()
 		return;
 	}
 	ccHObject* root = m_app ? m_app->dbRootObject() : nullptr;
-	while (root && !m_done.empty())
+	// all the lines saved together
+	QString s;
+	int batch = 0;
+	std::vector<Done> back;
+	while (root && !m_done.empty() && (!batch || m_done.back().batch == batch))
 	{
-		Done d = m_done.back();
+		const Done d = m_done.back();
 		m_done.pop_back();
 		ccHObject* o = root->find(d.id);
 		if (!o)
 			continue; // deleted by hand meanwhile
+		batch = d.batch;
 		const QString name = o->getName();
 		m_app->removeFromDB(o);
 		if (d.before)
@@ -1080,17 +1182,23 @@ void BrushTool::undo()
 			Done b = *d.before;
 			b.id = addToDb(b.what, b.number);
 			if (b.id)
-				m_done.push_back(b);
-			setInfo(T("Predĺženie vrátené: <b>%1</b>.<br>").arg(textOf(b.what)) + hintText());
+				back.push_back(b);
+			s += T("Predĺženie vrátené: <b>%1</b>.<br>").arg(textOf(b.what));
 		}
 		else
-			setInfo(T("Odstránené: %1.<br>").arg(name) + hintText());
-		m_app->updateUI();
-		if (m_associatedWin)
-			m_associatedWin->redraw(false, false);
+			s += T("Odstránené: %1.<br>").arg(name);
+	}
+	std::sort(back.begin(), back.end(), [](const Done& a, const Done& b) { return a.batch < b.batch; });
+	m_done.insert(m_done.end(), back.begin(), back.end());
+	if (!batch)
+	{
+		updateUi();
 		return;
 	}
-	updateUi();
+	setInfo(s + hintText());
+	m_app->updateUI();
+	if (m_associatedWin)
+		m_associatedWin->redraw(false, false);
 }
 
 void BrushTool::setPaused(bool on)
@@ -1102,7 +1210,9 @@ void BrushTool::setPaused(bool on)
 		m_over->path.clear(), m_over->cursorOn = false, m_over->update();
 	slamkit::pauseMessage(m_associatedWin, on);
 	m_bPause->setText(on ? T("Kresliť (medzerník)") : T("Pauza (medzerník)"));
-	setInfo(on ? T("<b>Pauza</b> – štetec nekreslí. Otáčaj ľavým tlačidlom, dvojklik = stred otáčania.") : active() ? QString("<b>%1</b>").arg(textOf(m_options[size_t(m_option)])) : hintText());
+	setInfo(on ? T("<b>Pauza</b> – štetec nekreslí. Otáčaj ľavým tlačidlom, dvojklik = stred otáčania.") : hintText());
+	if (!on && active())
+		showChosen();
 }
 
 void BrushTool::onKey(int key)

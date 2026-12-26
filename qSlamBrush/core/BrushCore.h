@@ -57,6 +57,7 @@ struct Stroke
 		double x = 0, y = 0; //!< its pixel
 	};
 	std::vector<Hit> hits;
+	std::vector<Hit> thin; //!< more of them, read between the pixels of the grid where it hit nothing (for wires only)
 	//! where a point is on the screen; false = behind the camera
 	std::function<bool(const Vertex&, double& x, double& y)> project;
 	Vertex view{0, 0, -1}; //!< direction from the eye into the scene (at the stroke)

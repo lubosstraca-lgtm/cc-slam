@@ -1852,26 +1852,71 @@ void surfaceLines(const Context& X, const Layer& L, Result& R)
 
 // ------------------------------------------------------------------------------- wires
 
-//! points around a straight piece: only the wire itself, nothing beside it
-bool alone(const PointSource& src, const Vertex& c, const Vertex& d, double radius)
+//! a straight piece of something thin: nothing goes on to the side of it. Judged by stretches of 10 cm, so
+//! that a dropper, a clamp or a crossing wire at one place does not matter
+bool alone(const PointSource& src, const Vertex& c0, const Vertex& d0)
 {
 	std::vector<TracePt> q;
-	src.query(c, 0.45, q);
-	double in = 0, out = 0;
-	const double r1 = std::max(0.05, 1.5 * radius);
+	src.query(c0, 0.45, q);
+	Vertex c = c0, d = d0;
+	std::vector<Vertex> own;
+	// the axis exactly here
+	for (int it = 0; it < 3; ++it)
+	{
+		own.clear();
+		for (const TracePt& p : q)
+		{
+			const Vertex v = {p.x, p.y, p.z};
+			if (std::fabs(dot(sub(v, c), d)) < 0.35 && lineDist(v, c, d) < (it ? 0.05 : 0.08))
+				own.push_back(v);
+		}
+		if (own.size() < 4)
+			return false;
+		Vertex m, e;
+		fitLine3(own, 0, own.size() - 1, m, e);
+		if (std::fabs(dot(e, d)) > 0.9)
+			c = m, d = e;
+		else
+			break;
+	}
+	std::array<double, 8> in{}, ring{}, wide{};
 	for (const TracePt& p : q)
 	{
-		const Vertex r = {p.x - c[0], p.y - c[1], p.z - c[2]};
-		const double a = dot(r, d);
-		if (std::fabs(a) > 0.35)
+		const Vertex v = {p.x, p.y, p.z};
+		const double a = dot(sub(v, c), d) + 0.4, e = lineDist(v, c, d);
+		if (a < 0 || a >= 0.8)
 			continue;
-		const double e = norm(sub(r, mul(d, a)));
-		if (e < r1)
-			in += 1;
-		else if (e < 0.25)
-			out += 1;
+		const size_t k = std::min<size_t>(7, size_t(a / 0.1));
+		(e < 0.05 ? in : e < 0.13 ? ring : wide)[k] += e < 0.25 ? 1 : 0;
 	}
-	return in >= 4 && out < 0.35 * in;
+	const double all = std::accumulate(in.begin(), in.end(), 0.0);
+	if (all < 4)
+		return false;
+	// few points: together
+	if (all < 40)
+		return std::accumulate(ring.begin(), ring.end(), 0.0) + std::accumulate(wide.begin(), wide.end(), 0.0) < 0.35 * all;
+	int clean = 0, used = 0;
+	for (size_t k = 0; k < 8; ++k)
+		if (in[k] >= 0.25 * all / 8)
+			++used, clean += ring[k] <= 0.15 * in[k] ? 1 : 0;
+	return used >= 4 && clean >= 0.6 * used;
+}
+
+//! enough points for a surface, or a wire measured very densely
+bool elongated(const std::vector<TracePt>& q, const Vertex& c)
+{
+	std::vector<Vertex> p;
+	for (size_t i = 0; i < q.size(); i += 1 + q.size() / 400)
+		if (std::hypot(q[i].x - c[0], q[i].y - c[1], q[i].z - c[2]) < 0.25)
+			p.push_back({q[i].x, q[i].y, q[i].z});
+	if (p.size() < 8)
+		return false;
+	Vertex m, d;
+	fitLine3(p, 0, p.size() - 1, m, d);
+	size_t in = 0;
+	for (const Vertex& v : p)
+		in += lineDist(v, m, d) < 0.06;
+	return in > 0.5 * double(p.size());
 }
 
 void wires(const Context& X, const std::vector<VHit>& H, Result& R)
@@ -1894,7 +1939,7 @@ void wires(const Context& X, const std::vector<VHit>& H, Result& R)
 	{
 		std::vector<v2::Station> st;
 	};
-	std::vector<Got> got;
+	std::vector<Got> got, bad; //!< bad: followed, but no wire (not followed again from every point of it)
 	int tries = 0;
 	for (int k = 0; k < bins && got.size() < 4; ++k)
 	{
@@ -1904,24 +1949,27 @@ void wires(const Context& X, const std::vector<VHit>& H, Result& R)
 		{
 			if (got.size() >= 4 || tries > 400)
 				break;
-			bool known = false;
-			for (const Got& g : got)
-				for (size_t i = 1; i < g.st.size() && !known; ++i)
-				{
-					const Vertex a = g.st[i - 1].pos, d = sub(g.st[i].pos, a);
-					const double t = std::clamp(dot(sub(s, a), d) / std::max(1e-12, dot(d, d)), 0.0, 1.0);
-					known = dist(s, add(a, mul(d, t))) < 0.12;
-				}
-			if (known)
+			auto on = [&](const std::vector<Got>& G, double r) {
+				for (const Got& g : G)
+					for (size_t i = 1; i < g.st.size(); ++i)
+					{
+						const Vertex a = g.st[i - 1].pos, d = sub(g.st[i].pos, a);
+						const double t = std::clamp(dot(sub(s, a), d) / std::max(1e-12, dot(d, d)), 0.0, 1.0);
+						if (dist(s, add(a, mul(d, t))) < r)
+							return true;
+					}
+				return false;
+			};
+			if (on(got, 0.12) || on(bad, 0.05))
 				continue;
 			// cheap look first: a wire has few points around
 			std::vector<TracePt> q;
 			X.src.query(s, 0.25, q);
-			if (q.size() < 4 || q.size() > 900)
+			if (q.size() < 4 || (q.size() > 900 && !elongated(q, s)))
 				continue;
 			++tries;
 			v2::WireTpl T = v2::learnWire(X.src, s, wp);
-			if (!T.ok || !alone(X.src, T.at, T.dir, T.radius))
+			if (!T.ok || !alone(X.src, T.at, T.dir))
 				continue;
 			// along the stroke, not across it
 			double x0, y0, x1, y1, t0 = 0, t1 = 0;
@@ -1952,9 +2000,8 @@ void wires(const Context& X, const std::vector<VHit>& H, Result& R)
 			int free_ = 0, all = 0;
 			for (size_t i = 0; i < W.st.size(); i += std::max<size_t>(1, W.st.size() / 25))
 				if (X.under(W.st[i].pos, nullptr, nullptr, 1.5))
-					++all, free_ += alone(X.src, W.st[i].pos, W.st[i].dir, T.radius) ? 1 : 0;
-			if (all && free_ >= 0.6 * all)
-				got.push_back({W.st});
+					++all, free_ += alone(X.src, W.st[i].pos, W.st[i].dir) ? 1 : 0;
+			(all && free_ >= 0.6 * all ? got : bad).push_back({W.st});
 		}
 	}
 	for (const Got& g : got)
@@ -1973,6 +2020,11 @@ void wires(const Context& X, const std::vector<VHit>& H, Result& R)
 			seen.fill(0);
 		};
 		auto in = [&](size_t i) { return u[i] <= 1.25 && t[i] >= 0 && t[i] <= L; };
+		auto mark = [&](double a, double b) {
+			for (int k = int(std::min(a, b) / L * 40); k <= int(std::max(a, b) / L * 40); ++k)
+				if (k >= 0 && k < 40)
+					seen[size_t(k)] = 1;
+		};
 		for (size_t i = 0; i < g.st.size(); ++i)
 		{
 			if (!in(i))
@@ -1982,7 +2034,7 @@ void wires(const Context& X, const std::vector<VHit>& H, Result& R)
 				{
 					const double e = t[i] < 0 ? 0 : L, f = (e - t[i - 1]) / (t[i] - t[i - 1]);
 					if (std::isfinite(f) && f >= 0 && f <= 1)
-						run.push_back(add(g.st[i - 1].pos, mul(sub(g.st[i].pos, g.st[i - 1].pos), f)));
+						run.push_back(add(g.st[i - 1].pos, mul(sub(g.st[i].pos, g.st[i - 1].pos), f))), mark(t[i - 1], e);
 				}
 				flush();
 				continue;
@@ -1991,13 +2043,10 @@ void wires(const Context& X, const std::vector<VHit>& H, Result& R)
 			{
 				const double e = t[i - 1] < 0 ? 0 : L, f = (e - t[i - 1]) / (t[i] - t[i - 1]);
 				if (std::isfinite(f) && f >= 0 && f <= 1)
-					run.push_back(add(g.st[i - 1].pos, mul(sub(g.st[i].pos, g.st[i - 1].pos), f)));
+					run.push_back(add(g.st[i - 1].pos, mul(sub(g.st[i].pos, g.st[i - 1].pos), f))), mark(e, t[i]);
 			}
 			// the stretch from the station before it
-			const double a = run.size() > 1 || (i > 0 && in(i - 1)) ? t[i - 1] : t[i];
-			for (int k = int(std::min(a, t[i]) / L * 40); k <= int(std::max(a, t[i]) / L * 40); ++k)
-				if (k >= 0 && k < 40)
-					seen[size_t(k)] = 1;
+			mark(i > 0 && in(i - 1) ? t[i - 1] : t[i], t[i]);
 			run.push_back(g.st[i].pos);
 		}
 		flush();
@@ -2477,21 +2526,27 @@ Result recognise(const PointSource& src, const Stroke& s, const Params& p)
 		return R;
 	}
 	Context X{src, s, path, p};
-	std::vector<VHit> H;
-	for (const auto& h : s.hits)
-	{
-		double t = 0;
-		const double d = path.at(h.x, h.y, t) / s.radiusPx;
-		if (d <= 1.05 && t >= 0 && t <= path.length)
-			H.push_back({h.p, t, d});
-	}
-	if (H.size() < 8)
+	auto under = [&](const std::vector<Stroke::Hit>& in, std::vector<VHit>& out) {
+		for (const auto& h : in)
+		{
+			double t = 0;
+			const double d = path.at(h.x, h.y, t) / s.radiusPx;
+			if (d <= 1.05 && t >= 0 && t <= path.length)
+				out.push_back({h.p, t, d});
+		}
+	};
+	std::vector<VHit> H, all;
+	under(s.hits, H);
+	under(s.thin, all);
+	all.insert(all.end(), H.begin(), H.end());
+	// a thin wire against the sky has a few visible pixels only
+	if (all.size() >= 3 && (p.kinds & (1u << K_WIRE)))
+		wires(X, all, R);
+	if (H.size() < 8 && R.options.empty())
 	{
 		R.error = "no points";
 		return R;
 	}
-	if (p.kinds & (1u << K_WIRE))
-		wires(X, H, R);
 	std::vector<Layer> layers = layersOf(H, path.length);
 	for (Layer& L : layers)
 	{
