@@ -43,18 +43,34 @@ celý profil alebo plocha.
 |---|---|---|
 | Koľajnice | koľaj 1435 mm (49E1, 60E1): obe koľajnice + os; samostatná koľajnica 49E1 (S49), 60E1 (UIC60), R65 | prevýšenie koľaje do 7° |
 | Oceľové zvodidlá | zvodnica 310 × 80 mm (profil A, B), NH4 350 × 94 mm | náklon do 8° |
-| Betónové zvodidlá | jersey 0,80 / 1,00 / 1,20 m obojstranné, 1,00 / 1,20 m jednostranné | šírka −5 až +7 cm, náklon do 5° |
+| Betónové zvodidlá | jersey 0,80 / 1,00 / 1,20 m obojstranné, 1,00 / 1,20 m jednostranné | šírka −5 až +7 cm, náklon do 5°, znížený nábeh až po 18 cm nad cestou |
 | Obrubníky | cestný 15 cm (nad cestou 2 až 18 cm), nízky (2 až 7 cm), s prídlažbou 25 cm | výška |
 | Ostatné | múrik / podmurovka, betónová žľabovka 60 cm | výška 20 až 120 cm a šírka 15 až 50 cm; hĺbka |
 
-- **Koľajnica** sa sleduje podľa hlavy (temeno a boky). Stojina a päta sú často v tieni alebo v štrku a výsledok by
-  ťahali nabok. Pri celej koľaji daj oba kliky na **tú istú** koľajnicu.
+- **Koľajnica** sa sleduje podľa hlavy (temeno a boky). Ak hlava v skene chýba (úzke lesklé veci sken často
+  vyfiltruje) a vidno len stojinu a pätu, poloha hlavy sa odhadne z celého prierezu a ďalej sa sleduje to, čo v bodoch
+  naozaj je. Nástroj to napíše; polohu vtedy skontroluj v reze (kláves **G**). Pri celej koľaji daj oba kliky na **tú istú**
+  koľajnicu.
+- **Znížený nábeh jersey** netreba vyberať zvlášť: horná hrana klesá s ním až po koniec, päta ostáva na ceste.
 - **Čo zo skenu nevidno** (druhá strana jersey, zadná hrana), sa dopočíta z tvaru. Nástroj to napíše a línia má v názve
   „(dopočítané z tvaru)“. Šírka jersey sa dá zmerať, len ak vidno aj vzdialenú hornú hranu.
 - **Iný rozmer**: *Editor…* otvorí vybraný prvok ako základ, uprav ho a ulož pod vlastným názvom.
 - Vlny zvodnice (medzi hranami) a hĺbka žľabovky sú približné, katalógy uvádzajú len vonkajšie rozmery.
 - **Vyber správny typ**: zvodnica sa dá „napasovať“ aj na vrch betónového zvodidla. Žliabková (električková)
   koľajnica v ceste v ponuke nie je, zo zarovnanej koľajnice nie je v reze vidno tvar.
+
+### Napasovať profil ručne v reze (26. 12.)
+
+Keď prvok v skene vidno zle alebo výsledok nesedí, profil sa dá položiť rukou:
+
+- zaškrtni **Po druhom kliku napasovať ručne v reze**, alebo
+- pri hotovom sledovaní stlač **G** (tlačidlo *Napasovať v reze*); keď sa prvok nenašiel, G otvorí to isté okno.
+
+V okne je rez bodmi a nad ním profil, pri koľajnici slabou čiarou aj stojina a päta. Myšou sa profil ťahá, modrý krúžok
+ho natočí, zelené štvorčeky menia rozmer, šípky posúvajú o 1 mm (so Shift o 1 cm), Q / E natáčajú o 0,1°. *Pritiahnuť
+k bodom* ho dorovná na najbližšie body. Posuvníkom hore (PageUp / PageDown) sa ide po prvku; profil možno položiť aj vo
+viacerých rezoch, napr. v oblúku. **Sledovať odtiaľto** potom ide od položených miest ďalej: ak nakreslený tvar v bodoch
+dobre sedí, sleduje sa tvar, inak to, ako prvok pri položenom profile v skene vyzerá.
 
 Rozmery: ArcelorMittal Transport Rails (49E1, 60E1, R65), TPV 167 (NH4), TPV MEISER (A, B), TPV PREFA a CS-BETON
 (šírka v päte a výšky zvodidiel), sklony New Jersey 7,5 cm / 55° / 84° z americkej predlohy, katalógové listy
@@ -64,10 +80,15 @@ Jadro: `qSlamVector/core/ProfilePresets` (zoznam), `VecProfile` má navyše medz
 náklon, „môže byť vidno len časť“ a miesta, kde nesmú byť body (vedľa hlavy a nad ňou). `fitVecProfile` meria oboma
 smermi: body na profil aj profil na body.
 
-Overené len na syntetických skenoch (`tests/v2/run_presets_v2.cpp`: oblúk R 120 m, sklon 2 %, šum 6 mm, rozostup 12 mm,
+Syntetické skeny (`tests/v2/run_presets_v2.cpp`: oblúk R 120 m, sklon 2 %, šum 6 mm, rozostup 12 mm,
 tiene, štrk, stĺpiky, náhodné kliky): 76 zo 76 trás nájdených celých, línie do 1 až 5 mm, vzdialená horná hrana jersey do
 1,5 cm; holá zem vedľa prvku sa odmietne. Pri šume 10 mm a rozostupe 20 mm koľajnice do 6 mm. V CloudCompare 2.14.0
-preklikaná ulica s koľajou, jersey, zvodnicou a obrubníkom. **Na skutočných skenoch zatiaľ neoverené.**
+preklikaná ulica s koľajou, jersey, zvodnicou a obrubníkom.
+
+Skutočné skeny (26. 12., `tests/v2/run_hand_v2.cpp` drží to isté na umelých): štyri koľajnice elektrifikovanej trate, na
+ktorých hlava takmer chýba, z jedného ručne položeného rezu 55 až 100 m; vzdialenosť dvoch koľajníc kolíše v strede o
+3 až 4 mm, v 90 % miest do 11 mm. Diaľnica: jersey 1,20 m a zvodnica z dvoch klikov celých 120 m. Znížené nábehy jersey
+sú overené **len na umelej scéne** (do 5 mm v bodoch línie, do 2 cm medzi nimi).
 
 ## Nové okno a menej vrcholov vodiča (23. 12.)
 

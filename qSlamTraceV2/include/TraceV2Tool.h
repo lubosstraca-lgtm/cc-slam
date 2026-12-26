@@ -127,6 +127,9 @@ private:
 	//! the two cross-sections side by side (at both clicks): the exact points are picked there (one point =
 	//! a line, more points = a profile through them, filled into `sp`)
 	bool pickSeedInSections(edgecore::Vertex& a, edgecore::Vertex& b, SeedProfile* sp = nullptr);
+	//! the profile put onto the points by hand in cross-sections: for a new object at the clicks a, b ...
+	void traceByHand(const edgecore::Vertex& a, const edgecore::Vertex& b);
+	void fitByHand(); //!< ... G: the followed object put right, or the clicks where the profile was not found
 	void saveProfile(const QString& forcedName = QString()); //!< the current profile (e.g. from the section) into the library
 	void addManualVertex(const edgecore::Vertex& P);
 	void stepOn();          //!< arrow up: follow on at the active end (stepping: a few stations)
@@ -264,6 +267,8 @@ private:
 	bool m_netEsc = false;                   //!< Esc pressed once
 	bool m_activeFront = true;            //!< the end the arrows and manual vertices work at
 	edgecore::Vertex m_first{0, 0, 0};
+	bool m_missed = false;                //!< the profile was not found at these clicks: it may be put there by hand
+	edgecore::Vertex m_missA{0, 0, 0}, m_missB{0, 0, 0};
 	unsigned m_groupID = 0;
 	int m_counter = 0;
 
@@ -287,6 +292,7 @@ private:
 	QComboBox* m_what = nullptr;
 	QWidget* m_profileBox = nullptr;
 	QComboBox* m_profile = nullptr;
+	QCheckBox* m_handFit = nullptr; //!< after the second click the profile is put onto the points by hand
 	QLabel* m_profileNote = nullptr; //!< dimensions of a ready-made profile, where to click
 	QComboBox* m_profileOut = nullptr;
 	QWidget* m_markBox = nullptr;

@@ -51,7 +51,7 @@ void ProfileView::setPoints(std::vector<Pt> pts, bool refit)
 
 void ProfileView::fit()
 {
-	QRectF r = m_extent;
+	QRectF r = m_part.isNull() ? m_extent : m_part;
 	if (!box.isNull())
 		r = r.united(box);
 	if (r.width() <= 0 || r.height() <= 0)
@@ -66,6 +66,12 @@ void ProfileView::fit()
 	m_scale = 0.92 * std::min(double(width()) / r.width(), double(height()) / r.height());
 	m_centre = r.center();
 	update();
+}
+
+void ProfileView::showPart(const QRectF& r)
+{
+	m_part = r;
+	fit();
 }
 
 QPointF ProfileView::toScreen(double u, double v) const

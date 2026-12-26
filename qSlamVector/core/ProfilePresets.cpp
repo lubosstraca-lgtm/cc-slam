@@ -18,14 +18,14 @@ VecVertex at(double x, double y, const char* name = nullptr, int group = 0)
 }
 
 //! a flat-bottomed rail (m): head width, head height (to where its underside meets the web), web
-//! thickness
+//! thickness, whole height, foot width
 struct Rail
 {
-	double head, headH, web;
+	double head, headH, web, height, foot;
 };
-const Rail k49E1 = {0.067, 0.0515, 0.014};
-const Rail k60E1 = {0.072, 0.051, 0.0165};
-const Rail kR65 = {0.075, 0.045, 0.018};
+const Rail k49E1 = {0.067, 0.0515, 0.014, 0.149, 0.125};
+const Rail k60E1 = {0.072, 0.051, 0.0165, 0.172, 0.150};
+const Rail kR65 = {0.075, 0.045, 0.018, 0.180, 0.150};
 
 //! the head of a rail: its top and sides. The underside and the web are in its shadow for a scanner above
 //! it, the foot mostly under ballast and clips. The origin is the middle of the top (moved by x)
@@ -45,6 +45,13 @@ void addRail(VecProfile& P, const Rail& r, double x, const char* topName)
 	// nor above it and in the steel: the web with the foot looks like a head lying lower
 	P.empty.push_back({x - h, x + h, 0.03, 0.13});
 	P.empty.push_back({x - h + 0.022, x + h - 0.022, -0.038, -0.022});
+	// the rest of the rail, to compare with the points when it is placed by hand
+	for (int s : {-1, 1})
+	{
+		const std::array<double, 2> q[] = {{x + s * h, under}, {x + s * r.web / 2, -r.headH}, {x + s * r.web / 2, -(r.height - 0.027)}, {x + s * r.foot / 2, -(r.height - 0.011)}, {x + s * r.foot / 2, -r.height}};
+		for (int k = 0; k + 1 < 5; ++k)
+			P.ghost.push_back(q[k]), P.ghost.push_back(q[k + 1]);
+	}
 }
 
 VecProfile rail(const Rail& r)
@@ -111,7 +118,11 @@ VecProfile jersey(double height, double width, bool oneSided)
 	VecGroup g;
 	g.name = "šírka";
 	g.dxMin = -0.05, g.dxMax = 0.07;
-	P.groups = {g};
+	VecGroup ramp; // the end pieces (and those between two heights): the same body cut off lower and lower
+	ramp.name = "nábeh";
+	ramp.dyMin = 0.18 - height;
+	P.groups = {g, ramp};
+	P.cutGroup = 2;
 	P.partial = true;
 	P.tiltMin = -5 * kDeg, P.tiltMax = 5 * kDeg;
 	return P;
@@ -153,11 +164,11 @@ std::vector<ProfilePreset> make()
 	add("rail-R65", rails, "Koľajnica R65", "Výška 180 mm, hlava 75 mm. Klikaj na hlavu koľajnice.", rail(kR65));
 	add("beam-310", steel, "Zvodnica 310 mm (profil A, B)", "Výška 310 mm, hĺbka 80 mm. Bez stĺpikov. Obojstranné zvodidlo: každá strana zvlášť.", beam(0.310, 0.080));
 	add("beam-350", steel, "Zvodnica NH4 350 mm", "Výška 350 mm, hĺbka 94 mm. Bez stĺpikov. Obojstranné zvodidlo: každá strana zvlášť.", beam(0.350, 0.094));
-	const char* nj = "Šírka v päte 59 až 71 cm sa prispôsobí. Stačí, ak je v mračne jedna strana a vrch.";
+	const char* nj = "Šírka v päte 59 až 71 cm sa prispôsobí, výška tiež: pri nábehu na konci klesá až na 18 cm. Stačí, ak je v mračne jedna strana a vrch.";
 	add("nj-080", concrete, "Jersey 0,80 m obojstranné", nj, jersey(0.80, 0.64, false));
 	add("nj-100", concrete, "Jersey 1,00 m obojstranné", nj, jersey(1.00, 0.64, false));
 	add("nj-120", concrete, "Jersey 1,20 m obojstranné", nj, jersey(1.20, 0.64, false));
-	const char* nj1 = "Zvislý chrbát, šírka v päte 46 až 58 cm sa prispôsobí.";
+	const char* nj1 = "Zvislý chrbát, šírka v päte 46 až 58 cm sa prispôsobí, výška tiež: pri nábehu na konci klesá až na 18 cm.";
 	add("nj-100-1", concrete, "Jersey 1,00 m jednostranné", nj1, jersey(1.00, 0.51, true));
 	add("nj-120-1", concrete, "Jersey 1,20 m jednostranné", nj1, jersey(1.20, 0.51, true));
 	add("kerb-15", kerbs, "Cestný obrubník 15 cm", "Líce so skosením 3 × 15 cm. Výška 6 až 18 cm nad cestou sa prispôsobí, pri vjazde klesne až na 2 cm.", kerb(0.12, 0.024, 0.02, 0.18));

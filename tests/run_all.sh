@@ -53,6 +53,7 @@ run tracev2_profsec -I$V -I$W tests/v2/run_profsec_v2.cpp $W/TraceV2.cpp $W/Wire
 run tracev2_wire -I$V -I$W tests/v2/run_wire_v2.cpp $W/TraceV2.cpp $W/WireNet.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run tracev2_wirenet -I$V -I$W tests/v2/run_wirenet.cpp $W/TraceV2.cpp $W/WireNet.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run tracev2_presets -I$V -I$W tests/v2/run_presets_v2.cpp $W/TraceV2.cpp $W/WireNet.cpp $V/ProfilePresets.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
+run tracev2_hand -I$V -I$W tests/v2/run_hand_v2.cpp $W/TraceV2.cpp $W/WireNet.cpp $V/ProfilePresets.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 run tracev2_profile -I$V -I$W tests/v2/run_profile_v2.cpp $W/TraceV2.cpp $W/WireNet.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $SK/RunIndex.cpp
 # The highlighter (brush_file needs data: built only)
 run brush -I$V -I$W -I$B -Itests/brush tests/brush/run_brush.cpp $B/BrushCore.cpp $W/TraceV2.cpp $W/WireNet.cpp $V/ProfileCore.cpp $V/LineCore.cpp $V/EdgeCore.cpp $V/TraceCore.cpp $SK/RunIndex.cpp

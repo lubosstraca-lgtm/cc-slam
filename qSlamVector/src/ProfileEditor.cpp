@@ -621,6 +621,10 @@ ProfileEditor::ProfileEditor(QWidget* parent, bool templates)
 		if (r < 0 || size_t(r) >= m_p.groups.size())
 			return;
 		m_p.groups.erase(m_p.groups.begin() + r);
+		if (m_p.cutGroup == r + 1)
+			m_p.cutGroup = 0;
+		else if (m_p.cutGroup > r + 1)
+			--m_p.cutGroup;
 		for (auto& v : m_p.v)
 			v.group = v.group == r + 1 ? 0 : (v.group > r + 1 ? v.group - 1 : v.group);
 		changed(false);

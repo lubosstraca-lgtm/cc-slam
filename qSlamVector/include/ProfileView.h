@@ -25,6 +25,8 @@ public:
 	void setPoints(std::vector<Pt> pts, bool refit = true);
 	const std::vector<Pt>& points() const { return m_pts; }
 	void fit();
+	//! the view shows this part (metres), the same scale on both axes
+	void showPart(const QRectF& r);
 	//! label of the vertical axis (e.g. global height) from v
 	void setVLabel(std::function<double(double)> f) { m_vLabel = std::move(f); update(); }
 
@@ -65,10 +67,10 @@ protected:
 	void mouseReleaseEvent(QMouseEvent* e) override;
 	void resizeEvent(QResizeEvent*) override;
 
-private:
 	QPointF toScreen(double u, double v) const;
 	QPointF toWorld(const QPointF& s) const;
 
+private:
 	void drawLayer(double gridStep);
 
 	std::vector<Pt> m_pts;
@@ -76,6 +78,7 @@ private:
 	QPointF m_centre;         //!< world point in the middle of the widget
 	QRectF m_extent;
 	bool m_fitPending = true;
+	QRectF m_part;            //!< what fit() shows (null = everything)
 	std::function<double(double)> m_vLabel;
 	// mouse
 	QPoint m_press;

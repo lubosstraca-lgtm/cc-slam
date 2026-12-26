@@ -281,6 +281,11 @@ VecProfile VecProfile::mirrored() const
 	for (auto& e : m.empty)
 		e = {-e[1], -e[0], e[2], e[3]};
 	m.tiltMin = -tiltMax, m.tiltMax = -tiltMin;
+	for (auto& g : m.ghost)
+		g[0] = -g[0];
+	if (ref)
+		m.ref = mirroredRef(*ref);
+	m.hand = {-hand[0], hand[1], -hand[2]};
 	return m;
 }
 
@@ -291,7 +296,8 @@ double VecProfile::extent() const
 		e = std::max(e, std::max(std::fabs(q.x), std::fabs(q.y)));
 	double gmax = 0;
 	for (const auto& g : groups)
-		gmax = std::max({gmax, std::fabs(g.dxMin), std::fabs(g.dxMax), std::fabs(g.dyMin), std::fabs(g.dyMax)});
+		if (cutGroup <= 0 || &g != &groups[size_t(cutGroup - 1) % groups.size()]) // (only lower)
+			gmax = std::max({gmax, std::fabs(g.dxMin), std::fabs(g.dxMax), std::fabs(g.dyMin), std::fabs(g.dyMax)});
 	return e + gmax;
 }
 
@@ -310,7 +316,7 @@ std::string vecProfileToText(const VecProfile& p)
 {
 	// version 2 only when the profile has something the first version did not know (older plugins
 	// refuse it instead of misreading it)
-	bool v2 = p.partial || p.cutEnds || !p.empty.empty() || p.tiltMin != 0 || p.tiltMax != 0;
+	bool v2 = p.partial || p.cutEnds || !p.empty.empty() || p.tiltMin != 0 || p.tiltMax != 0 || p.cutGroup > 0;
 	for (const auto& q : p.v)
 		v2 = v2 || q.gap || !q.name.empty();
 	std::ostringstream o;
@@ -318,7 +324,7 @@ std::string vecProfileToText(const VecProfile& p)
 	o << "SNVEC " << (v2 ? 2 : 1) << '\n' << p.v.size() << ' ' << p.groups.size() << ' ' << int(p.closed);
 	if (v2)
 	{
-		o << ' ' << int(p.partial) + 2 * int(p.cutEnds) << ' ' << p.tiltMin << ' ' << p.tiltMax << ' ' << p.empty.size();
+		o << ' ' << int(p.partial) + 2 * int(p.cutEnds) + 4 * p.cutGroup << ' ' << p.tiltMin << ' ' << p.tiltMax << ' ' << p.empty.size();
 		for (const auto& e : p.empty)
 			o << ' ' << e[0] << ' ' << e[1] << ' ' << e[2] << ' ' << e[3];
 	}
@@ -357,7 +363,7 @@ bool vecProfileFromText(const std::string& s, VecProfile& out)
 		p.empty.resize(ne);
 		for (auto& e : p.empty)
 			in >> e[0] >> e[1] >> e[2] >> e[3];
-		p.partial = (partial & 1) != 0, p.cutEnds = (partial & 2) != 0;
+		p.partial = (partial & 1) != 0, p.cutEnds = (partial & 2) != 0, p.cutGroup = std::max(0, partial / 4);
 	}
 	if (!in || nv > 10000 || ng > 100)
 		return false;
@@ -390,6 +396,8 @@ bool vecProfileFromText(const std::string& s, VecProfile& out)
 	for (auto& q : p.v)
 		if (q.group < 0 || q.group > int(ng))
 			q.group = 0;
+	if (p.cutGroup > int(ng))
+		p.cutGroup = 0;
 	out = std::move(p);
 	return true;
 }
@@ -574,8 +582,32 @@ std::vector<std::array<double, 2>> vecApply(const VecProfile& P, const VecFit& f
 		double x = q.x, y = q.y;
 		if (q.group > 0 && size_t(q.group) <= f.gx.size())
 			x += f.gx[size_t(q.group - 1)], y += f.gy[size_t(q.group - 1)];
-		V.push_back({f.da + cs * x - sn * y, f.db + sn * x + cs * y});
+		V.push_back({x, y});
 	}
+	if (P.cutGroup > 0 && size_t(P.cutGroup) <= f.gy.size() && f.gy[size_t(P.cutGroup - 1)] < -1e-6 && !V.empty())
+	{
+		// cut off at a lower height: the vertices above it go where the cut crosses the sides
+		const size_t n = V.size();
+		size_t top = 0;
+		for (size_t k = 1; k < n; ++k)
+			if (V[k][1] > V[top][1] + 1e-9)
+				top = k;
+		const double h = V[top][1] + f.gy[size_t(P.cutGroup - 1)];
+		size_t i0 = 0, i1 = n - 1;
+		while (i0 < top && V[i0][1] <= h)
+			++i0;
+		while (i1 > top && V[i1][1] <= h)
+			--i1;
+		auto cross = [&](size_t in, size_t outside) {
+			const double t = (h - V[outside][1]) / (V[in][1] - V[outside][1]);
+			return V[outside][0] + t * (V[in][0] - V[outside][0]);
+		};
+		const double xa = i0 > 0 ? cross(i0, i0 - 1) : V[i0][0], xb = i1 + 1 < n ? cross(i1, i1 + 1) : V[i1][0];
+		for (size_t k = i0; k <= i1; ++k)
+			V[k] = {k <= top ? xa : xb, h};
+	}
+	for (auto& q : V)
+		q = {f.da + cs * q[0] - sn * q[1], f.db + sn * q[0] + cs * q[1]};
 	return V;
 }
 
@@ -586,6 +618,396 @@ VecFit vecFlip(VecFit f)
 	for (double& g : f.gx)
 		g = -g;
 	return f;
+}
+
+namespace
+{
+//! one point per cell of `cell` (the first one in it)
+std::vector<std::array<float, 2>> thinned(const std::vector<std::array<float, 2>>& p, double cell)
+{
+	std::vector<std::pair<std::pair<int, int>, size_t>> key;
+	key.reserve(p.size());
+	for (size_t k = 0; k < p.size(); ++k)
+		key.push_back({{int(std::floor(p[k][0] / cell)), int(std::floor(p[k][1] / cell))}, k});
+	std::sort(key.begin(), key.end());
+	std::vector<std::array<float, 2>> out;
+	for (size_t k = 0; k < key.size(); ++k)
+		if (k == 0 || key[k].first != key[k - 1].first)
+			out.push_back(p[key[k].second]);
+	return out;
+}
+
+//! 1 on a point ... 0 at `tol` from the nearest one, on a grid round the points
+struct NearGrid
+{
+	double x0 = 0, y0 = 0, cell = 0.003;
+	int nx = 0, ny = 0;
+	std::vector<float> v;
+	void make(const std::vector<std::array<float, 2>>& p, double c, double tol)
+	{
+		cell = c;
+		double x1 = -1e300, y1 = -1e300;
+		x0 = y0 = 1e300;
+		for (const auto& q : p)
+			x0 = std::min(x0, double(q[0])), x1 = std::max(x1, double(q[0])), y0 = std::min(y0, double(q[1])), y1 = std::max(y1, double(q[1]));
+		if (p.empty())
+			x0 = x1 = y0 = y1 = 0;
+		x0 -= tol + cell, y0 -= tol + cell;
+		nx = int((x1 + tol + cell - x0) / cell) + 2, ny = int((y1 + tol + cell - y0) / cell) + 2;
+		v.assign(size_t(nx) * size_t(ny), 0.f);
+		const int w = int(std::ceil(tol / cell));
+		const double t2 = 1.0 / (tol * tol);
+		for (const auto& q : p)
+		{
+			const int i = int((q[0] - x0) / cell), j = int((q[1] - y0) / cell);
+			for (int b = std::max(0, j - w); b <= std::min(ny - 1, j + w); ++b)
+				for (int a = std::max(0, i - w); a <= std::min(nx - 1, i + w); ++a)
+				{
+					const double ex = x0 + a * cell - q[0], ey = y0 + b * cell - q[1];
+					float& f = v[size_t(b) * size_t(nx) + size_t(a)];
+					f = std::max(f, float(1.0 - (ex * ex + ey * ey) * t2));
+				}
+		}
+	}
+};
+//! the grid's value at (x, y), between its nodes linearly
+inline double gridAt(const std::vector<float>& v, int nx, int ny, double x0, double y0, double cell, double x, double y)
+{
+	const double u = (x - x0) / cell, w = (y - y0) / cell;
+	if (!(u >= 0 && w >= 0 && u < nx - 1 && w < ny - 1))
+		return 0;
+	const int i = int(u), j = int(w);
+	const double a = u - i, b = w - j;
+	const float* p = &v[size_t(j) * size_t(nx) + size_t(i)];
+	return (1 - b) * ((1 - a) * p[0] + a * p[1]) + b * ((1 - a) * p[nx] + a * p[nx + 1]);
+}
+void refGrid(VecRef& r)
+{
+	NearGrid g;
+	g.make(r.pts, r.cell, r.tol);
+	r.x0 = g.x0, r.y0 = g.y0, r.nx = g.nx, r.ny = g.ny;
+	r.near.swap(g.v);
+}
+} // namespace
+
+std::shared_ptr<const VecRef> mirroredRef(const VecRef& r)
+{
+	auto m = std::make_shared<VecRef>(r);
+	for (auto& q : m->pts)
+		q[0] = -q[0];
+	refGrid(*m);
+	return m;
+}
+
+std::shared_ptr<const VecRef> makeVecRef(const VecProfile& P, const std::vector<std::vector<SectionPt>>& sections, const std::vector<VecFit>& fits)
+{
+	auto R = std::make_shared<VecRef>();
+	std::vector<std::array<float, 2>> all;
+	double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300;
+	for (size_t s = 0; s < sections.size() && s < fits.size(); ++s)
+	{
+		// the outline of the object there, unrotated
+		VecFit f = fits[s];
+		f.da = f.db = f.rot = 0;
+		const auto V = vecApply(P, f);
+		std::vector<std::array<double, 4>> seg;
+		for (size_t k = 0; k < P.segments(); ++k)
+			if (!P.v[k].gap)
+				seg.push_back({V[k][0], V[k][1], V[(k + 1) % V.size()][0], V[(k + 1) % V.size()][1]});
+		for (size_t k = 0; k + 1 < P.ghost.size(); k += 2)
+			seg.push_back({P.ghost[k][0], P.ghost[k][1], P.ghost[k + 1][0], P.ghost[k + 1][1]});
+		for (const auto& q : seg)
+			x0 = std::min({x0, q[0], q[2]}), x1 = std::max({x1, q[0], q[2]}), y0 = std::min({y0, q[1], q[3]}), y1 = std::max({y1, q[1], q[3]});
+		const double reach = std::hypot(x1 - x0, y1 - y0) > 0.5 && P.ghost.empty() ? 0.05 : 0.025;
+		const double c = std::cos(fits[s].rot), n = std::sin(fits[s].rot);
+		for (const SectionPt& p : sections[s])
+		{
+			const double x = c * p.a + n * p.b, y = -n * p.a + c * p.b;
+			if (x < x0 - reach || x > x1 + reach || y < y0 - reach || y > y1 + reach)
+				continue;
+			for (const auto& q : seg)
+			{
+				const double dx = q[2] - q[0], dy = q[3] - q[1], L2 = dx * dx + dy * dy;
+				const double t = L2 > 0 ? std::clamp(((x - q[0]) * dx + (y - q[1]) * dy) / L2, 0.0, 1.0) : 0.0;
+				const double ex = x - q[0] - t * dx, ey = y - q[1] - t * dy;
+				if (ex * ex + ey * ey < reach * reach)
+				{
+					all.push_back({float(x), float(y)});
+					break;
+				}
+			}
+		}
+	}
+	const double size = std::hypot(x1 - x0, y1 - y0);
+	R->cell = std::clamp(size / 200, 0.003, 0.008);
+	R->tol = 4 * R->cell;
+	R->pts = thinned(all, R->cell);
+	R->turns = size > 0.5;
+	if (R->pts.size() < 15)
+		return nullptr;
+	refGrid(*R);
+	return R;
+}
+
+bool snapToPoints(const std::vector<SectionPt>& pts, const VecProfile& P, VecFit& f, double reach)
+{
+	const size_t ng = P.groups.size();
+	f.gx.resize(ng, 0.0), f.gy.resize(ng, 0.0);
+	if (P.ghost.empty())
+	{
+		// shift, dimensions and (within its limits) the tilt; seen in part: again without the rest
+		VecFit init = f;
+		VecFit g = fitVecProfile(pts, P, init, reach, reach, 0.015, false);
+		if (!g.ok || g.coverage < 0.15)
+			return false;
+		if (P.tiltMax - P.tiltMin < 1e-6)
+			g.rot = f.rot;
+		f = g;
+		return true;
+	}
+	double size = 0.05;
+	for (const auto& q : P.ghost)
+		size = std::max({size, std::fabs(q[0]), std::fabs(q[1])});
+	const bool turns = P.tiltMax - P.tiltMin > 1e-6;
+	VecFit g = f;
+	for (int it = 0; it < 40; ++it)
+	{
+		const double T = std::max(0.010, reach * std::pow(0.93, it));
+		VecFit s = g;
+		s.da = s.db = s.rot = 0;
+		const auto V = vecApply(P, s);
+		std::vector<std::array<double, 4>> seg;
+		for (size_t k = 0; k < P.segments(); ++k)
+			if (!P.v[k].gap)
+				seg.push_back({V[k][0], V[k][1], V[(k + 1) % V.size()][0], V[(k + 1) % V.size()][1]});
+		for (size_t k = 0; k + 1 < P.ghost.size(); k += 2)
+			seg.push_back({P.ghost[k][0], P.ghost[k][1], P.ghost[k + 1][0], P.ghost[k + 1][1]});
+		const double c = std::cos(g.rot), n = std::sin(g.rot);
+		// least squares of the shift (and the rotation) from the distances along the normals
+		double A[3][3] = {}, B[3] = {};
+		size_t used = 0;
+		for (const SectionPt& p : pts)
+		{
+			const double a = p.a - g.da, b = p.b - g.db, x = c * a + n * b, y = -n * a + c * b;
+			double best = T * T, nx = 0, ny = 0;
+			for (const auto& q : seg)
+			{
+				const double dx = q[2] - q[0], dy = q[3] - q[1], L2 = dx * dx + dy * dy;
+				const double t = L2 > 0 ? std::clamp(((x - q[0]) * dx + (y - q[1]) * dy) / L2, 0.0, 1.0) : 0.0;
+				const double ex = x - q[0] - t * dx, ey = y - q[1] - t * dy, d = ex * ex + ey * ey;
+				if (d < best)
+					best = d, nx = ex, ny = ey;
+			}
+			if (best >= T * T)
+				continue;
+			++used;
+			const double d = std::sqrt(best), w = (1 - best / (T * T)) * (1 - best / (T * T));
+			if (d < 1e-6)
+				continue;
+			nx /= d, ny /= d;
+			const double J[3] = {nx, ny, turns ? x * ny - y * nx : 0.0};
+			for (int i = 0; i < 3; ++i)
+			{
+				B[i] += w * J[i] * d;
+				for (int j = 0; j < 3; ++j)
+					A[i][j] += w * J[i] * J[j];
+			}
+		}
+		if (used < 8)
+			return false;
+		// (what the points do not say stays)
+		const double damp = 0.05 * double(used);
+		A[0][0] += damp, A[1][1] += damp, A[2][2] += damp * size * size;
+		double M[3][4];
+		for (int i = 0; i < 3; ++i)
+		{
+			for (int j = 0; j < 3; ++j)
+				M[i][j] = A[i][j];
+			M[i][3] = B[i];
+		}
+		for (int i = 0; i < 3; ++i)
+			for (int r = 0; r < 3; ++r)
+				if (r != i)
+				{
+					const double k = M[r][i] / M[i][i];
+					for (int j = i; j < 4; ++j)
+						M[r][j] -= k * M[i][j];
+				}
+		const double x = M[0][3] / M[0][0], y = M[1][3] / M[1][1], r = turns ? M[2][3] / M[2][2] : 0;
+		g.da += c * x - n * y, g.db += n * x + c * y;
+		if (turns)
+			g.rot = std::clamp(g.rot + r, std::min(P.tiltMin, f.rot), std::max(P.tiltMax, f.rot));
+	}
+	if (std::hypot(g.da - f.da, g.db - f.db) > 2 * reach)
+		return false;
+	g.ok = true;
+	f = g;
+	return true;
+}
+
+bool guessPlace(const std::vector<SectionPt>& ptsIn, const VecProfile& P, VecFit& out)
+{
+	if (P.ghost.empty() || P.v.empty())
+		return false;
+	std::vector<std::array<double, 4>> seg;
+	double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300;
+	auto put = [&](double ax, double ay, double bx, double by) {
+		seg.push_back({ax, ay, bx, by});
+		x0 = std::min({x0, ax, bx}), x1 = std::max({x1, ax, bx}), y0 = std::min({y0, ay, by}), y1 = std::max({y1, ay, by});
+	};
+	for (size_t k = 0; k < P.segments(); ++k)
+		if (!P.v[k].gap)
+			put(P.v[k].x, P.v[k].y, P.v[(k + 1) % P.v.size()].x, P.v[(k + 1) % P.v.size()].y);
+	for (size_t k = 0; k + 1 < P.ghost.size(); k += 2)
+		put(P.ghost[k][0], P.ghost[k][1], P.ghost[k + 1][0], P.ghost[k + 1][1]);
+	double px0 = 1e300, px1 = -1e300;
+	for (const auto& q : P.v)
+		px0 = std::min(px0, q.x), px1 = std::max(px1, q.x);
+	std::vector<std::array<double, 2>> along; // every ~1 cm
+	for (const auto& q : seg)
+	{
+		const int n = std::max(1, int(std::hypot(q[2] - q[0], q[3] - q[1]) / 0.01));
+		for (int i = 0; i < n; ++i)
+			along.push_back({q[0] + (q[2] - q[0]) * (i + 0.5) / n, q[1] + (q[3] - q[1]) * (i + 0.5) / n});
+	}
+	const bool two = std::any_of(P.v.begin(), P.v.end(), [](const VecVertex& q) { return q.gap; });
+	const double reach = std::max({std::fabs(x0), std::fabs(x1), std::fabs(y0), std::fabs(y1)}) * 2 + 0.1;
+	std::vector<std::array<float, 2>> t;
+	for (const SectionPt& p : ptsIn)
+		if (std::hypot(p.a, p.b) < reach)
+			t.push_back({p.a, p.b});
+	t = thinned(t, 0.004);
+	std::vector<SectionPt> pts;
+	for (const auto& q : t)
+		pts.push_back({q[0], q[1], 0, 0, 0, 0});
+	if (pts.size() < 15)
+		return false;
+	NearGrid G;
+	G.make(t, 0.004, 0.012);
+	const double least = 0.3;
+	double best = least;
+	for (size_t k = 0; k < along.size(); k += 2)
+	{
+		VecFit f;
+		f.gx.assign(P.groups.size(), 0.0), f.gy.assign(P.groups.size(), 0.0);
+		f.da = -along[k][0], f.db = -along[k][1];
+		if (!snapToPoints(pts, P, f, 0.035))
+			continue;
+		const double c = std::cos(f.rot), n = std::sin(f.rot);
+		// (of a track: of the rail that is there less)
+		double half[2] = {0, 0}, all[2] = {0, 0};
+		for (const auto& q : along)
+		{
+			const int side = two && q[0] > 0.5 * (x0 + x1);
+			all[side] += 1;
+			half[side] += gridAt(G.v, G.nx, G.ny, G.x0, G.y0, G.cell, f.da + c * q[0] - n * q[1], f.db + n * q[0] + c * q[1]);
+		}
+		const double on = two ? std::min(half[0] / std::max(1.0, all[0]), half[1] / std::max(1.0, all[1])) : half[0] / std::max(1.0, all[0]);
+		// the points where the object should be, but which do not lie on it
+		size_t in = 0, off = 0;
+		double high[3] = {-1e300, -1e300, -1e300}; // the highest points over the profile itself: its top
+		for (const auto& p : t)
+		{
+			const double a = p[0] - f.da, b = p[1] - f.db, x = c * a + n * b, y = -n * a + c * b;
+			if (x > px0 - 0.01 && x < px1 + 0.01 && y < y1 + 0.15 && y > high[2])
+				high[2] = y, std::sort(high, high + 3, [](double u, double v) { return u > v; });
+			if (x < x0 || x > x1 || y < y0 + 0.02 || y > y1 + 0.10)
+				continue;
+			++in;
+			double d = 1e300;
+			for (const auto& q : seg)
+			{
+				const double dx = q[2] - q[0], dy = q[3] - q[1], l2 = dx * dx + dy * dy, u = l2 > 0 ? std::clamp(((x - q[0]) * dx + (y - q[1]) * dy) / l2, 0.0, 1.0) : 0;
+				d = std::min(d, std::hypot(x - q[0] - u * dx, y - q[1] - u * dy));
+			}
+			off += d > 0.010;
+		}
+		// (a third of the outline is what one side shows)
+		const double s = std::min(1.0, on / 0.3) * (in ? 1.0 - double(off) / double(in) : 0.0) * std::max(0.0, 1.0 - std::fabs(high[2] - y1) / 0.05);
+		if (s > best)
+			best = s, out = f;
+	}
+	return best > least;
+}
+
+RefFit fitVecRef(const std::vector<SectionPt>& pts, const VecRef& R, const VecFit& init, double gate)
+{
+	RefFit out;
+	// the section thinned alike, within reach
+	const double rx = std::max(std::fabs(R.x0), std::fabs(R.x0 + R.nx * R.cell)), ry = std::max(std::fabs(R.y0), std::fabs(R.y0 + R.ny * R.cell));
+	const double reach = std::hypot(rx, ry) + gate + 0.08;
+	std::vector<std::array<float, 2>> S;
+	for (const SectionPt& p : pts)
+		if (std::fabs(p.a - init.da) < reach && std::fabs(p.b - init.db) < reach)
+			S.push_back({p.a, p.b});
+	S = thinned(S, R.cell);
+	if (S.size() < 8)
+		return out;
+	NearGrid G;
+	G.make(S, R.cell, R.tol);
+	const double diag = std::max(0.05, std::hypot(R.nx * R.cell, R.ny * R.cell));
+	// the reference on the points, and the points round it on the reference
+	auto score = [&](double da, double db, double rot) {
+		const double c = std::cos(rot), n = std::sin(rot);
+		double there = 0;
+		for (const auto& q : R.pts)
+			there += gridAt(G.v, G.nx, G.ny, G.x0, G.y0, G.cell, c * q[0] - n * q[1] + da, n * q[0] + c * q[1] + db);
+		there /= double(R.pts.size());
+		double on = 0;
+		size_t in = 0;
+		for (const auto& p : S)
+		{
+			const double a = p[0] - da, b = p[1] - db, x = c * a + n * b, y = -n * a + c * b;
+			if (x < R.x0 || y < R.y0 || x > R.x0 + R.nx * R.cell || y > R.y0 + R.ny * R.cell)
+				continue;
+			const double v = gridAt(R.near, R.nx, R.ny, R.x0, R.y0, R.cell, x, y);
+			on += v;
+			++in;
+		}
+		return there * (0.7 + 0.3 * (in ? on / double(in) : 0.0));
+	};
+	double best[3] = {init.da, init.db, init.rot}, sc = -1;
+	// a grid finer than the reach of a point, then smaller and smaller steps round the best one
+	const double st = std::max(0.006, 0.6 * R.tol);
+	const int n = gate > 0 ? int(std::ceil(gate / st)) : 0;
+	const double stp = n ? gate / n : 0;
+	for (int i = -n; i <= n; ++i)
+		for (int j = -n; j <= n; ++j)
+		{
+			const double da = init.da + i * stp, db = init.db + j * stp;
+			// (of two alike the one nearer to where it is expected)
+			const double v = score(da, db, init.rot) - 0.05 * (std::hypot(i * stp, j * stp) / 0.1);
+			if (v > sc)
+				sc = v, best[0] = da, best[1] = db;
+		}
+	sc = score(best[0], best[1], best[2]);
+	for (double h = std::max(0.002, 0.5 * stp); h > 0.0002; h *= 0.5)
+		for (int it = 0; it < 12; ++it)
+		{
+			bool better = false;
+			for (int k = 0; k < (R.turns ? 3 : 2); ++k)
+				for (int sg : {-1, 1})
+				{
+					double t[3] = {best[0], best[1], best[2]};
+					t[k] += sg * (k == 2 ? 2 * h / diag : h);
+					if (std::fabs(t[0] - init.da) > gate + 1e-9 || std::fabs(t[1] - init.db) > gate + 1e-9 || std::fabs(t[2] - init.rot) > 0.026)
+						continue;
+					const double v = score(t[0], t[1], t[2]);
+					if (v > sc + 1e-9)
+						sc = v, std::copy(t, t + 3, best), better = true;
+				}
+			if (!better)
+				break;
+		}
+	out.ok = true;
+	out.da = best[0], out.db = best[1], out.rot = best[2], out.score = sc;
+	double other = 0;
+	const double d = std::max(0.03, 0.12 * diag);
+	for (int sg : {-1, 1})
+		for (double up : {-0.02, 0.0, 0.02})
+			other = std::max(other, score(best[0] + sg * d, best[1] + up, best[2]));
+	out.sharp = sc > 0 ? std::clamp((sc - other) / sc, 0.0, 1.0) : 0;
+	return out;
 }
 
 std::vector<double> vecSegmentsSeen(const std::vector<SectionPt>& pts, const VecProfile& P, const VecFit& f, double tol)
@@ -764,6 +1186,20 @@ VecFit fitVecProfile(const std::vector<SectionPt>& ptsIn, const VecProfile& P, c
 		}
 	}
 	double best = eval(F);
+	// where the top is cut off comes first: the whole would rather sink than have its top lowered
+	const size_t cutG = P.cutGroup > 0 && size_t(P.cutGroup) <= ng && P.groups[size_t(P.cutGroup - 1)].dyMax - P.groups[size_t(P.cutGroup - 1)].dyMin > 1e-6 ? size_t(P.cutGroup - 1) : ng;
+	const auto cutScan = [&]() {
+		VecFit h = F;
+		for (double t = P.groups[cutG].dyMin; t <= P.groups[cutG].dyMax + 1e-9; t += 0.01)
+		{
+			h.gy[cutG] = t;
+			const double c = eval(h);
+			if (c < best)
+				best = c, F.gy[cutG] = t;
+		}
+	};
+	if (cutG < ng)
+		cutScan();
 	if (std::min(searchA, searchB) >= 0.02)
 	{
 		// a small grid round the start: thin shapes (the head of a rail) have false places 1 - 3 cm away
@@ -820,6 +1256,20 @@ VecFit fitVecProfile(const std::vector<SectionPt>& ptsIn, const VecProfile& P, c
 				*x = old;
 			}
 		}
+		if (cutG < ng)
+			for (double s : {step, -step})
+			{
+				// up or down as a whole with the top staying where it is
+				VecFit g = F;
+				g.db = std::max(b0 - searchB, std::min(b0 + searchB, F.db + s));
+				g.gy[cutG] = std::max(P.groups[cutG].dyMin, std::min(P.groups[cutG].dyMax, F.gy[cutG] - (g.db - F.db)));
+				const double c = eval(g);
+				if (c < best - 1e-12)
+				{
+					best = c, F = g, improved = true;
+					break;
+				}
+			}
 		if (!improved)
 		{
 			step *= 0.5;

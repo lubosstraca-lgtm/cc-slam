@@ -16,6 +16,8 @@ if( PLUGIN_STANDARD_QSLAMTRACEV2 )
 			${CMAKE_CURRENT_SOURCE_DIR}/src/qSlamTraceV2.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/include/TraceV2Tool.h
 			${CMAKE_CURRENT_SOURCE_DIR}/src/TraceV2Tool.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/include/HandFit.h
+			${CMAKE_CURRENT_SOURCE_DIR}/src/HandFit.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/core/TraceV2.h
 			${CMAKE_CURRENT_SOURCE_DIR}/core/TraceV2.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/core/WireNet.h

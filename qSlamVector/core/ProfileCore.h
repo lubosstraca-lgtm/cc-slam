@@ -11,11 +11,14 @@
 #include "LineCore.h"
 
 #include <array>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace edgecore
 {
+
+struct VecRef;
 
 struct VecVertex
 {
@@ -49,9 +52,20 @@ struct VecProfile
 	//! places beside the profile where nothing may be (x0, x1, y0, y1): beside the head of a rail there is air,
 	//! which tells it from a strip of ballast
 	std::vector<std::array<double, 4>> empty;
+	//! the group (1, 2...) whose dy (0 and below) lowers the top of the profile: everything higher is cut off there, as
+	//! at the sloping end pieces of a concrete barrier; no vertices belong to it. 0 = none
+	int cutGroup = 0;
 	// not saved, set where the profile is placed (partial): segments not seen there, the share seen of the rest
 	std::vector<char> unseen;
 	double expect = 1;
+	//! more of the object, drawn beside the profile but not fitted (the web and the foot of a rail): the outline to
+	//! compare with the points when the profile is placed by hand; pairs of points = segments
+	std::vector<std::array<double, 2>> ghost;
+	// placed by hand (not saved): what the object really looks like in the cloud round the placed profile, followed
+	// instead of the drawn shape ...
+	std::shared_ptr<const VecRef> ref;
+	// ... or the drawn shape is followed and the hand-placed profile is this much off it (shift, rotation)
+	std::array<double, 3> hand{0, 0, 0};
 
 	size_t segments() const { return v.size() < 2 ? 0 : (closed ? v.size() : v.size() - 1); }
 	bool segGap(size_t k) const { return v[k].gap; }
@@ -93,6 +107,42 @@ VecFit vecFlip(VecFit f);
 //! fits the profile to section points: start from `init` (shift, group offsets, rotation), the shift
 //! searched within +-searchA / +-searchB (grid first when `grid`), groups and rotation within their limits
 VecFit fitVecProfile(const std::vector<SectionPt>& pts, const VecProfile& P, const VecFit& init, double searchA, double searchB, double tol, bool grid);
+
+//! The points of an object in the frame of the profile placed on it by hand. A scan often lacks parts of a thin
+//! object or draws it thinner than it is (the head of a rail filtered away): the drawn shape then fits badly, but
+//! the next section looks like this one.
+struct VecRef
+{
+	std::vector<std::array<float, 2>> pts; //!< thinned to one per cell
+	double cell = 0.003;                   //!< (m)
+	double tol = 0.012;                    //!< (m) farther points do not count
+	double x0 = 0, y0 = 0;                 //!< the grid round the points
+	int nx = 0, ny = 0;
+	std::vector<float> near;               //!< per cell: 1 on a point ... 0 at `tol` and beyond
+	double expect = 1;                     //!< the match reached at the places it was learnt from
+	bool turns = false;                    //!< large enough to measure its rotation too
+};
+//! from sections round hand-placed profiles (points relative to the profile's origin at each place, `fits`: shape and
+//! rotation there); null when there is too little on the profile
+std::shared_ptr<const VecRef> makeVecRef(const VecProfile& P, const std::vector<std::vector<SectionPt>>& sections, const std::vector<VecFit>& fits);
+std::shared_ptr<const VecRef> mirroredRef(const VecRef& r);
+struct RefFit
+{
+	bool ok = false;
+	double da = 0, db = 0, rot = 0;
+	double score = 0; //!< how much of the reference is there and how little else (0..1)
+	double sharp = 0; //!< against the same shifted aside (0..1)
+};
+//! the reference found in a section near `init` (within +-gate)
+RefFit fitVecRef(const std::vector<SectionPt>& pts, const VecRef& R, const VecFit& init, double gate);
+
+//! the placed profile (with its `ghost`) pulled onto the points round it: for the button "to the points" when it is
+//! placed by hand. The points say where, also when only one side or a part of the object is there; false: too few
+bool snapToPoints(const std::vector<SectionPt>& pts, const VecProfile& P, VecFit& f, double reach = 0.03);
+
+//! a first guess for it: the click (at 0, 0 of the section) may be on any part of the object, also on its `ghost`;
+//! false: nothing like it there
+bool guessPlace(const std::vector<SectionPt>& pts, const VecProfile& P, VecFit& f);
 
 struct VecTraceParams
 {

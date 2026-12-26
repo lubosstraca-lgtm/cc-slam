@@ -5,6 +5,7 @@
 #include "CCCompat.h"
 #include "EdgeCore.h"
 #include "EdgeExport.h"
+#include "HandFit.h"
 #include "ArcMeta.h"
 #include "ProfileEditor.h"
 #include "ProfilePresets.h"
@@ -330,6 +331,12 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 		m_profileNote = new QLabel;
 		m_profileNote->setWordWrap(true);
 		f->addRow(m_profileNote);
+		m_handFit = new QCheckBox(QString::fromUtf8("Po druhom kliku napasovať ručne v reze"));
+		m_handFit->setToolTip(QString::fromUtf8("Otvorí sa rez mračna s profilom, ktorý posunieš a natočíš presne na body, a sleduje sa odtiaľ.\n"
+		                                        "Hodí sa na úzke prvky (koľajnica), ktoré skener odfiltroval alebo vidno len z jednej strany.\n"
+		                                        "To isté sa dá aj neskôr klávesom G."));
+		m_handFit->setFocusPolicy(Qt::NoFocus);
+		f->addRow(m_handFit);
 		m_profileOut = new QComboBox;
 		m_profileOut->addItem(QString::fromUtf8("Len označené body profilu"));
 		m_profileOut->addItem(QString::fromUtf8("Celý profil (línia v každom vrchole)"));
@@ -729,7 +736,7 @@ TraceV2Tool::TraceV2Tool(ccMainAppInterface* app, QWidget* parent, Kind kind)
 	addOverriddenShortcut(Qt::Key_Enter);
 	addOverriddenShortcut(Qt::Key_Backspace);
 	for (int k : {int(Qt::Key_Up), int(Qt::Key_Down), int(Qt::Key_Tab), int(Qt::Key_A), int(Qt::Key_K), int(Qt::Key_M), int(Qt::Key_U), int(Qt::Key_Left),
-	              int(Qt::Key_Right), int(Qt::Key_Delete), int(Qt::Key_S), int(Qt::Key_X), int(Qt::Key_N), int(Qt::Key_V), int(Qt::Key_R), int(Qt::Key_1),
+	              int(Qt::Key_Right), int(Qt::Key_Delete), int(Qt::Key_S), int(Qt::Key_X), int(Qt::Key_N), int(Qt::Key_V), int(Qt::Key_R), int(Qt::Key_G), int(Qt::Key_1),
 	              int(Qt::Key_2), int(Qt::Key_3), int(Qt::Key_4), int(Qt::Key_5), int(Qt::Key_L), int(Qt::Key_P), int(Qt::Key_T), int(Qt::Key_J)})
 		addOverriddenShortcut(Qt::Key(k));
 	connect(this, &ccOverlayDialog::shortcutTriggered, this, &TraceV2Tool::onShortcut);
@@ -774,7 +781,7 @@ void TraceV2Tool::updateUi()
 	else
 		m_simplify->setEnabled(m_align->currentIndex() != 0);
 	m_wReach->setEnabled(m_wPoles->isChecked());
-	m_seedSec->setEnabled(w != W_PROFILE);
+	m_seedSec->setVisible(m_kind != K_WIRE && w != W_PROFILE);
 	m_tol->setEnabled(w == W_PROFILE);
 	for (int c = 0; c < v2::CUE_COUNT; ++c)
 		m_cue[c]->setEnabled(w != W_PROFILE);
@@ -832,6 +839,7 @@ void TraceV2Tool::loadSettings(bool defaults)
 	m_pieces->setChecked(s.value("pieces", marking).toBool());
 	m_smooth->setChecked(s.value("smooth", true).toBool());
 	m_seedSec->setChecked(s.value("seedSections", false).toBool());
+	m_handFit->setChecked(s.value("handFit", false).toBool());
 	m_stepCount->setValue(s.value("stepCount", 3).toInt());
 	m_followEnd->setChecked(s.value("followEnd", true).toBool());
 	m_profileOut->setCurrentIndex(s.value("profileOut", 1).toInt());
@@ -874,6 +882,7 @@ void TraceV2Tool::saveSettings() const
 	s.setValue("pieces", m_pieces->isChecked());
 	s.setValue("smooth", m_smooth->isChecked());
 	s.setValue("seedSections", m_seedSec->isChecked());
+	s.setValue("handFit", m_handFit->isChecked());
 	s.setValue("stepCount", int(m_stepCount->value()));
 	s.setValue("followEnd", m_followEnd->isChecked());
 	s.setValue("profileOut", m_profileOut->currentIndex());
@@ -1080,7 +1089,7 @@ bool TraceV2Tool::start()
 	{
 		QSet<int> keys{int(Qt::Key_Escape), int(Qt::Key_Return), int(Qt::Key_Enter), int(Qt::Key_Backspace), int(Qt::Key_Space)};
 		for (int k : {int(Qt::Key_Up), int(Qt::Key_Down), int(Qt::Key_Tab), int(Qt::Key_A), int(Qt::Key_K), int(Qt::Key_M), int(Qt::Key_U), int(Qt::Key_Left),
-		              int(Qt::Key_Right), int(Qt::Key_Delete), int(Qt::Key_S), int(Qt::Key_X), int(Qt::Key_N), int(Qt::Key_V), int(Qt::Key_R), int(Qt::Key_1),
+		              int(Qt::Key_Right), int(Qt::Key_Delete), int(Qt::Key_S), int(Qt::Key_X), int(Qt::Key_N), int(Qt::Key_V), int(Qt::Key_R), int(Qt::Key_G), int(Qt::Key_1),
 		              int(Qt::Key_2), int(Qt::Key_3), int(Qt::Key_4), int(Qt::Key_5), int(Qt::Key_L), int(Qt::Key_P), int(Qt::Key_T), int(Qt::Key_J)})
 			keys.insert(k);
 		m_keyCatch->engage(keys, [this](int k) { onShortcut(k); });
@@ -1223,6 +1232,7 @@ void TraceV2Tool::handlePoint(const Vertex& P)
 	if (m_stage == 0)
 	{
 		m_first = P;
+		m_missed = false;
 		m_stage = 1;
 		showPreview();
 		setInfo(QString::fromUtf8("Klikni <b>druhý bod</b> na tej istej línii (smer sledovania = od prvého k druhému, 20 cm až pár metrov)."));
@@ -1247,6 +1257,11 @@ void TraceV2Tool::handlePoint(const Vertex& P)
 				return;
 			}
 			traceNew(a, b, true, sp.on ? &sp : nullptr);
+			return;
+		}
+		if (profile && m_handFit->isChecked())
+		{
+			traceByHand(a, b);
 			return;
 		}
 		traceNew(a, b);
@@ -1351,6 +1366,8 @@ void TraceV2Tool::onShortcut(int key)
 		acceptDoubt();
 	else if (key == Qt::Key_R)
 		showCorners();
+	else if (key == Qt::Key_G)
+		fitByHand();
 	else if (key == Qt::Key_L && m_cur.active && m_cur.wire)
 	{
 		m_pickUp = true;
@@ -1361,6 +1378,11 @@ void TraceV2Tool::onShortcut(int key)
 }
 
 // ------------------------------------------------------------------------------------------- tracing
+
+namespace
+{
+bool guessPlaces(const edgecore::PointSource& src, const edgecore::VecProfile& P, const Vertex& a, const Vertex& b, Vertex& A, Vertex& B, edgecore::VecFit& shape);
+}
 
 void TraceV2Tool::traceNew(const Vertex& a, const Vertex& b, bool fixedAnchor, const SeedProfile* sp)
 {
@@ -1374,6 +1396,7 @@ void TraceV2Tool::traceNew(const Vertex& a, const Vertex& b, bool fixedAnchor, c
 	QApplication::setOverrideCursor(Qt::WaitCursor);
 	Current C;
 	C.profile = what() == W_PROFILE || sp;
+	bool missed = false, guessed = false;
 	QString err;
 	if (sp)
 	{
@@ -1394,9 +1417,47 @@ void TraceV2Tool::traceNew(const Vertex& a, const Vertex& b, bool fixedAnchor, c
 		{
 			C.profileName = m_profile->currentText();
 			C.prof = v2::traceProfile(*src, P, a, b, p, m_tol->value());
+			if (!P.ghost.empty())
+			{
+				// a rail: often only a part of it is in the cloud, and its foot or the ballast then passes for its
+				// head. Where the whole rail (head, web, foot) lies otherwise than that, it is followed by its look
+				v2::HandPlace H[2];
+				edgecore::VecFit shape;
+				if (guessPlaces(*src, P, a, b, H[0].pos, H[1].pos, shape))
+				{
+					H[0].shape = H[1].shape = shape;
+					double off = 0; // the head found, from the rail
+					if (C.prof.ok)
+						for (const v2::HandPlace& h : H)
+						{
+							double best = 1e300;
+							for (const auto& sec : C.prof.section) // (of a track: any of its two rails)
+								for (const size_t f : C.prof.followed)
+									best = std::min(best, vdist(sec[f], h.pos));
+							off = std::max(off, best);
+						}
+					if (!C.prof.ok || off > 0.02)
+					{
+						const Vertex d = vsub(H[1].pos, H[0].pos);
+						const double n = std::max(1e-9, std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
+						H[0].dir = H[1].dir = {d[0] / n, d[1] / n, d[2] / n};
+						v2::ProfileResult R = v2::traceProfileByHand(*src, P, {H[0], H[1]}, p, m_tol->value());
+						if (R.ok && R.st.size() > 2)
+						{
+							for (v2::Station& q : R.st) // (not placed by the user)
+								q.hand = q.manual = false;
+							C.prof = R;
+							guessed = true;
+						}
+					}
+				}
+			}
 			if (!C.prof.ok)
-				err = QString::fromUtf8("„%1“ sa pri kliknutiach nenašlo (%2). Klikni dvakrát na ten istý prvok, alebo skús iný typ či rozmer (Editor → Zachytiť rez ukáže, ako sedí).")
-				          .arg(C.profileName, whyText(C.prof.error));
+			{
+				err = QString::fromUtf8("„%1“ sa pri kliknutiach nenašlo (%2).").arg(C.profileName, whyText(C.prof.error));
+				if (C.prof.error != "clicks too close" && C.prof.error != "no points")
+					missed = true;
+			}
 		}
 	}
 	else
@@ -1416,8 +1477,11 @@ void TraceV2Tool::traceNew(const Vertex& a, const Vertex& b, bool fixedAnchor, c
 	if (!err.isEmpty())
 	{
 		m_stage = 0;
+		m_missed = missed, m_missA = a, m_missB = b;
 		showPreview();
-		setInfo("<font color='#c03030'>" + err + "</font><br>Klikni <b>prvý bod</b> znova.");
+		setInfo("<font color='#c03030'>" + err + "</font><br>" +
+		        (missed ? QString::fromUtf8("<b>G</b> = položiť profil v reze ručne. Alebo klikni znova dvakrát na ten istý prvok, prípadne skús iný typ či rozmer.")
+		                : QString::fromUtf8("Klikni <b>prvý bod</b> znova.")));
 		return;
 	}
 	C.active = true;
@@ -1435,8 +1499,252 @@ void TraceV2Tool::traceNew(const Vertex& a, const Vertex& b, bool fixedAnchor, c
 	updateExtras();
 	m_stage = 2;
 	showPreview();
-	setInfo(summary());
+	setInfo(summary() + (guessed ? QString::fromUtf8("<br><font color='#c03030'><b>Prvok vidno len sčasti</b></font>, jeho poloha je odhad. Skontroluj ju v reze: <b>G</b>.") : QString()));
 	m_app->dispToConsole(tag() + QString(summary()).replace("<br>", " | ").remove(QRegularExpression("<[^>]*>")).replace("&nbsp;", " "));
+}
+
+namespace
+{
+//! a rail seen only in part: where its middle probably is at the clicks a, b (A, B stay as they are when nothing
+//! like it is there); true = the two agree
+bool guessPlaces(const edgecore::PointSource& src, const edgecore::VecProfile& P, const Vertex& a, const Vertex& b, Vertex& A, Vertex& B, edgecore::VecFit& shape)
+{
+	Vertex dir = vsub(b, a);
+	dir[2] = 0;
+	const double n = std::hypot(dir[0], dir[1]);
+	if (n < 1e-6)
+		return false;
+	dir = {dir[0] / n, dir[1] / n, 0};
+	Vertex h, up;
+	edgecore::sectionFrame(dir, h, up);
+	const Vertex at[2] = {a, b};
+	Vertex* to[2] = {&A, &B};
+	edgecore::VecFit f[2];
+	bool ok[2];
+	for (int k = 0; k < 2; ++k)
+		ok[k] = edgecore::guessPlace(edgecore::sectionPoints(src, at[k], dir, 2 * P.extent() + 0.5, 0.05), P, f[k]);
+	if (ok[0] || ok[1])
+	{
+		shape = ok[0] ? f[0] : f[1];
+		if (ok[0] && ok[1])
+			shape.rot = 0.5 * (f[0].rot + f[1].rot);
+		shape.da = shape.db = 0;
+	}
+	auto put = [&](int k, const edgecore::VecFit& g) {
+		for (size_t i = 0; i < 3; ++i)
+			(*to[k])[i] = at[k][i] + h[i] * g.da + up[i] * g.db;
+	};
+	if (ok[0] && ok[1])
+	{
+		// (the clicks may be on different parts of the rail; its middle runs level to about 5 %)
+		put(0, f[0]), put(1, f[1]);
+		const Vertex d = vsub(B, A);
+		const double across = d[0] * h[0] + d[1] * h[1];
+		if (std::fabs(d[2]) < 0.02 + 0.05 * n && std::fabs(across) < 0.10)
+			return true;
+	}
+	if (ok[0] || ok[1])
+		put(0, ok[0] ? f[0] : f[1]), put(1, ok[0] ? f[0] : f[1]);
+	return false;
+}
+} // namespace
+
+void TraceV2Tool::traceByHand(const Vertex& a, const Vertex& b)
+{
+	edgecore::PointSource* src = source();
+	edgecore::VecProfile P;
+	if (!src || !ProfileEditor::loadKey(m_profile->currentData().toString(), P))
+	{
+		m_stage = 0;
+		setInfo(QString::fromUtf8("<font color='#c03030'>Nie je vybraný prvok.</font>"));
+		return;
+	}
+	v2::Params p = params();
+	// where the profile lies at the clicks: as found, else the clicks themselves
+	handfit::Input in;
+	Vertex A = a, B = b;
+	edgecore::VecFit shape;
+	guessPlaces(*src, P, a, b, A, B, shape); // (a rail)
+	if (P.ghost.empty())
+	{
+		v2::Params q = p;
+		q.maxStations = 0;
+		QApplication::setOverrideCursor(Qt::WaitCursor);
+		const v2::ProfileResult R = v2::traceProfile(*src, P, a, b, q, m_tol->value());
+		QApplication::restoreOverrideCursor();
+		if (R.ok && vdist(R.st.front().pos, R.st.back().pos) > 0.1)
+		{
+			P = R.used;
+			A = R.st.front().pos, B = R.st.back().pos;
+			const size_t n = P.groups.size();
+			const auto& e = R.st.front().extra; // dx..., dy..., rotation
+			if (e.size() == 2 * n + 1)
+			{
+				shape.gx.assign(e.begin(), e.begin() + std::ptrdiff_t(n));
+				shape.gy.assign(e.begin() + std::ptrdiff_t(n), e.end() - 1);
+				shape.rot = e.back();
+			}
+		}
+	}
+	P.unseen.clear();
+	P.expect = 1;
+	Vertex d = vsub(B, A);
+	const double L = std::hypot(d[0], d[1]);
+	if (L < 0.05)
+	{
+		m_stage = 0;
+		setInfo(QString::fromUtf8("<font color='#c03030'>Druhý bod je príliš blízko prvého.</font> Klikni <b>prvý bod</b> znova."));
+		return;
+	}
+	const double rise = std::fabs(d[2]) < 0.15 * L ? d[2] / L : 0; // (one click high on the object, the other one low)
+	const double zero = (a[0] - A[0]) * d[0] / L + (a[1] - A[1]) * d[1] / L;
+	in.src = src;
+	in.P = P;
+	in.name = m_profile->currentText();
+	in.path = [=](double s) {
+		v2::HandPlace H;
+		const double t = s + zero;
+		H.pos = {A[0] + d[0] / L * t, A[1] + d[1] / L * t, A[2] + rise * t};
+		const double n = std::sqrt(1 + rise * rise);
+		H.dir = {d[0] / L / n, d[1] / L / n, rise / n};
+		H.shape = shape;
+		return H;
+	};
+	const double span = std::hypot(b[0] - a[0], b[1] - a[1]);
+	in.from = -5, in.to = span + 5;
+	in.zero = QString::fromUtf8("od 1. kliku");
+	handfit::Output out;
+	if (!handfit::run(m_app->getMainWindow(), in, out))
+	{
+		m_stage = 0;
+		m_missed = true, m_missA = a, m_missB = b;
+		showPreview();
+		setInfo(QString::fromUtf8("Napasovanie zrušené. <b>G</b> = znova otvoriť rez, alebo klikni nový <b>prvý bod</b>."));
+		return;
+	}
+	if (m_editMode == 1)
+		p.maxStations = out.places.size() > 1 ? 0 : 1; // stepping: only what was placed, then the arrow
+	Current C;
+	C.profile = true;
+	C.profileName = m_profile->currentText();
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	C.prof = v2::traceProfileByHand(*src, out.turned ? P.mirrored() : P, out.places, p, m_tol->value());
+	QApplication::restoreOverrideCursor();
+	if (!C.prof.ok || C.prof.st.size() < 2)
+	{
+		m_stage = 0;
+		m_missed = true, m_missA = a, m_missB = b;
+		showPreview();
+		setInfo(QString::fromUtf8("<font color='#c03030'>Od položeného profilu sa nedá sledovať (%1).</font><br><b>G</b> = znova otvoriť rez a položiť ho presnejšie alebo na viacerých miestach.")
+		            .arg(C.prof.error.empty() ? QString::fromUtf8("vedľa rezu už nie je nič podobné") : whyText(C.prof.error)));
+		return;
+	}
+	C.active = true;
+	for (size_t k = 0; k < C.prof.st.size(); ++k)
+		if (C.prof.st[k].hand)
+		{
+			C.seedIdx = int(k);
+			break;
+		}
+	m_missed = false;
+	m_undo.clear();
+	m_cur = C;
+	m_activeFront = true;
+	updateExtras();
+	m_stage = 2;
+	showPreview();
+	setInfo(summary() + QString::fromUtf8("<br>Sleduje sa podľa ručne položeného profilu. <b>G</b> = upraviť ho v ktoromkoľvek reze."));
+	m_app->dispToConsole(tag() + QString(summary()).replace("<br>", " | ").remove(QRegularExpression("<[^>]*>")).replace("&nbsp;", " "));
+}
+
+void TraceV2Tool::fitByHand()
+{
+	if (!m_cur.active && m_missed && m_stage == 0 && what() == W_PROFILE)
+	{
+		traceByHand(m_missA, m_missB);
+		return;
+	}
+	edgecore::PointSource* src = source();
+	if (!src || !m_cur.active || !m_cur.profile || m_cur.prof.st.size() < 2)
+		return;
+	const std::vector<v2::Station> st = m_cur.prof.st;
+	std::vector<double> s(st.size(), 0.0);
+	for (size_t k = 1; k < st.size(); ++k)
+		s[k] = s[k - 1] + vdist(st[k].pos, st[k - 1].pos);
+	const size_t n = m_cur.prof.used.groups.size();
+	auto shapeOf = [n](const v2::Station& q) {
+		edgecore::VecFit f;
+		f.gx.assign(n, 0.0), f.gy.assign(n, 0.0);
+		if (q.extra.size() == 2 * n + 1)
+		{
+			f.gx.assign(q.extra.begin(), q.extra.begin() + std::ptrdiff_t(n));
+			f.gy.assign(q.extra.begin() + std::ptrdiff_t(n), q.extra.end() - 1);
+			f.rot = q.extra.back();
+		}
+		return f;
+	};
+	handfit::Input in;
+	in.src = src;
+	in.P = m_cur.prof.used;
+	in.P.ref.reset();
+	in.P.hand = {0, 0, 0};
+	in.P.unseen.clear();
+	in.P.expect = 1;
+	in.name = m_cur.profileName;
+	in.path = [=](double x) {
+		v2::HandPlace H;
+		size_t k = 0;
+		while (k + 2 < s.size() && s[k + 1] <= x)
+			++k;
+		const double len = std::max(1e-6, s[k + 1] - s[k]), t = std::clamp((x - s[k]) / len, 0.0, 1.0);
+		const edgecore::VecFit a = shapeOf(st[k]), b = shapeOf(st[k + 1]);
+		H.shape = a;
+		double q = 0;
+		for (size_t i = 0; i < 3; ++i)
+		{
+			H.pos[i] = st[k].pos[i] + t * (st[k + 1].pos[i] - st[k].pos[i]);
+			H.dir[i] = st[k].dir[i] + t * (st[k + 1].dir[i] - st[k].dir[i]);
+			q += H.dir[i] * H.dir[i];
+		}
+		for (double& c : H.dir)
+			c /= std::max(1e-9, std::sqrt(q));
+		for (size_t g = 0; g < n; ++g)
+			H.shape.gx[g] += t * (b.gx[g] - a.gx[g]), H.shape.gy[g] += t * (b.gy[g] - a.gy[g]);
+		H.shape.rot += t * (b.rot - a.rot);
+		return H;
+	};
+	in.from = 0, in.to = s.back();
+	const int at = m_sel >= 0 && size_t(m_sel) < s.size() ? m_sel : std::clamp(m_cur.seedIdx, 0, int(s.size()) - 1);
+	in.start = s[size_t(at)];
+	for (size_t k = 0; k < st.size(); ++k)
+		if (st[k].hand)
+			in.marks.push_back(s[k]);
+	in.zero = QString::fromUtf8("z %1 m").arg(s.back(), 0, 'f', 1);
+	in.mayTurn = false;
+	handfit::Output out;
+	if (!handfit::run(m_app->getMainWindow(), in, out))
+		return;
+	const v2::Params p = params();
+	pushUndo();
+	std::string why;
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	const bool ok = v2::refitProfileByHand(*src, m_cur.prof, out.places, p, m_tol->value(), why);
+	QApplication::restoreOverrideCursor();
+	if (!ok)
+	{
+		m_undo.pop_back();
+		setInfo(summary() + QString::fromUtf8("<br><font color='#c03030'><b>Od položeného profilu sa nedá sledovať</b> (%1).</font> Zostalo to, čo bolo.").arg(whyText(why)));
+		return;
+	}
+	m_sel = -1;
+	m_corners.clear();
+	double best = 1e300;
+	for (size_t k = 0; k < m_cur.prof.st.size(); ++k)
+		if (const double d = vdist(m_cur.prof.st[k].pos, out.places.front().pos); d < best)
+			best = d, m_cur.seedIdx = int(k);
+	updateExtras();
+	showPreview();
+	setInfo(summary() + QString::fromUtf8("<br>Znova sledované od ručne položeného profilu (miest: %1). Backspace = vrátiť.").arg(std::count_if(m_cur.prof.st.begin(), m_cur.prof.st.end(), [](const v2::Station& q) { return q.hand; })));
 }
 
 void TraceV2Tool::continueAt(const Vertex& P)
@@ -4751,11 +5059,18 @@ void TraceV2Tool::updateActions()
 			if (m_cur.wire)
 				add(Qt::Key_L, "Nosné lano (L)", "Ukázať klikom, ktoré lano nesie tento trolej (inak sa nájde samo).");
 		}
+		if (m_cur.profile)
+			add(Qt::Key_G, "Napasovať v reze (G)", "Otvorí rez mračna, v ktorom profil posunieš a natočíš presne na body. Potom sa celý prvok sleduje znova odtiaľ.");
 		if (doubt)
 		{
 			add(Qt::Key_N, "Neistý úsek (N)", "Prejsť na ďalší neistý úsek.");
 			add(Qt::Key_V, "V poriadku (V)", "Vybraný neistý úsek je v poriadku.", sel);
 		}
+	}
+	else if (m_missed && m_stage == 0 && what() == W_PROFILE)
+	{
+		columns = 1;
+		add(Qt::Key_G, "Položiť profil v reze ručne (G)", "Otvorí rez mračna pri klikoch; profil v ňom posunieš a natočíš na body a sleduje sa odtiaľ.");
 	}
 	while (m_actBtn.size() < acts.size())
 	{
@@ -4850,7 +5165,7 @@ void TraceV2Tool::runTestScript()
 				static const QMap<QString, int> keys = {{"Up", Qt::Key_Up},       {"Down", Qt::Key_Down},   {"Tab", Qt::Key_Tab},     {"Enter", Qt::Key_Return},
 				                                        {"Esc", Qt::Key_Escape},  {"Left", Qt::Key_Left},   {"Right", Qt::Key_Right}, {"Delete", Qt::Key_Delete},
 				                                        {"S", Qt::Key_S},         {"X", Qt::Key_X},         {"N", Qt::Key_N},         {"V", Qt::Key_V},
-				                                        {"R", Qt::Key_R},         {"1", Qt::Key_1},         {"2", Qt::Key_2},         {"3", Qt::Key_3},
+				                                        {"R", Qt::Key_R}, {"G", Qt::Key_G}, {"1", Qt::Key_1},         {"2", Qt::Key_2},         {"3", Qt::Key_3},
 				                                        {"4", Qt::Key_4},         {"5", Qt::Key_5},         {"L", Qt::Key_L},         {"P", Qt::Key_P},
 				                                        {"T", Qt::Key_T},         {"J", Qt::Key_J},
 				                                        {"Backspace", Qt::Key_Backspace}};

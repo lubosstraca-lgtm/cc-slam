@@ -2305,8 +2305,52 @@ double profileSharpness(const std::vector<edgecore::SectionPt>& pts, const VecPr
 	return rmsOk * std::max(0.7 * low, std::clamp((f.coverage - other) / std::max(0.05, 1.0 - other), 0.0, 1.0));
 }
 
-Match fitAt(const PointSource& src, const VecProfile& P, const VecFit& prev, const Vertex& c, const Vertex& dir, double gate, double minCov, double slab, double tol)
+//! the object as it looked where the profile was put by hand, found in a section
+Match fitRefAt(const PointSource& src, const VecProfile& P, const VecFit& prev, const Vertex& c, const Vertex& dir, double gate, double minCov, double slab)
 {
+	Match M;
+	const edgecore::VecRef& R = *P.ref;
+	double e = 0.1;
+	for (const auto& q : R.pts)
+		e = std::max(e, double(std::max(std::fabs(q[0]), std::fabs(q[1]))));
+	const auto pts = edgecore::sectionPoints(src, c, dir, e + gate + 0.08, std::max(slab, 0.05));
+	M.points = pts.size();
+	if (pts.size() < 10)
+	{
+		M.noPoints = true;
+		return M;
+	}
+	VecFit init = prev;
+	init.da = init.db = 0;
+	const edgecore::RefFit f = edgecore::fitVecRef(pts, R, init, gate);
+	if (!f.ok)
+		return M;
+	// measured against the likeness at the places it was learnt from: less than ~60 % of it is something else
+	M.conf = float(std::clamp(1.0 - 1.45 * (1.0 - f.score / R.expect), 0.0, 1.0));
+	M.sharp = float(f.sharp);
+	M.da = f.da, M.db = f.db;
+	init.rot = f.rot;
+	M.extra = packGroups(init);
+	M.good = M.conf >= float(minCov) && M.sharp >= 0.2f;
+	M.w = {};
+	M.w[CUE_SHAPE] = 1.f;
+	return M;
+}
+
+Match fitAt(const PointSource& src, const VecProfile& Pin, const VecFit& prevIn, const Vertex& c, const Vertex& dir, double gate, double minCov, double slab, double tol)
+{
+	if (Pin.ref)
+		return fitRefAt(src, Pin, prevIn, c, dir, gate, minCov, slab);
+	const VecProfile& P = Pin;
+	VecFit prev = prevIn;
+	const bool hand = P.hand != std::array<double, 3>{0, 0, 0};
+	double ha = 0, hb = 0; // the drawn shape lies here when the hand-placed one is at the predicted place
+	if (hand)
+	{
+		prev.rot -= P.hand[2];
+		ha = -(std::cos(prev.rot) * P.hand[0] - std::sin(prev.rot) * P.hand[1]);
+		hb = -(std::sin(prev.rot) * P.hand[0] + std::cos(prev.rot) * P.hand[1]);
+	}
 	Match M;
 	const double half = P.extent() + gate + 0.08;
 	// a sparse cloud: a thicker slice until the profile has enough points along it
@@ -2325,8 +2369,47 @@ Match fitAt(const PointSource& src, const VecProfile& P, const VecFit& prev, con
 		return M;
 	}
 	VecFit init = prev;
-	init.da = 0, init.db = 0;
-	const VecFit f = edgecore::fitVecProfile(pts, P, init, gate, gate, tol, gate > 0.08);
+	init.da = ha, init.db = hb;
+	VecFit f;
+	if (P.cutGroup > 0 && size_t(P.cutGroup) <= P.groups.size() && size_t(P.cutGroup) <= init.gy.size())
+	{
+		// The top cut off lower (an end piece). Seen from one side, the body sunk or tilted a little fits its beginning
+		// about as well as the lowered top does; but it stands on the same road: on an end piece only the height of the
+		// top is measured (and the place across), the rest goes on as it was
+		const size_t g = size_t(P.cutGroup - 1);
+		const double was = init.gy[g], lowest = P.groups[g].dyMin;
+		double full = 0;
+		for (const auto& q : P.v)
+			full = std::max(full, q.y);
+		VecProfile Q = P;
+		Q.groups[g].dyMin = Q.groups[g].dyMax = std::min(0.0, was);
+		const VecFit same = edgecore::fitVecProfile(pts, Q, init, gate, gate, tol, gate > 0.08); // the top as it was
+		Q.groups[g].dyMin = std::max(lowest, was - 0.2), Q.groups[g].dyMax = std::min(0.0, was + 0.2);
+		for (size_t k = 0; k < Q.groups.size(); ++k)
+			if (k != g)
+			{
+				Q.groups[k].dxMin = Q.groups[k].dxMax = init.gx[k];
+				Q.groups[k].dyMin = Q.groups[k].dyMax = init.gy[k];
+			}
+		Q.tiltMin = Q.tiltMax = init.rot;
+		const VecFit ramp = edgecore::fitVecProfile(pts, Q, init, std::min(gate, 0.05), 0.004, tol, false);
+		// (low down only the slope at the foot is left: too little to measure the rest)
+		const bool still = same.ok && std::fabs(same.db - init.db) < 0.012 && std::fabs(same.rot - init.rot) < 0.012 && full + was > 0.45;
+		if (still && (!ramp.ok || std::fabs(ramp.gy[g] - was) < 0.02))
+		{
+			f = same;
+			if (ramp.ok && (was < -0.012 || ramp.gy[g] < -0.012)) // a gentle slope
+				f.gy[g] = std::clamp(ramp.gy[g] + ramp.db - same.db, lowest, 0.0);
+		}
+		else if (ramp.ok && (!same.ok || (ramp.coverage > same.coverage - 0.05 && (was < -0.03 || (ramp.gy[g] < -0.02 && ramp.cost < 1.1 * same.cost)))))
+			f = ramp;
+		else
+			f = same;
+		if (f.ok && f.gy[g] > -0.008)
+			f.gy[g] = 0;
+	}
+	else
+		f = edgecore::fitVecProfile(pts, P, init, gate, gate, tol, gate > 0.08);
 	if (!f.ok)
 		return M;
 	M.conf = float(f.coverage);
@@ -2334,7 +2417,14 @@ Match fitAt(const PointSource& src, const VecProfile& P, const VecFit& prev, con
 		M.conf = float(std::max(0.0, 1.0 - 1.45 * (1.0 - f.coverage)));
 	M.sharp = float(profileSharpness(pts, P, f, tol));
 	M.da = f.da, M.db = f.db;
-	M.extra = packGroups(f);
+	VecFit g = f;
+	if (hand)
+	{
+		M.da += std::cos(f.rot) * P.hand[0] - std::sin(f.rot) * P.hand[1];
+		M.db += std::sin(f.rot) * P.hand[0] + std::cos(f.rot) * P.hand[1];
+		g.rot += P.hand[2];
+	}
+	M.extra = packGroups(g);
 	M.good = M.conf >= float(minCov) && M.sharp >= 0.2f;
 	M.w = {};
 	M.w[CUE_SHAPE] = 1.f;
@@ -2423,7 +2513,8 @@ double reachOf(const VecProfile& P)
 		x0 = std::min(x0, q.x), x1 = std::max(x1, q.x), y0 = std::min(y0, q.y), y1 = std::max(y1, q.y);
 	double g = 0;
 	for (const auto& q : P.groups)
-		g = std::max({g, std::fabs(q.dxMin), std::fabs(q.dxMax), std::fabs(q.dyMin), std::fabs(q.dyMax)});
+		if (P.cutGroup <= 0 || &q != &P.groups[size_t(P.cutGroup - 1)]) // (only lower)
+			g = std::max({g, std::fabs(q.dxMin), std::fabs(q.dxMax), std::fabs(q.dyMin), std::fabs(q.dyMax)});
 	return std::max(x1 - x0, y1 - y0) + g;
 }
 
@@ -2597,6 +2688,11 @@ bool learnSeen(VecProfile& P, const std::vector<std::pair<std::vector<edgecore::
 }
 } // namespace
 
+namespace
+{
+void refineCut(const PointSource& src, const VecProfile& P, std::vector<Station>& st, const Params& p, double slab, double tol);
+}
+
 ProfileResult traceProfile(const PointSource& src, const VecProfile& Pin, const Vertex& a, const Vertex& b, const Params& p, double tol, double placeSearch, bool allowMirror)
 {
 	ProfileResult R;
@@ -2637,7 +2733,19 @@ ProfileResult traceProfile(const PointSource& src, const VecProfile& Pin, const 
 			R.error = "no points";
 			return R;
 		}
-		Placed B = placeProfile(pts, Pin, placeSearch, allowMirror, tol);
+		// as high as drawn first; lowered (the clicks on an end piece) only when that does not fit
+		VecProfile full = Pin;
+		if (Pin.cutGroup > 0)
+			full.groups[size_t(Pin.cutGroup - 1)].dyMin = 0;
+		Placed B = placeProfile(pts, full, placeSearch, allowMirror, tol);
+		if (Pin.cutGroup > 0 && (!B.ok || B.fit.coverage < 0.8))
+		{
+			const Placed L = placeProfile(pts, Pin, placeSearch, allowMirror, tol);
+			if (L.ok && (!B.ok || L.score > 1.15 * B.score))
+				B = L;
+		}
+		if (B.ok && Pin.cutGroup > 0)
+			B.P.groups[size_t(Pin.cutGroup - 1)].dyMin = Pin.groups[size_t(Pin.cutGroup - 1)].dyMin;
 		if (!B.ok || (!Pin.partial && B.fit.coverage < p.minConf))
 		{
 			R.placeCoverage = B.fit.coverage;
@@ -2811,6 +2919,7 @@ ProfileResult traceProfile(const PointSource& src, const VecProfile& Pin, const 
 		s.piece += backPieces;
 		R.st.push_back(s);
 	}
+	refineCut(src, P, R.st, p, slab, tol);
 	R.followed = P.followed();
 	R.used = P;
 	buildSections(R, P);
@@ -2822,6 +2931,437 @@ ProfileResult traceProfile(const PointSource& src, const VecProfile& Pin, const 
 	if (!R.ok)
 		R.error = "too short";
 	return R;
+}
+
+namespace
+{
+//! more stations where the top starts or stops being lowered (an end piece): between two far ones the edge would run
+//! straight past the corner
+void refineCut(const PointSource& src, const VecProfile& P, std::vector<Station>& st, const Params& p, double slab, double tol)
+{
+	const size_t nG = P.groups.size();
+	if (P.cutGroup <= 0 || size_t(P.cutGroup) > nG || P.ref)
+		return;
+	const size_t g = size_t(P.cutGroup - 1);
+	// where the object ends the last section holds only a part of it: a top that drops there steeper than any end piece
+	// is not one
+	auto stub = [&](const Station& end, const Station& before) {
+		const double drop = unpackGroups(before.extra, nG).gy[g] - unpackGroups(end.extra, nG).gy[g];
+		return drop > 0.04 && drop > norm(sub(end.pos, before.pos)) && end.conf < before.conf - 0.1;
+	};
+	while (st.size() > 3 && !st.back().hand && stub(st.back(), st[st.size() - 2]))
+		st.pop_back();
+	while (st.size() > 3 && !st.front().hand && stub(st.front(), st[1]))
+	{
+		st.erase(st.begin());
+		st.front().bridged = false;
+	}
+	for (int round = 0; round < 2; ++round)
+	{
+		std::vector<double> slope(st.size(), 0.0); // of the lowering, station k -> k + 1
+		auto low = [&](size_t k) { return unpackGroups(st[k].extra, nG).gy[g]; };
+		auto joined = [&](size_t k) { return !st[k + 1].bridged && st[k + 1].piece == st[k].piece; };
+		for (size_t k = 0; k + 1 < st.size(); ++k)
+			slope[k] = joined(k) ? (low(k + 1) - low(k)) / std::max(0.05, norm(sub(st[k + 1].pos, st[k].pos))) : 0;
+		std::vector<Station> out;
+		bool any = false;
+		for (size_t k = 0; k < st.size(); ++k)
+		{
+			out.push_back(st[k]);
+			if (k + 1 >= st.size() || !joined(k) || norm(sub(st[k + 1].pos, st[k].pos)) < 0.15)
+				continue;
+			const bool corner = (k > 0 && std::fabs(slope[k] - slope[k - 1]) > 0.03) || (k + 2 < st.size() && std::fabs(slope[k + 1] - slope[k]) > 0.03);
+			if (!corner)
+				continue;
+			const Vertex c = mul(add(st[k].pos, st[k + 1].pos), 0.5), d = unit(add(st[k].dir, st[k + 1].dir));
+			VecFit f = unpackGroups(st[k].extra, nG);
+			const VecFit e = unpackGroups(st[k + 1].extra, nG);
+			for (size_t i = 0; i < nG; ++i)
+				f.gx[i] = 0.5 * (f.gx[i] + e.gx[i]), f.gy[i] = 0.5 * (f.gy[i] + e.gy[i]);
+			f.rot = 0.5 * (f.rot + e.rot);
+			const Match M = fitAt(src, P, f, c, d, 0.03, p.minConf, slab, tol);
+			if (!M.good)
+				continue;
+			Vertex h, v;
+			edgecore::sectionFrame(d, h, v);
+			Station s = st[k];
+			s.pos = add(c, add(mul(h, M.da), mul(v, M.db)));
+			s.dir = d, s.conf = M.conf, s.sharp = M.sharp, s.extra = M.extra, s.w = M.w;
+			s.bridged = s.manual = s.hand = s.doubt = s.reviewed = false;
+			out.push_back(s);
+			any = true;
+		}
+		st.swap(out);
+		if (!any)
+			break;
+	}
+}
+
+//! what is followed from hand-placed profiles: the drawn shape where the points fit it well there (with the small
+//! shift the user gave it), else the object as it looks round the placed profile
+bool learnByHand(const PointSource& src, VecProfile& P, const std::vector<HandPlace>& places, double slab, double tol)
+{
+	P.ref.reset();
+	P.hand = {0, 0, 0};
+	P.unseen.clear();
+	P.expect = 1;
+	const double half = reachOf(P) + 0.3;
+	// the drawn shape
+	std::vector<std::pair<std::vector<edgecore::SectionPt>, VecFit>> at;
+	std::array<double, 3> sum{0, 0, 0}, lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+	for (const HandPlace& h : places)
+	{
+		auto pts = edgecore::sectionPoints(src, h.pos, h.dir, half, std::max(slab, 0.03));
+		if (pts.size() < 20)
+			break;
+		VecFit init = h.shape;
+		init.da = init.db = 0;
+		VecFit f = edgecore::fitVecProfile(pts, P, init, 0.012, 0.012, tol, false);
+		if (f.ok && P.partial) // (only one side of it seen: how well that one fits)
+		{
+			VecProfile Q = P;
+			if (!learnSeen(Q, {{pts, f}}, tol))
+				break;
+			f = edgecore::fitVecProfile(pts, Q, f, 0.005, 0.005, tol, false);
+		}
+		const double sh = f.ok ? profileSharpness(pts, P, f, tol) : 0;
+		if (debugOn())
+			fprintf(stderr, "  by hand: coverage %.2f rms %.4f sharp %.2f off %.4f %.4f rot %.4f\n", f.coverage, f.rms, sh, f.da, f.db, f.rot);
+		// (hand = the placed profile seen from the fitted one)
+		const double c = std::cos(f.rot), n = std::sin(f.rot);
+		const std::array<double, 3> d = {-(c * f.da + n * f.db), -(-n * f.da + c * f.db), h.shape.rot - f.rot};
+		if (!f.ok || f.coverage < 0.75 || sh < 0.35 || f.rms > 0.6 * tol || std::hypot(d[0], d[1]) > 0.008 || std::fabs(d[2]) > 0.026)
+			break;
+		for (size_t k = 0; k < 3; ++k)
+			sum[k] += d[k], lo[k] = std::min(lo[k], d[k]), hi[k] = std::max(hi[k], d[k]);
+		at.push_back({std::move(pts), f});
+	}
+	if (at.size() == places.size() && hi[0] - lo[0] < 0.006 && hi[1] - lo[1] < 0.006)
+	{
+		VecProfile Q = P;
+		if (learnSeen(Q, at, tol))
+		{
+			P = Q;
+			for (size_t k = 0; k < 3; ++k)
+				P.hand[k] = sum[k] / double(places.size());
+			if (std::hypot(P.hand[0], P.hand[1]) < 0.001 && std::fabs(P.hand[2]) < 0.003)
+				P.hand = {0, 0, 0};
+			return true;
+		}
+	}
+	// what it looks like
+	std::vector<std::vector<edgecore::SectionPt>> sec;
+	std::vector<VecFit> fits;
+	for (const HandPlace& h : places)
+	{
+		sec.push_back(edgecore::sectionPoints(src, h.pos, h.dir, half, 0.08));
+		fits.push_back(h.shape);
+	}
+	auto R = edgecore::makeVecRef(P, sec, fits);
+	if (!R)
+		return false;
+	// how alike the sections beside the places are
+	std::vector<double> like;
+	for (const HandPlace& h : places)
+		for (double s : {-0.45, -0.3, -0.15, 0.15, 0.3, 0.45})
+		{
+			const auto pts = edgecore::sectionPoints(src, add(h.pos, mul(h.dir, s)), h.dir, half, 0.05);
+			VecFit init = h.shape;
+			init.da = init.db = 0;
+			const edgecore::RefFit f = edgecore::fitVecRef(pts, *R, init, 0.02);
+			if (f.ok)
+				like.push_back(f.score);
+		}
+	double e = 0.6;
+	if (like.size() >= 3)
+	{
+		std::sort(like.begin(), like.end());
+		e = like[like.size() * 2 / 3];
+	}
+	auto R2 = std::make_shared<edgecore::VecRef>(*R);
+	R2->expect = std::clamp(e, 0.35, 1.0);
+	P.ref = R2;
+	return true;
+}
+
+VecFit between(const VecFit& a, const VecFit& b, double t)
+{
+	VecFit f = a;
+	for (size_t k = 0; k < f.gx.size() && k < b.gx.size(); ++k)
+		f.gx[k] += t * (b.gx[k] - a.gx[k]), f.gy[k] += t * (b.gy[k] - a.gy[k]);
+	f.rot += t * (b.rot - a.rot);
+	return f;
+}
+} // namespace
+
+ProfileResult traceProfileByHand(const PointSource& src, const VecProfile& Pin, const std::vector<HandPlace>& placesIn, const Params& p, double tol, double lenBack, double lenFront)
+{
+	ProfileResult R;
+	VecProfile P = Pin;
+	const size_t nG = P.groups.size();
+	if (placesIn.empty() || P.v.size() < 2)
+	{
+		R.error = "no profile";
+		return R;
+	}
+	std::vector<HandPlace> places = placesIn;
+	for (HandPlace& h : places)
+	{
+		h.dir = unit(h.dir);
+		h.shape.gx.resize(nG, 0.0), h.shape.gy.resize(nG, 0.0);
+	}
+	const double slab = p.slab > 0 ? p.slab : 0.03;
+	if (!learnByHand(src, P, places, slab, tol))
+	{
+		R.error = "no points";
+		return R;
+	}
+	R.placeCoverage = P.ref ? P.ref->expect : 1.0;
+	const VecProfile Mp = P.mirrored();
+	if (places.size() > 1) // the direction at the places, from one to the next (rough clicks gave it)
+		for (size_t i = 0; i < places.size(); ++i)
+		{
+			const Vertex d = sub(places[std::min(i + 1, places.size() - 1)].pos, places[i ? i - 1 : 0].pos);
+			if (norm(d) > 0.3 && norm(d) < 3 && dot(unit(d), places[i].dir) > 0.7)
+				places[i].dir = unit(d);
+		}
+	else
+	{
+		// a single place: where the object is a little before and behind it
+		HandPlace& H = places[0];
+		Vertex dir = H.dir;
+		for (double t : {0.25, 0.5, 1.0})
+		{
+			Vertex q[2];
+			bool ok = true;
+			for (int k = 0; k < 2 && ok; ++k)
+			{
+				const Vertex c = add(H.pos, mul(dir, k ? t : -t));
+				const Match M = fitAt(src, P, H.shape, c, dir, 0.04 + 0.05 * t, p.minConf, slab, tol);
+				ok = M.good;
+				Vertex h, v;
+				edgecore::sectionFrame(dir, h, v);
+				q[k] = add(c, add(mul(h, M.da), mul(v, M.db)));
+			}
+			if (!ok)
+				break;
+			dir = unit(sub(q[1], q[0]));
+		}
+		if (dot(dir, H.dir) > 0.8)
+			H.dir = dir;
+	}
+	auto stationOf = [&](const HandPlace& h) {
+		Station s;
+		s.pos = h.pos, s.dir = h.dir, s.conf = 1, s.sharp = 1;
+		s.w[CUE_SHAPE] = 1.f;
+		s.extra = packGroups(h.shape);
+		s.manual = s.hand = true;
+		return s;
+	};
+	auto run = [&](const HandPlace& from, bool fwd, double len, const std::vector<Vertex>& hist, int maxSt) {
+		auto prev = std::make_shared<VecFit>(fwd ? from.shape : edgecore::vecFlip(from.shape));
+		Params q = p;
+		q.maxStations = maxSt;
+		if (len >= 0)
+			q.maxLength = std::min(q.maxLength, len);
+		const VecProfile& Q = fwd ? P : Mp;
+		Follow F = follow(
+		    from.pos, fwd ? from.dir : mul(from.dir, -1), q, 0, hist, [&, prev](const Vertex& c, const Vertex& d, double gate, double minCov) { return fitAt(src, Q, *prev, c, d, gate, minCov, slab, tol); },
+		    [&, prev](const Match& M) { *prev = unpackGroups(M.extra, nG); });
+		R.probes += F.probes;
+		if (!fwd)
+			for (Station& s : F.st)
+				s.extra = packGroups(edgecore::vecFlip(unpackGroups(s.extra, nG)));
+		return F;
+	};
+	// between the places
+	std::vector<Station> mid{stationOf(places[0])};
+	for (size_t i = 0; i + 1 < places.size(); ++i)
+	{
+		const HandPlace &A = places[i], &B = places[i + 1];
+		const double L = norm(sub(B.pos, A.pos));
+		bool joined = false, gapAfter = false;
+		// far apart: followed from the one to the other, if it arrives there
+		if (L > 2.5)
+			for (int way = 0; way < 2 && !joined; ++way)
+			{
+				const Follow F = run(way ? B : A, way == 0, 1.05 * L + 1, {}, -1);
+				const Vertex goal = way ? A.pos : B.pos;
+				size_t at = F.st.size();
+				for (size_t k = 0; k + 1 < F.st.size() && at == F.st.size(); ++k)
+				{
+					const Vertex u = sub(F.st[k + 1].pos, F.st[k].pos), w = sub(goal, F.st[k].pos);
+					const double t = dot(w, u) / std::max(1e-12, dot(u, u));
+					if (t >= 0 && t <= 1 && norm(sub(w, mul(u, t))) < 0.05)
+						at = k;
+				}
+				if (at == F.st.size())
+					continue;
+				std::vector<Station> add2(F.st.begin(), F.st.begin() + std::ptrdiff_t(at) + 1);
+				while (!add2.empty() && norm(sub(add2.back().pos, goal)) < 0.08)
+					add2.pop_back();
+				if (way)
+				{
+					std::reverse(add2.begin(), add2.end());
+					for (Station& s : add2)
+					{
+						s.dir = mul(s.dir, -1);
+						std::swap(s.bridged, gapAfter);
+					}
+				}
+				for (Station& s : add2)
+					s.piece = 0, mid.push_back(s);
+				joined = true;
+			}
+		if (!joined)
+		{
+			// step by step along a smooth curve through both; where the object is not seen the curve itself
+			const int n = std::max(1, int(std::ceil(L / std::min(p.stepMax, 0.25))));
+			const Vertex ta = mul(A.dir, L), tb = mul(B.dir, L);
+			Vertex off{0, 0, 0}; // how far off the curve the object was at the last station
+			for (int k = 1; k < n; ++k)
+			{
+				const double t = double(k) / n, t2 = t * t, t3 = t2 * t;
+				Vertex c = add(add(mul(A.pos, 2 * t3 - 3 * t2 + 1), mul(ta, t3 - 2 * t2 + t)), add(mul(B.pos, -2 * t3 + 3 * t2), mul(tb, t3 - t2)));
+				const Vertex d = unit(add(mul(A.dir, 1 - t), mul(B.dir, t)));
+				const double fade = std::min(1.0, double(n - k) / 3.0);
+				const Vertex guess = add(c, mul(off, fade));
+				const VecFit f = between(A.shape, B.shape, t);
+				const Match M = fitAt(src, P, f, guess, d, std::min(p.search, 0.05), p.minConf, slab, tol);
+				++R.probes;
+				Station s;
+				s.dir = d;
+				s.pos = guess;
+				s.extra = packGroups(f);
+				if (M.good)
+				{
+					Vertex h, v;
+					edgecore::sectionFrame(d, h, v);
+					s.pos = add(guess, add(mul(h, M.da), mul(v, M.db)));
+					off = sub(s.pos, c);
+					s.conf = M.conf, s.sharp = M.sharp, s.w = M.w, s.extra = M.extra;
+				}
+				else
+					s.doubt = true, s.conf = 0;
+				mid.push_back(s);
+			}
+		}
+		mid.push_back(stationOf(B));
+		mid.back().bridged = gapAfter;
+	}
+	std::vector<Vertex> histF, histB;
+	for (const Station& s : mid)
+		histF.push_back(s.pos);
+	histB.assign(histF.rbegin(), histF.rend());
+	const Follow F = run(places.back(), true, lenFront, histF, p.maxStations);
+	R.stopFront = F.stop;
+	Follow B;
+	R.stopBack = "start";
+	if (p.both)
+	{
+		B = run(places.front(), false, lenBack, histB, p.maxStations);
+		R.stopBack = B.stop;
+	}
+	int backPieces = 0;
+	for (const Station& s : B.st)
+		backPieces = std::max(backPieces, s.piece);
+	bool gapBefore = false;
+	for (auto it = B.st.rbegin(); it != B.st.rend(); ++it)
+	{
+		Station s = *it;
+		const bool g = s.bridged;
+		s.dir = mul(s.dir, -1);
+		s.piece = backPieces - s.piece;
+		s.bridged = gapBefore;
+		gapBefore = g;
+		R.st.push_back(s);
+	}
+	for (size_t k = 0; k < mid.size(); ++k)
+	{
+		Station s = mid[k];
+		s.piece = backPieces;
+		s.bridged = s.bridged || (k == 0 && gapBefore);
+		R.st.push_back(s);
+	}
+	for (Station s : F.st)
+	{
+		s.piece += backPieces;
+		R.st.push_back(s);
+	}
+	refineCut(src, P, R.st, p, slab, tol);
+	R.followed = P.followed();
+	R.used = P;
+	buildSections(R, P);
+	R.ok = R.st.size() >= 2 || places.size() == 1; // (stepping: the one place, then the arrow)
+	return R;
+}
+
+bool refitProfileByHand(const PointSource& src, ProfileResult& R, const std::vector<HandPlace>& at, const Params& p, double tol, std::string& why)
+{
+	if (R.st.empty() || at.empty())
+	{
+		why = "no profile";
+		return false;
+	}
+	// how far along the line a point is
+	std::vector<double> s(R.st.size(), 0.0);
+	for (size_t k = 1; k < s.size(); ++k)
+		s[k] = s[k - 1] + norm(sub(R.st[k].pos, R.st[k - 1].pos));
+	std::vector<std::pair<double, HandPlace>> all;
+	for (const HandPlace& h : at)
+	{
+		size_t n = 0;
+		for (size_t k = 1; k < s.size(); ++k)
+			if (norm(sub(R.st[k].pos, h.pos)) < norm(sub(R.st[n].pos, h.pos)))
+				n = k;
+		all.push_back({s[n] + dot(sub(h.pos, R.st[n].pos), unit(R.st[n].dir)), h});
+	}
+	const size_t nNew = all.size();
+	for (size_t k = 0; k < s.size(); ++k)
+		if (R.st[k].hand && std::all_of(all.begin(), all.begin() + std::ptrdiff_t(nNew), [&](const auto& a) { return std::fabs(s[k] - a.first) > 0.15; })) // (the same place set again replaces it)
+			all.push_back({s[k], HandPlace{R.st[k].pos, R.st[k].dir, unpackGroups(R.st[k].extra, R.used.groups.size())}});
+	std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+	std::vector<HandPlace> places;
+	for (const auto& a : all)
+		places.push_back(a.second);
+	Params q = p;
+	q.both = true;
+	double lb = -1, lf = -1;
+	if (q.maxStations >= 0) // stepping: as far as it was
+		q.maxStations = -1, lb = std::max(0.0, all.front().first), lf = std::max(0.0, s.back() - all.back().first);
+	ProfileResult N = traceProfileByHand(src, R.used, places, q, tol, lb, lf);
+	if (!N.ok || N.st.size() < 2)
+	{
+		why = N.error.empty() ? "too short" : N.error;
+		return false;
+	}
+	N.mirrored = R.mirrored;
+	N.probes += R.probes;
+	// the line went on beyond an obstacle by a click: again from the first place there where the object is found
+	for (int front = 0; front < 2; ++front)
+	{
+		const Vertex end = front ? N.st.back().pos : N.st.front().pos, out = front ? N.st.back().dir : mul(N.st.front().dir, -1);
+		int tries = 0;
+		for (size_t i = 0; i < s.size() && tries < 6; ++i)
+		{
+			const Station& o = R.st[front ? i : s.size() - 1 - i];
+			const double ahead = dot(sub(o.pos, end), out);
+			if (ahead < 1.0 || o.bridged)
+				continue;
+			if (dot(sub(o.pos, end), sub(o.pos, end)) > 4 * ahead * ahead)
+				continue; // (somewhere else)
+			++tries;
+			std::string w;
+			const ProfileResult X = extendProfile(src, N, o.pos, front == 1, q, tol, w);
+			if (X.ok)
+			{
+				N = X;
+				break;
+			}
+		}
+	}
+	R = N;
+	return true;
 }
 
 ProfileResult extendProfile(const PointSource& src, const ProfileResult& cur, const Vertex& click, bool atFront, const Params& p, double tol, std::string& why)

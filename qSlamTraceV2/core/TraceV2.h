@@ -134,6 +134,7 @@ struct Station
 	float sharp = 1;                  //!< how clearly the match stood out against other shifts (0..1)
 	bool doubt = false;               //!< weak / ambiguous / clipped match or a jump the smoothing could not follow
 	bool reviewed = false;            //!< an uncertain stretch the user has looked at and kept
+	bool hand = false;                //!< a profile: put onto the points by hand in a section, what is followed was learnt there
 	bool kink = false;                //!< a wire: its direction breaks here (a support), nothing is smoothed over it
 };
 
@@ -248,6 +249,20 @@ struct ProfileResult
 //! allowMirror: also the profile turned round
 ProfileResult traceProfile(const PointSource& src, const edgecore::VecProfile& P, const Vertex& a, const Vertex& b, const Params& p, double tol = 0.015,
                            double placeSearch = 0.3, bool allowMirror = true);
+//! a profile put onto the points of a section by hand: its origin, the direction of travel, its shape there
+struct HandPlace
+{
+	Vertex pos{0, 0, 0};
+	Vertex dir{1, 0, 0};
+	edgecore::VecFit shape; //!< group offsets and rotation
+};
+//! the profile followed from where it was put by hand (one place or more, in travel order): those places stay as they
+//! are, between and beyond them the object is found by what it looks like there. `lenBack` / `lenFront`: how far to go
+//! beyond the first / last place at most (< 0: as p says)
+ProfileResult traceProfileByHand(const PointSource& src, const edgecore::VecProfile& P, const std::vector<HandPlace>& places, const Params& p, double tol = 0.015,
+                                 double lenBack = -1, double lenFront = -1);
+//! a followed profile corrected by more places set by hand: followed again from all such places, as far as it was
+bool refitProfileByHand(const PointSource& src, ProfileResult& R, const std::vector<HandPlace>& at, const Params& p, double tol, std::string& why);
 //! continues a traced profile from one of its ends through a click beyond it: the click must lie
 //! ahead of the end and the profile must fit there (otherwise `why` says what is wrong and `cur`
 //! is returned unchanged with ok = false)
