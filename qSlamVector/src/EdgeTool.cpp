@@ -3114,7 +3114,7 @@ void EdgeTool::wallPoints(edgecore::WallImage& img, std::vector<ProfileView::Pt>
 		for (unsigned i = 0; i < m_cloud->getNumberOfScalarFields() && sfi < 0; ++i)
 			if (QString::fromStdString(std::string(m_cloud->getScalarFieldName(int(i)))).contains("intens", Qt::CaseInsensitive))
 				sfi = int(i);
-	const ccScalarField* sf = sfi >= 0 ? static_cast<const ccScalarField*>(m_cloud->getScalarField(sfi)) : nullptr;
+	const ccScalarField* sf = sfi >= 0 ? static_cast<const ccScalarField*>(cccompat::rawPtr(m_cloud->getScalarField(sfi))) : nullptr;
 	const bool clipOn = slamclip::active();
 	const double clipLo = (clipOn && slamclip::state().useBottom) ? m_cloud->toLocal3d(CCVector3d(0, 0, slamclip::state().bottom)).z : -1e300;
 	const double clipHi = (clipOn && slamclip::state().useTop) ? m_cloud->toLocal3d(CCVector3d(0, 0, slamclip::state().top)).z : 1e300;
