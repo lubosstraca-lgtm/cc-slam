@@ -1,6 +1,7 @@
 #include "EdgeCore.h"
 
 #include "SymEigen3.h"
+#include "Parallel.h"
 #include "nanoflann.hpp"
 
 #include <cstdio>
@@ -566,6 +567,138 @@ size_t Segmentation::regionCount() const
 	return offsets.empty() ? 0 : offsets.size() - 1;
 }
 
+namespace
+{
+//! The working cloud in cubic cells of 4/3 of the growth step (8 cm for a 2 cm cloud). A cell whose points form one
+//! small flat patch is taken into a region as a whole, so large walls and floors are walked cell by cell; everything
+//! else (edges, reveals, vegetation) still goes point by point. No point is dropped: the members of a region are the
+//! same points of the working cloud, the plane of a region is fitted to all of them.
+struct FlatCells
+{
+	std::vector<uint32_t> id;     //!< sorted position -> working point
+	std::vector<float> x, n;      //!< positions, normals in the sorted order
+	std::vector<uint32_t> cellOf; //!< cell of a sorted position
+	std::vector<uint32_t> start;  //!< cell c = sorted positions start[c] .. start[c + 1]
+	std::vector<uint8_t> flat;
+	std::vector<uint32_t> nbStart, nb; //!< occupied neighbours of a cell (up to 26)
+	size_t size() const { return flat.size(); }
+
+	void build(const Index& index, const GrowParams& p, float step, int threads)
+	{
+		const size_t m = index.size();
+		const float* X = index.xyz();
+		const float* N = index.normals();
+		float lo[3] = {X[0], X[1], X[2]};
+		for (size_t i = 0; i < m; ++i)
+			for (int d = 0; d < 3; ++d)
+				lo[d] = std::min(lo[d], X[3 * i + size_t(d)]);
+		const double inv = 0.75 / double(step);
+		std::vector<std::pair<uint64_t, uint32_t>> kv(m);
+		slamkit::parallelFor(m, threads, "cells", {}, [&](size_t b, size_t e) {
+			for (size_t i = b; i < e; ++i)
+			{
+				uint64_t k[3];
+				for (int d = 0; d < 3; ++d)
+					k[d] = (uint64_t((double(X[3 * i + size_t(d)]) - lo[d]) * inv) + 1) & 0x1FFFFF; // + 1: room for the neighbour below
+				kv[i] = {(k[0] << 42) | (k[1] << 21) | k[2], uint32_t(i)};
+			}
+		});
+		// sort in parts, then merge them pairwise
+		std::vector<size_t> cut;
+		const size_t parts = size_t(std::max(1, threads));
+		for (size_t t = 0; t <= parts; ++t)
+			cut.push_back(m * t / parts);
+		auto at = [&kv](size_t i) { return kv.begin() + std::ptrdiff_t(i); };
+		{
+			std::vector<std::thread> pool;
+			for (size_t t = 0; t < parts; ++t)
+				pool.emplace_back([&, t]() { std::sort(at(cut[t]), at(cut[t + 1])); });
+			for (auto& th : pool)
+				th.join();
+		}
+		while (cut.size() > 2)
+		{
+			std::vector<size_t> next(1, 0);
+			std::vector<std::thread> pool;
+			for (size_t t = 0; t + 1 < cut.size(); t += 2)
+			{
+				const size_t e = t + 2 < cut.size() ? cut[t + 2] : cut[t + 1];
+				if (t + 2 < cut.size())
+					pool.emplace_back([&at, a = cut[t], b = cut[t + 1], e]() { std::inplace_merge(at(a), at(b), at(e)); });
+				next.push_back(e);
+			}
+			for (auto& th : pool)
+				th.join();
+			cut.swap(next);
+		}
+		id.resize(m), x.resize(3 * m), n.resize(3 * m), cellOf.resize(m);
+		std::vector<uint64_t> key;
+		start.clear();
+		for (size_t i = 0; i < m; ++i)
+		{
+			if (i == 0 || kv[i].first != kv[i - 1].first)
+				start.push_back(uint32_t(i)), key.push_back(kv[i].first);
+			cellOf[i] = uint32_t(key.size() - 1);
+		}
+		start.push_back(uint32_t(m));
+		slamkit::parallelFor(m, threads, "cells", {}, [&](size_t b, size_t e) {
+			for (size_t i = b; i < e; ++i)
+			{
+				id[i] = kv[i].second;
+				for (size_t d = 0; d < 3; ++d)
+					x[3 * i + d] = X[3 * size_t(id[i]) + d], n[3 * i + d] = N[3 * size_t(id[i]) + d];
+			}
+		});
+		std::vector<std::pair<uint64_t, uint32_t>>().swap(kv);
+		const size_t nc = key.size();
+		flat.assign(nc, 0);
+		const double cosA = std::cos(0.5 * double(p.angleDeg) * kPi / 180.0), tol = std::max(0.003, double(p.distTol) / 4.0);
+		std::vector<uint32_t> nb26(26 * nc);
+		std::vector<uint8_t> nbCount(nc, 0);
+		slamkit::parallelFor(nc, threads, "cells", {}, [&](size_t b, size_t e) {
+			for (size_t c = b; c < e; ++c)
+			{
+				// one patch: normals within half of the growth angle of their mean, points in its plane
+				const uint32_t s = start[c], t = start[c + 1];
+				if (t - s >= 6)
+				{
+					double mn[3] = {0, 0, 0}, mc[3] = {0, 0, 0};
+					for (uint32_t i = s; i < t; ++i)
+						for (size_t d = 0; d < 3; ++d)
+							mn[d] += n[3 * size_t(i) + d], mc[d] += x[3 * size_t(i) + d];
+					const double l = std::sqrt(dot3(mn, mn));
+					bool ok = l > 0;
+					for (int d = 0; d < 3 && ok; ++d)
+						mn[d] /= l, mc[d] /= double(t - s);
+					for (uint32_t i = s; i < t && ok; ++i)
+					{
+						const float *q = &x[3 * size_t(i)], *nq = &n[3 * size_t(i)];
+						ok = nq[0] * mn[0] + nq[1] * mn[1] + nq[2] * mn[2] > cosA &&
+						     std::fabs((q[0] - mc[0]) * mn[0] + (q[1] - mc[1]) * mn[1] + (q[2] - mc[2]) * mn[2]) <= tol;
+					}
+					flat[c] = ok;
+				}
+				// neighbours: three cells above each other follow in the order of the keys
+				for (int dx = -1; dx <= 1; ++dx)
+					for (int dy = -1; dy <= 1; ++dy)
+					{
+						const uint64_t k0 = key[c] + (uint64_t(int64_t(dx)) << 42) + (uint64_t(int64_t(dy)) << 21) - 1;
+						for (size_t r = size_t(std::lower_bound(key.begin(), key.end(), k0) - key.begin()); r < nc && key[r] <= k0 + 2; ++r)
+							if (r != c)
+								nb26[26 * c + nbCount[c]++] = uint32_t(r);
+					}
+			}
+		});
+		nbStart.assign(nc + 1, 0);
+		for (size_t c = 0; c < nc; ++c)
+			nbStart[c + 1] = nbStart[c] + nbCount[c];
+		nb.resize(nbStart[nc]);
+		for (size_t c = 0; c < nc; ++c)
+			std::copy_n(nb26.begin() + std::ptrdiff_t(26 * c), nbCount[c], nb.begin() + std::ptrdiff_t(nbStart[c]));
+	}
+};
+} // namespace
+
 bool segment(const Index& index, const GrowParams& p, Segmentation& seg, const std::function<bool(double)>& progress)
 {
 	seg = Segmentation{};
@@ -575,61 +708,210 @@ bool segment(const Index& index, const GrowParams& p, Segmentation& seg, const s
 	GrowParams gp = p;
 	gp.maxRange = 0; // a region is the whole surface; the range is applied per click
 	Grower g(index, *index.d->tree, gp);
-	const float* Nn = index.normals();
+	const int threads = int(std::max(1u, std::thread::hardware_concurrency()));
+	FlatCells F;
+	F.build(index, gp, g.step, threads);
+	const float *X = F.x.data(), *Nn = F.n.data();
+	const float step2 = g.step * g.step;
+
 	std::vector<uint8_t> taken(m, 0), tried(m, 0);
-	std::vector<int32_t> label(m, -1);
-	std::vector<std::vector<uint32_t>> regions;
-	std::vector<uint32_t> idx(12);
-	std::vector<float> d2(12);
-	size_t done = 0;
+	std::vector<uint8_t> whole(F.flat); // the cell can still be taken as a whole
+	std::vector<uint32_t> regionStart(1, 0), members; // sorted positions
+	members.reserve(m);
+	std::vector<uint32_t> queue, wholeUsed;
+	const uint32_t kCell = 0x80000000u; // queue: a cell taken as a whole, otherwise a point
+	if (m >= kCell)
+		return false;
+
+	double n[3], c[3];
+	// can point j (sorted) join the region: against the plane of the region, or (following the shape) only not too
+	// far from its direction
+	auto fits = [&](uint32_t j) {
+		const float *Q = X + 3 * size_t(j), *nq = Nn + 3 * size_t(j);
+		const double dn = nq[0] * n[0] + nq[1] * n[1] + nq[2] * n[2];
+		if ((gp.signedNormals ? dn : std::fabs(dn)) < (gp.followShape ? g.cosWide : g.cosA))
+			return false;
+		return gp.followShape || std::fabs((Q[0] - c[0]) * n[0] + (Q[1] - c[1]) * n[1] + (Q[2] - c[2]) * n[2]) <= gp.distTol;
+	};
+	// is j reached from the point i of the region
+	auto reached = [&](uint32_t i, uint32_t j) {
+		const float *P = X + 3 * size_t(i), *Q = X + 3 * size_t(j);
+		const float d[3] = {Q[0] - P[0], Q[1] - P[1], Q[2] - P[2]};
+		if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > step2)
+			return false;
+		if (!gp.followShape)
+			return true;
+		const float *np = Nn + 3 * size_t(i), *nq = Nn + 3 * size_t(j);
+		const double dn = np[0] * nq[0] + np[1] * nq[1] + np[2] * nq[2];
+		return std::fabs(d[0] * np[0] + d[1] * np[1] + d[2] * np[2]) <= g.localTol && (gp.signedNormals ? dn : std::fabs(dn)) > g.cosA;
+	};
+	Moments mo;
+	auto add = [&](uint32_t j) {
+		taken[j] = 1;
+		members.push_back(j);
+		mo.add(X + 3 * size_t(j));
+	};
+	// neighbours in cell `to` of the points s .. t of the region
+	auto visit = [&](uint32_t s, uint32_t t, uint32_t to) {
+		const uint32_t b = F.start[to], e = F.start[to + 1];
+		if (whole[to])
+		{
+			uint32_t ok = 0;
+			for (uint32_t j = b; j < e; ++j)
+				ok += fits(j);
+			if (ok == 0)
+				return;
+			if (ok == e - b)
+			{
+				bool touch = false;
+				for (uint32_t i = s; i < t && !touch; ++i)
+					for (uint32_t j = b; j < e && !touch; ++j)
+						touch = reached(i, j);
+				if (!touch)
+					return;
+				for (uint32_t j = b; j < e; ++j)
+					add(j);
+				whole[to] = 0;
+				wholeUsed.push_back(to);
+				queue.push_back(to | kCell);
+				return;
+			}
+			whole[to] = 0; // only a part belongs to the region: point by point from now on
+		}
+		if (t - s == 1)
+		{
+			for (uint32_t j = b; j < e; ++j)
+				if (!taken[j] && reached(s, j) && fits(j))
+				{
+					add(j);
+					queue.push_back(j);
+				}
+			return;
+		}
+		for (uint32_t j = b; j < e; ++j)
+		{
+			if (taken[j] || !fits(j))
+				continue;
+			for (uint32_t i = s; i < t; ++i)
+				if (reached(i, j))
+				{
+					add(j);
+					queue.push_back(j);
+					break;
+				}
+		}
+	};
+	auto grow = [&](uint32_t seed) {
+		const uint32_t from = uint32_t(members.size());
+		const float* S = X + 3 * size_t(seed);
+		double nSeed[3] = {Nn[3 * size_t(seed)], Nn[3 * size_t(seed) + 1], Nn[3 * size_t(seed) + 2]};
+		const double l = std::sqrt(dot3(nSeed, nSeed));
+		if (!(l > 0.5))
+			return;
+		for (int k = 0; k < 3; ++k)
+			nSeed[k] /= l, n[k] = nSeed[k], c[k] = S[k];
+		{
+			// initial plane: seed neighbourhood with an agreeing normal
+			Moments m0;
+			m0.o[0] = S[0], m0.o[1] = S[1], m0.o[2] = S[2];
+			const float r0 = std::max(g.step, 0.10f);
+			g.tree.radiusSearch(S, r0 * r0, g.res, g.sp);
+			for (const auto& r : g.res)
+				if (g.normalOk(r.first, nSeed))
+					m0.add(index.xyz() + 3 * size_t(r.first));
+			if (m0.n >= 10)
+				m0.fit(n, c, nSeed);
+		}
+		mo = Moments{};
+		mo.o[0] = S[0], mo.o[1] = S[1], mo.o[2] = S[2];
+		queue.clear(), wholeUsed.clear();
+		add(seed);
+		queue.push_back(seed);
+		if (whole[F.cellOf[seed]])
+		{
+			whole[F.cellOf[seed]] = 0; // the rest of the seed's cell follows point by point
+			wholeUsed.push_back(F.cellOf[seed]);
+		}
+		size_t nextRefit = 32;
+		for (size_t head = 0; head < queue.size(); ++head)
+		{
+			const bool isCell = (queue[head] & kCell) != 0;
+			const uint32_t q = queue[head] & ~kCell;
+			const uint32_t cell = isCell ? q : F.cellOf[q];
+			const uint32_t s = isCell ? F.start[cell] : q, t = isCell ? F.start[cell + 1] : q + 1;
+			if (!isCell)
+				visit(s, t, cell);
+			for (uint32_t k = F.nbStart[cell]; k < F.nbStart[cell + 1]; ++k)
+				visit(s, t, F.nb[k]);
+			if (mo.n >= nextRefit)
+			{
+				double nn[3], cc[3];
+				if (mo.fit(nn, cc, n))
+					for (int k = 0; k < 3; ++k)
+						n[k] = nn[k], c[k] = cc[k];
+				nextRefit = mo.n + mo.n / 2;
+			}
+		}
+		if (members.size() - from < 30)
+		{
+			for (size_t k = from; k < members.size(); ++k)
+				taken[members[k]] = 0, tried[members[k]] = 1; // let a real surface take these points later
+			for (uint32_t w : wholeUsed)
+				whole[w] = 1;
+			members.resize(from);
+			return;
+		}
+		regionStart.push_back(uint32_t(members.size()));
+	};
 	auto lastReport = std::chrono::steady_clock::now();
+	auto report = [&](double f) {
+		if (!progress || std::chrono::steady_clock::now() - lastReport < std::chrono::milliseconds(200))
+			return true;
+		lastReport = std::chrono::steady_clock::now();
+		return progress(f);
+	};
+	// surfaces start in flat cells; what they left over starts from points whose neighbours share their normal
+	for (size_t k = 0; k < F.size(); ++k)
+	{
+		if (whole[k])
+			grow((F.start[k] + F.start[k + 1]) / 2);
+		if (!report(0.1 + 0.6 * double(k) / double(F.size())))
+			return false;
+	}
+	std::vector<uint8_t> seedOk(m, 0);
+	slamkit::parallelFor(m, threads, "seeds", {}, [&](size_t b, size_t e) {
+		uint32_t near12[12];
+		float d2[12];
+		for (size_t i = b; i < e; ++i)
+		{
+			if (taken[i] || tried[i])
+				continue;
+			const size_t f = index.d->tree->knnSearch(X + 3 * i, 12, near12, d2);
+			const double ni[3] = {Nn[3 * i], Nn[3 * i + 1], Nn[3 * i + 2]};
+			size_t agree = 0;
+			for (size_t a = 0; a < f; ++a)
+				agree += g.normalOk(near12[a], ni) ? 1 : 0;
+			seedOk[i] = agree * 10 >= f * 8;
+		}
+	});
 	for (size_t i = 0; i < m; ++i)
 	{
-		if (taken[i] || tried[i])
-			continue;
-		tried[i] = 1;
-		// a good seed: most of its nearest neighbours share its normal
-		const size_t f = index.d->tree->knnSearch(index.xyz() + 3 * i, 12, idx.data(), d2.data());
-		const double ni[3] = {Nn[3 * i], Nn[3 * i + 1], Nn[3 * i + 2]};
-		size_t agree = 0;
-		for (size_t a = 0; a < f; ++a)
-			agree += g.normalOk(idx[a], ni) ? 1 : 0;
-		if (agree * 10 < f * 8)
-			continue;
-		double n[3], c[3];
-		std::vector<uint32_t> mem = g.grow(uint32_t(i), taken, n, c);
-		if (mem.size() < 30)
-		{
-			for (uint32_t j : mem)
-			{
-				taken[j] = 0; // let a real surface take these points later
-				tried[j] = 1;
-			}
-			continue;
-		}
-		const int32_t id = int32_t(regions.size());
-		for (uint32_t j : mem)
-			label[j] = id;
-		done += mem.size();
-		regions.push_back(std::move(mem));
-		if (progress && std::chrono::steady_clock::now() - lastReport > std::chrono::milliseconds(200))
-		{
-			lastReport = std::chrono::steady_clock::now();
-			if (!progress(double(i) / double(m)))
-				return false;
-		}
+		if (seedOk[i] && !taken[i] && !tried[i])
+			grow(uint32_t(i));
+		if ((i & 1023) == 0 && !report(0.7 + 0.3 * double(i) / double(m)))
+			return false;
 	}
 	seg.params = p;
-	seg.label = std::move(label);
-	seg.offsets.reserve(regions.size() + 1);
-	seg.offsets.push_back(0);
-	seg.members.reserve(done);
-	for (auto& r : regions)
-	{
-		seg.members.insert(seg.members.end(), r.begin(), r.end());
-		seg.offsets.push_back(uint32_t(seg.members.size()));
-		std::vector<uint32_t>().swap(r);
-	}
+	seg.offsets = std::move(regionStart);
+	seg.label.assign(m, -1);
+	seg.members.resize(members.size());
+	for (size_t r = 0; r + 1 < seg.offsets.size(); ++r)
+		for (uint32_t k = seg.offsets[r]; k < seg.offsets[r + 1]; ++k)
+		{
+			const uint32_t j = F.id[members[k]];
+			seg.members[k] = j;
+			seg.label[j] = int32_t(r);
+		}
 	if (progress)
 		progress(1.0);
 	return true;

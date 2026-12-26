@@ -58,8 +58,11 @@ Body plného mračna pre sledovanie línie a okno rezu sa čítajú po dlaždici
 (SLAM mračno je zoradené v čase, takže dlaždica je niekoľko tisíc súvislých úsekov namiesto čítania celého
 mračna); index sa vytvorí pri prvom kliknutí jedným paralelným prechodom.
 
-Pri spustení sa mračno raz rozdelí na rovinné plochy (pri ~1,8 M bodoch ~2 s), potom je každý klik
-okamžitý. Prvé spustenie na mračne pripraví pracovné mračno (voxel 2 cm).
+Prvé spustenie na mračne pripraví pracovné mračno (voxel 2 cm) a rozdelí ho na rovinné plochy, potom je každý
+klik okamžitý. Oba časy vypíše konzola. Rovné miesta sa pri delení berú po celých kúskoch 8 × 8 cm, členité (hrany,
+rámy, rohy) bod po bode; výpočet roviny používa vždy všetky body. Zmerané (4 jadrá, 4,4 a 4,9 M pracovných bodov):
+hľadanie plôch 4,9 → 2,0 s a 5,3 → 2,4 s. Skutočne premenlivý voxel (4 cm na rovných miestach) sa skúšal tiež:
+bodov ubudlo len 10 – 15 % a spolu s jeho prípravou to rýchlejšie nebolo.
 
 **Koplanárne časti:** stena rozdelená dverami, stĺpom alebo zárubňou je pre segmentáciu viac plôch.
 **Shift + klik** (alebo tlačidlo *Pridať kus*, platí na jeden klik) pridá kliknutú plochu k označenej
@@ -117,8 +120,8 @@ otvory, pôdorys; v exteriéri hrana, kostra budovy a útvar s terénom.
 
 Typ hrany:
 - **Priamka** – každá plocha = jedna rovina, hrana = ich priesečník (úsečky).
-- **Lomená** – plochy sa rozrastú aj po prehnutej časti, hrana sa zmeria v krokoch (*Krok merania*, 25 cm)
-  a zjednoduší sa: vrchol pribudne tam, kde sa skutočná hrana odchýli viac ako o *Toleranciu zlomu* (2 cm).
+- **Lomená** – plochy sa rozrastú aj po prehnutej časti, hrana sa zmeria v krokoch (*Krok merania* priamo v okne, 25 cm)
+  a zjednoduší sa: vrchol pribudne tam, kde sa skutočná hrana odchýli viac ako o *Vrchol pri odklone nad* (2 cm).
 
 **Roh stien aj cez zvod alebo krík** (len pri *Priamke*, predvolene vypnuté): zvislý roh dvoch stien sa vypočíta
 rovnako ako v Kostre budovy. Doterajší výpočet kreslí roh len tam, kde sú do 10 cm od neho body oboch stien, takže
@@ -191,7 +194,22 @@ Klik na stenu → dvere a okná ako obdĺžniky v rovine steny (vrstva OTVORY), 
 Otvor je diera v bodoch steny, cez ktorú skener videl za stenu; tiene nábytku pred stenou sa vynechajú.
 Koplanárne časti steny (napr. kusy vedľa dverí) sa pridajú automaticky – bez nich by otvor ležal mimo
 kliknutej plochy. Panel ukáže, koľko dier sa v stene našlo a prečo boli zamietnuté (malé, pri okraji, tvar,
-tieň). Ak chýba kus steny, pridaj ho Shift + klikom.
+tieň). Ak chýba kus steny, pridaj ho Shift + klikom. Strany sa dorovnajú na okraj steny v plnom mračne.
+
+Režimy:
+- **Auto** – klik na stenu otvory rovno nakreslí.
+- **Poloauto** – klik na stenu otvorí okno len s touto stenou (pohľad spredu, všetky body mračna). Nájdené otvory sú
+  už nakreslené, chýbajúce sa pridajú klikom do otvoru.
+- **Manuál** – to isté okno, ale prázdne.
+
+V okne: **klik do otvoru** ho nakreslí (obdĺžnik sa roztiahne po okraje steny, cez ojedinelé body aj cez priečku
+okna do 12 cm), klik na nakreslený ho označí, **ťahanie rohu alebo strany** ho upraví. Pustená strana preskočí na okraj
+steny, ak je do 5 cm (*Prichytiť na okraj steny*, dá sa vypnúť). *Nakresliť obdĺžnik* je pre otvor, ktorý klik nenájde
+(zakrytý, bez okraja). *Dvere / okno* zmení druh, Delete maže, Backspace alebo Ctrl + Z vracia, Enter = hotovo, Esc =
+zavrieť bez zmeny. Body do 60 cm za stenou sú modré, pred stenou oranžové.
+
+Neskoršia úprava: *Upraviť otvory v okne…* (posledná stena, aj po režime Auto), alebo v režime Poloauto / Manuál klik na
+tú istú stenu. Upravené otvory nahradia pôvodné.
 
 ### Pôdorys podlažia jedným klikom
 

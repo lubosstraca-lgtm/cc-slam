@@ -17,6 +17,7 @@
 #include <ccPointCloud.h>
 
 // Qt
+#include <QElapsedTimer>
 #include <QAction>
 #include <QIcon>
 #include <QToolBar>
@@ -179,6 +180,8 @@ void qSlamVector::doEdgeTool(int family)
 		const float spacing = 0.02f;
 		auto index = std::make_shared<edgecore::Index>();
 		QString error;
+		QElapsedTimer clock;
+		clock.start();
 		bool built = false;
 		std::vector<uint32_t> rep;
 		const float* xyz = reinterpret_cast<const float*>(pc->getPoint(0));
@@ -212,7 +215,7 @@ void qSlamVector::doEdgeTool(int family)
 		m_edgeIndexNormals = pc->hasNormals();
 		m_edgeIndexNormalsRev = normalsRev;
 		m_edgeIndexEstimated = false;
-		m_app->dispToConsole(kTag() + QString("Hrany: pracovné mračno %1 bodov (voxel 2 cm)").arg(index->size()));
+		m_app->dispToConsole(kTag() + QString::fromUtf8("Hrany: pracovné mračno %1 bodov (voxel 2 cm), %2 s").arg(index->size()).arg(double(clock.elapsed()) / 1000.0, 0, 'f', 1));
 	}
 	if (!pc->hasNormals() && family == EdgeTool::F_PIPES && !m_edgeIndexEstimated)
 	{

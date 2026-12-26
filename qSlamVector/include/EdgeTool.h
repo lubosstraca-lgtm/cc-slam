@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ProfileView.h"
+#include "WallHoles.h"
 #include "EdgeCore.h"
 #include "LineCore.h"
 #include "TraceCore.h"
@@ -240,7 +242,20 @@ private:
 	void roomRemoveWall(int index);
 	void roomRecompute();
 	void roomEmit(const edgecore::Room& R);
-	void makeOpenings(const edgecore::Plane& wall);
+	//! found by itself, or marked in the window of the wall (openingMode); `click` = where the wall was clicked,
+	//! `sameWall` = the wall of the last result with a piece added
+	void makeOpenings(const edgecore::Plane& wall, const float click[3], bool sameWall);
+	//! 0 auto, 1 the found ones and more by hand in the window, 2 by hand from an empty wall
+	int openingMode() const;
+	QString openingHint() const;
+	//! all points of the cloud at a wall into `img`; for drawing: those of the wall and those up to 60 cm beside it
+	void wallPoints(edgecore::WallImage& img, std::vector<ProfileView::Pt>* front, std::vector<ProfileView::Pt>* around) const;
+	//! the window of the wall m_lastPlane; `known` = the wall whose openings are changed (-1 = a new one)
+	void openOpeningWindow(int known, const QString& diag);
+	void emitOpenings(const edgecore::Plane& wall, const std::vector<edgecore::Opening>& list, int known, const QString& diag);
+	//! the wall with openings a click belongs to, -1 = none (removed results are forgotten here)
+	int openingsAt(const float click[3], const double n[3]);
+	bool openingsAlive(size_t i) const;
 	// wireframe of a building (core/WallFrame)
 	struct FrameWall
 	{
@@ -334,6 +349,13 @@ private:
 	std::vector<unsigned> m_roomResultIds;
 	// openings / deviation: the last picked wall (Shift+click adds pieces to it)
 	edgecore::Plane m_lastPlane;
+	struct WallOpenings
+	{
+		edgecore::Plane wall;
+		std::vector<edgecore::Opening> list;
+		std::vector<unsigned> ids; //!< the result in the DB tree
+	};
+	std::vector<WallOpenings> m_openWalls;
 	int m_lineCounter = 0;
 	int m_pipeCounter = 0;
 
@@ -514,12 +536,16 @@ private:
 	int m_devCounter = 0;
 	QWidget* m_edgePanel = nullptr;
 	QWidget* m_straightRow = nullptr;  //!< Priamka / Lomená
-	QWidget* m_tolRow = nullptr;       //!< tolerance of Lomená
+	QWidget* m_tolRow = nullptr;       //!< Lomená: step of the measuring, tolerance
 	QWidget* m_splitRow = nullptr;     //!< an edge is split at the gaps longer than…
 	QWidget* m_planeRow = nullptr;     //!< display of the planes, their pieces
 	QWidget* m_precisionRow = nullptr; //!< which points belong to a plane
 	QWidget* m_roomPanel = nullptr;
 	QWidget* m_openPanel = nullptr;
+	QToolButton* m_openAuto = nullptr;
+	QToolButton* m_openHalf = nullptr;
+	QToolButton* m_openManual = nullptr;
+	QPushButton* m_openEdit = nullptr;
 	QWidget* m_trOutBox = nullptr;     //!< how a traced line is saved
 	QWidget* m_shapePanel = nullptr;
 	QWidget* m_framePanel = nullptr;

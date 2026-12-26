@@ -42,6 +42,7 @@ void ProfileView::setPoints(std::vector<Pt> pts, bool refit)
 		lo[0] = std::min(lo[0], double(p.u)), hi[0] = std::max(hi[0], double(p.u));
 		lo[1] = std::min(lo[1], double(p.v)), hi[1] = std::max(hi[1], double(p.v));
 	}
+	m_layer = QImage(); // drawn again
 	m_extent = m_pts.empty() ? QRectF(-1, -1, 2, 2) : QRectF(QPointF(lo[0], lo[1]), QPointF(hi[0], hi[1]));
 	if (refit)
 		fit();
@@ -61,6 +62,7 @@ void ProfileView::fit()
 		return;
 	}
 	m_fitPending = false;
+	m_fitted = true;
 	m_scale = 0.92 * std::min(double(width()) / r.width(), double(height()) / r.height());
 	m_centre = r.center();
 	update();
@@ -93,23 +95,15 @@ bool ProfileView::nearestPoint(double u, double v, double px, QPointF& out) cons
 
 void ProfileView::resizeEvent(QResizeEvent*)
 {
-	if (m_fitPending)
+	if (m_fitPending || m_fitted) // the window got its size: the whole again, unless the user has moved the view
 		fit();
 }
 
-void ProfileView::paintEvent(QPaintEvent*)
+void ProfileView::drawLayer(double g)
 {
 	const int W = width(), H = height();
 	QImage img(W, H, QImage::Format_RGB32);
 	img.fill(QColor(24, 26, 30));
-	// grid: 1-2-5 spacing, at least 40 px
-	double g = 1e-3;
-	for (double f : {1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0, 50000.0})
-		if (1e-3 * f * m_scale >= 40)
-		{
-			g = 1e-3 * f;
-			break;
-		}
 	{
 		QPainter gp(&img);
 		gp.setPen(QColor(48, 52, 60));
@@ -126,7 +120,7 @@ void ProfileView::paintEvent(QPaintEvent*)
 		}
 	}
 	// points (2 x 2 px, or 1 px when zoomed out)
-	const int ps = m_scale > 300 ? 2 : 1;
+	const int ps = m_scale > (fatPoints ? 100 : 300) ? 2 : 1;
 	auto* bits = reinterpret_cast<uint32_t*>(img.bits());
 	const int stride = int(img.bytesPerLine() / 4);
 	for (const Pt& p : m_pts)
@@ -140,9 +134,27 @@ void ProfileView::paintEvent(QPaintEvent*)
 			for (int dx = 0; dx < ps; ++dx)
 				bits[size_t(y + dy) * size_t(stride) + size_t(x + dx)] = c;
 	}
+	m_layer = std::move(img);
+	m_layerCentre = m_centre;
+	m_layerScale = m_scale;
+}
+
+void ProfileView::paintEvent(QPaintEvent*)
+{
+	const int W = width(), H = height();
+	// grid: 1-2-5 spacing, at least 40 px
+	double g = 1e-3;
+	for (double f : {1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0, 50000.0})
+		if (1e-3 * f * m_scale >= 40)
+		{
+			g = 1e-3 * f;
+			break;
+		}
+	if (m_layer.size() != QSize(W, H) || m_layerCentre != m_centre || m_layerScale != m_scale)
+		drawLayer(g);
 
 	QPainter p(this);
-	p.drawImage(0, 0, img);
+	p.drawImage(0, 0, m_layer);
 	p.setRenderHint(QPainter::Antialiasing, true);
 	// labels of the grid
 	{
@@ -162,6 +174,35 @@ void ProfileView::paintEvent(QPaintEvent*)
 		p.setPen(QPen(QColor(90, 160, 255, 160), 1, Qt::DashLine));
 		p.setBrush(Qt::NoBrush);
 		p.drawRect(QRectF(toScreen(box.left(), box.bottom()), toScreen(box.right(), box.top())));
+	}
+	for (const Rect& q : rects)
+	{
+		const QRectF s(toScreen(q.r.left(), q.r.bottom()), toScreen(q.r.right(), q.r.top()));
+		const QColor c = q.draft ? QColor(255, 170, 0) : q.selected ? QColor(255, 235, 60) : QColor(0, 220, 230);
+		p.setPen(QPen(c, q.selected ? 2.5 : 2));
+		p.setBrush(QColor(c.red(), c.green(), c.blue(), q.selected ? 40 : 22));
+		p.drawRect(s);
+		p.setBrush(Qt::NoBrush);
+		if (q.selected && !q.draft)
+		{
+			p.setBrush(c);
+			p.setPen(QPen(QColor(20, 20, 20), 1));
+			for (const QPointF& k : {s.topLeft(), s.topRight(), s.bottomLeft(), s.bottomRight()})
+				p.drawRect(QRectF(k.x() - 5, k.y() - 5, 10, 10));
+			p.setBrush(Qt::NoBrush);
+		}
+		if (!q.label.isEmpty())
+		{
+			// inside when it fits, otherwise above
+			const QRectF need = p.fontMetrics().boundingRect(QRect(0, 0, 400, 100), Qt::AlignCenter, q.label);
+			QRectF at = s;
+			if (need.width() + 8 > s.width() || need.height() + 6 > s.height())
+				at = QRectF(s.center().x() - need.width() / 2 - 4, s.top() - need.height() - 6, need.width() + 8, need.height() + 4);
+			const QRectF back(at.center().x() - need.width() / 2 - 4, at.center().y() - need.height() / 2 - 2, need.width() + 8, need.height() + 4);
+			p.fillRect(back, QColor(20, 22, 26, 200));
+			p.setPen(c);
+			p.drawText(at, Qt::AlignCenter, q.label);
+		}
 	}
 	auto drawPoly = [&](const std::vector<QPointF>& L, const QColor& c) {
 		if (L.empty())
@@ -232,6 +273,7 @@ void ProfileView::wheelEvent(QWheelEvent* e)
 	m_scale = std::max(0.5, std::min(1e5, m_scale * f));
 	const QPointF after = toWorld(pos);
 	m_centre += before - after;
+	m_fitted = false;
 	update();
 }
 
@@ -241,6 +283,8 @@ void ProfileView::mousePressEvent(QMouseEvent* e)
 	m_pressCentre = m_centre;
 	m_dragging = false;
 	m_button = e->button();
+	const QPointF w = toWorld(mousePos(e));
+	m_callerDrag = m_button == Qt::LeftButton && onPress && onPress(w.x(), w.y());
 }
 
 void ProfileView::mouseMoveEvent(QMouseEvent* e)
@@ -252,8 +296,16 @@ void ProfileView::mouseMoveEvent(QMouseEvent* e)
 		const QPoint d = e->pos() - m_press;
 		if (!m_dragging && (std::abs(d.x()) + std::abs(d.y()) > 4))
 			m_dragging = true;
-		if (m_dragging)
+		if (m_dragging && m_callerDrag)
+		{
+			if (onDrag)
+				onDrag(m_mouseWorld.x(), m_mouseWorld.y());
+		}
+		else if (m_dragging)
+		{
 			m_centre = m_pressCentre - QPointF(d.x() / m_scale, -d.y() / m_scale);
+			m_fitted = false;
+		}
 	}
 	if (onMove)
 		onMove(m_mouseWorld.x(), m_mouseWorld.y());
@@ -267,7 +319,13 @@ void ProfileView::mouseReleaseEvent(QMouseEvent* e)
 		const QPointF w = toWorld(mousePos(e));
 		onClick(w.x(), w.y(), e->button(), e->modifiers());
 	}
+	const bool drop = m_callerDrag && m_dragging && e->button() == m_button;
 	m_button = Qt::NoButton;
-	m_dragging = false;
+	m_dragging = m_callerDrag = false;
+	if (drop && onDrop)
+	{
+		const QPointF w = toWorld(mousePos(e));
+		onDrop(w.x(), w.y());
+	}
 	update();
 }
