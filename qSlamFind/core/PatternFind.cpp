@@ -1,11 +1,15 @@
 #include "PatternFind.h"
 
 #include "Parallel.h"
+#include "SymEigen3.h"
 
+#include <set>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <limits>
+#include <condition_variable>
+#include <mutex>
 #include <unordered_map>
 
 namespace patfind
@@ -118,6 +122,20 @@ struct Near
 			start[k] = start[k - 1];
 		start[0] = 0;
 	}
+	//! the points in the cells around a place
+	std::vector<P3> around(const P3& q) const
+	{
+		std::vector<P3> r;
+		const int c[3] = {int((q.x - o[0]) / cell), int((q.y - o[1]) / cell), int((q.z - o[2]) / cell)};
+		for (int z = std::max(0, c[2] - 1); z <= std::min(n[2] - 1, c[2] + 1); ++z)
+			for (int y = std::max(0, c[1] - 1); y <= std::min(n[1] - 1, c[1] + 1); ++y)
+				for (int x = std::max(0, c[0] - 1); x <= std::min(n[0] - 1, c[0] + 1); ++x)
+				{
+					const size_t k = (size_t(z) * size_t(n[1]) + size_t(y)) * size_t(n[0]) + size_t(x);
+					r.insert(r.end(), pts.begin() + std::ptrdiff_t(start[k]), pts.begin() + std::ptrdiff_t(start[k + 1]));
+				}
+		return r;
+	}
 	//! squared distance (cell^2 when nothing is closer)
 	double nearest(double x, double y, double z, P3& out) const
 	{
@@ -181,7 +199,6 @@ std::vector<int> spreadOrder(int n, int want, int first, D dist)
 	return order;
 }
 
-//! the surface under an object: lowest points of small cells, plane fitted without the outliers
 //! the densest vertical column of an object (its pole, if it has one)
 void poleAxis(const std::vector<P3>& pts, double& ax, double& ay)
 {
@@ -306,6 +323,272 @@ struct Plane
 };
 } // namespace
 
+void Region::setBox(double l, double w, double d)
+{
+	box = true, length = l, width = w, dir = d, radius = 0.5 * std::hypot(l, w);
+}
+
+double Region::beyond(double dx, double dy) const
+{
+	if (!box)
+		return std::hypot(dx, dy) - radius;
+	const double c = std::cos(dir), s = std::sin(dir);
+	return std::max(std::fabs(c * dx + s * dy) - 0.5 * length, std::fabs(-s * dx + c * dy) - 0.5 * width);
+}
+
+namespace
+{
+//! width of the surroundings that belong to a pattern
+double rimOf(const Region& R)
+{
+	return R.box ? std::max({0.05, std::min(0.3, 0.5 * std::min(R.length, R.width)), 0.15 * R.radius}) : 0.25 * R.radius;
+}
+} // namespace
+
+namespace
+{
+//! corners of a plate in its own plane (to the side, up)
+std::vector<P2> corners(const Plate& q)
+{
+	const double w = 0.5 * q.width, h = 0.5 * q.height, c = std::cos(q.turn), s = std::sin(q.turn);
+	if (q.shape == PLATE_CIRCLE)
+	{
+		std::vector<P2> L;
+		for (int k = 0; k < 48; ++k)
+			L.push_back({w * std::cos(2 * kPi * k / 48), h * std::sin(2 * kPi * k / 48)});
+		return L;
+	}
+	if (q.shape == PLATE_TRIANGLE_UP)
+		return {{-w, -h}, {w, -h}, {0, h}};
+	if (q.shape == PLATE_TRIANGLE_DOWN)
+		return {{-w, h}, {w, h}, {0, -h}};
+	return {{-w * c + h * s, -w * s - h * c}, {w * c + h * s, w * s - h * c}, {w * c - h * s, w * s + h * c}, {-w * c - h * s, -w * s + h * c}};
+}
+
+//! the vertical plates of an object (its points relative to its bottom), without the pole they are fixed to
+std::vector<Plate> platesOf(std::vector<P3> pts, double height)
+{
+	std::vector<Plate> out;
+	if (pts.size() < 60 || height < 0.1)
+		return out;
+	// pixels that the points fill
+	double cell = 0.02;
+	{
+		Near f;
+		f.build(pts, 0.1);
+		std::vector<double> d;
+		for (size_t k = 0; k < pts.size(); k += std::max<size_t>(1, pts.size() / 300))
+		{
+			double best = 0.01;
+			for (const P3& q : f.around(pts[k]))
+			{
+				const double e = std::pow(q.x - pts[k].x, 2) + std::pow(q.y - pts[k].y, 2) + std::pow(q.z - pts[k].z, 2);
+				if (e > 0 && e < best)
+					best = e;
+			}
+			d.push_back(std::sqrt(best));
+		}
+		std::nth_element(d.begin(), d.begin() + std::ptrdiff_t(d.size() / 2), d.end());
+		cell = std::max(0.02, std::min(0.06, 2 * d[d.size() / 2]));
+	}
+	for (int round = 0; round < 3 && pts.size() > 60; ++round)
+	{
+		// the vertical plane with the most points
+		double best = 0, bestA = 0, bestD = 0;
+		auto attempt = [&](double a) {
+			const double c = std::cos(a), s = std::sin(a);
+			std::unordered_map<int, int> bin;
+			for (const P3& q : pts)
+				++bin[int(std::floor((c * q.x + s * q.y) / 0.01))];
+			for (const auto& b : bin)
+			{
+				int n = b.second;
+				for (int k : {-1, 1})
+				{
+					const auto it = bin.find(b.first + k);
+					n += it != bin.end() ? it->second : 0;
+				}
+				if (n > best)
+					best = n, bestA = a, bestD = (b.first + 0.5) * 0.01;
+			}
+		};
+		for (int k = 0; k < 60; ++k)
+			attempt(k * kPi / 60);
+		const double around = bestA;
+		for (int k = -5; k <= 5; ++k)
+			attempt(around + k * kPi / 600);
+		const double c = std::cos(bestA), s = std::sin(bestA);
+		std::vector<P2> on; // to the side (along (-s, c)), up
+		std::vector<P3> rest;
+		for (const P3& q : pts)
+			if (std::fabs(c * q.x + s * q.y - bestD) < 0.025)
+				on.push_back({-s * q.x + c * q.y, q.z});
+			else
+				rest.push_back(q);
+		if (on.size() < 40)
+			break;
+		double lo[2] = {1e9, 1e9}, hi[2] = {-1e9, -1e9};
+		for (const P2& q : on)
+			for (size_t k = 0; k < 2; ++k)
+				lo[k] = std::min(lo[k], q[k]), hi[k] = std::max(hi[k], q[k]);
+		const int pad = 8, W = int((hi[0] - lo[0]) / cell) + 1 + 2 * pad, H = int((hi[1] - lo[1]) / cell) + 1 + 2 * pad;
+		auto pixel = [&](const P2& q) { return size_t(int((q[1] - lo[1]) / cell) + pad) * size_t(W) + size_t(int((q[0] - lo[0]) / cell) + pad); };
+		std::vector<uint8_t> f(size_t(W) * size_t(H), 0);
+		for (const P2& q : on)
+			f[pixel(q)] = 1;
+		// k x k window: grown (any) or shrunk (all)
+		auto window = [&](const std::vector<uint8_t>& a, int from, int to, bool any) {
+			std::vector<uint8_t> t(a.size(), 0), b(a.size(), 0);
+			for (int pass = 0; pass < 2; ++pass)
+				for (int y = pad / 2; y < H - pad / 2; ++y)
+					for (int x = pad / 2; x < W - pad / 2; ++x)
+					{
+						bool v = !any;
+						for (int k = from; k <= to; ++k)
+						{
+							const int i = pass ? x : x + k, j = pass ? y + k : y;
+							const bool o = i >= 0 && j >= 0 && i < W && j < H && (pass ? t : a)[size_t(j) * size_t(W) + size_t(i)];
+							v = any ? v || o : v && o;
+						}
+						(pass ? b : t)[size_t(y) * size_t(W) + size_t(x)] = v;
+					}
+			return b;
+		};
+		f = window(window(f, -1, 1, true), -1, 1, false); // small gaps
+		const int k = std::max(3, int(std::ceil(0.13 / cell))); // a pole is narrower
+		f = window(window(f, 0, k - 1, false), -(k - 1), 0, true);
+		bool any = false;
+		std::vector<uint8_t> seen(f.size(), 0);
+		for (size_t c0 = 0; c0 < f.size(); ++c0)
+		{
+			if (!f[c0] || seen[c0])
+				continue;
+			std::vector<size_t> stack{c0}, piece;
+			seen[c0] = 1;
+			while (!stack.empty())
+			{
+				const size_t q = stack.back();
+				stack.pop_back();
+				piece.push_back(q);
+				for (const size_t o : {q - 1, q + 1, q - size_t(W), q + size_t(W)})
+					if (o < f.size() && f[o] && !seen[o])
+						seen[o] = 1, stack.push_back(o);
+			}
+			const double area = double(piece.size()) * cell * cell;
+			if (area < 0.02)
+				continue;
+			std::vector<uint8_t> mine(f.size(), 0);
+			for (size_t q : piece)
+				mine[q] = 1;
+			std::vector<P2> p;
+			for (const P2& q : on)
+				if (mine[pixel(q)])
+					p.push_back(q);
+			if (p.size() < 40)
+				continue;
+			Plate T;
+			const Rect R = rectangleOf(p);
+			double b0[2], b1[2];
+			for (size_t i = 0; i < 2; ++i)
+			{
+				std::vector<double> v;
+				for (const P2& q : p)
+					v.push_back(q[i]);
+				std::sort(v.begin(), v.end());
+				b0[i] = v[v.size() / 200], b1[i] = v[v.size() - 1 - v.size() / 200];
+			}
+			const double w = b1[0] - b0[0], h = b1[1] - b0[1], fill = area / (w * h);
+			double mu = 0.5 * (b0[0] + b1[0]), mv = 0.5 * (b0[1] + b1[1]);
+			T.width = w, T.height = h;
+			double top = 0, low = 0;
+			for (size_t q : piece)
+			{
+				const double y = (double(q / size_t(W)) - pad + 0.5) * cell + lo[1];
+				top += y > b1[1] - 0.25 * h, low += y < b0[1] + 0.25 * h;
+			}
+			if (R.round && std::fabs(w - h) < 0.12 * w && fill < 0.9)
+				T.shape = PLATE_CIRCLE, T.width = T.height = 0.5 * (w + h);
+			else if (fill < 0.68 && std::max(top, low) > 2.2 * std::min(top, low) && w > 0.75 * h && w < 1.6 * h)
+				T.shape = low > top ? PLATE_TRIANGLE_UP : PLATE_TRIANGLE_DOWN;
+			else
+			{
+				double turn = std::remainder(R.dir, kPi / 2);
+				if (std::fabs(turn) > 0.1 && fill < 0.8)
+				{
+					// a diamond
+					const bool side = std::fabs(std::remainder(R.dir - turn, kPi)) > 0.1;
+					T.turn = turn, T.width = side ? R.width : R.length, T.height = side ? R.length : R.width, mu = R.x, mv = R.y;
+				}
+			}
+			T.dir = bestA + kPi / 2;
+			T.x = c * bestD - s * mu, T.y = s * bestD + c * mu, T.z = mv;
+			if (T.width < 0.1 || T.height < 0.08)
+				continue;
+			out.push_back(T);
+			any = true;
+		}
+		if (!any)
+			break;
+		pts.swap(rest);
+	}
+	std::sort(out.begin(), out.end(), [](const Plate& a, const Plate& b) { return a.width * a.height > b.width * b.height; });
+	// the two faces of one plate
+	std::vector<Plate> once;
+	for (const Plate& q : out)
+	{
+		bool twice = false;
+		for (const Plate& o : once)
+			twice |= std::hypot(q.x - o.x, q.y - o.y) < 0.12 && std::fabs(q.z - o.z) < 0.4 * o.height && std::fabs(std::sin(q.dir - o.dir)) < 0.2;
+		if (!twice && once.size() < 6)
+			once.push_back(q);
+	}
+	return once;
+}
+} // namespace
+
+//! walls laid out flat: x to the right, y up (both along the wall, seen from its front), z out of it
+struct Sheet
+{
+	struct Strip
+	{
+		double o[3], u[3], v[3], n[3]; //!< o = the place of (x, y, 0)
+		double x, y, w, h;
+	};
+	std::vector<Strip> strips;
+	std::vector<float> xyz, in;
+	std::unique_ptr<Finder> f;
+	std::mutex busy;
+	std::condition_variable next;
+	int turn = 0; //!< number of strips laid out
+
+	const Strip* at(double x, double y) const
+	{
+		for (const Strip& s : strips)
+			if (x >= s.x - 0.3 && y >= s.y - 0.3 && x <= s.x + s.w + 0.3 && y <= s.y + s.h + 0.3)
+				return &s;
+		return nullptr;
+	}
+	//! the mark on the first strip
+	Region region(const Region& R) const
+	{
+		const Strip& s = strips.front();
+		const double q[3] = {R.x - s.o[0], R.y - s.o[1], R.ground - s.o[2]};
+		Region F = R;
+		F.kind = KIND_FLAT, F.x = s.x, F.y = s.y;
+		for (int k = 0; k < 3; ++k)
+			F.x += q[k] * s.u[k], F.y += q[k] * s.v[k];
+		F.ground = F.z0 = F.z1 = 0;
+		return F;
+	}
+	size_t count(const Region& R) const
+	{
+		size_t n = 0;
+		for (size_t i = 0; i + 2 < xyz.size(); i += 3)
+			n += R.beyond(xyz[i] - R.x, xyz[i + 1] - R.y) <= 0;
+		return n;
+	}
+};
+
 struct Finder::Impl
 {
 	const float* xyz;
@@ -338,8 +621,34 @@ struct Finder::Impl
 	double levelAt(double x, double y) const;
 	//! a pattern on the surface around the click
 	Region flatRegion(double x, double y, double ground);
+
+	// a sheet of walls: the level is 0, patterns stay upright, deeper relief
+	bool sheet = false;
+	double band = 0.12, widest = 6;
+
+	//! the wall at the click laid out flat; the one of the last example is kept
+	std::shared_ptr<Sheet> front;
+	std::shared_ptr<Sheet> frontOf(const Region& R);
+	bool wallAt(const double c[3], const double* view, double out[3], double at[3]) const;
+	struct Wall
+	{
+		double o[3], n[3]; //!< a place on it, unit normal (its side is not known)
+		double u0, u1, v0, v1;
+	};
+	std::vector<Wall> walls;
+	bool wallsReady = false;
+	void findWalls(const slamkit::Progress& progress);
+	//! lays out a part of a wall (u to the right, v up, seen from the front), one point per s
+	void layOut(Sheet& S, const double o[3], const double n[3], double u0, double u1, double v0, double v1, double s, int turn = -1) const;
+	std::vector<Hit> searchWall(const Example& e, const Params& P, const slamkit::Progress& progress);
+	//! what does not lie in the plane of the wall at this place of a sheet (niche, window, board): its rectangle
+	bool offWall(double x, double y, Region& R) const;
 	//! height of the points right at a place (z when there are none)
 	double heightNear(double x, double y, double z) const;
+	//! a plate (in the coordinates of the cloud) moved and turned to its points
+	//! the plate of the example continues beyond the mark or in the points rubbed out
+	bool goesOn(const Example& E, const Plate& q) const;
+	bool fitPlate(Plate& q) const; //!< false = no such plate there
 
 	//! picture of the surface: means of the intensity and of the height above the level per pixel
 	struct Picture
@@ -450,9 +759,17 @@ void Finder::Impl::prepare(int nt, const slamkit::Progress& progress)
 				cells.index[cells.start[c] + count[c].fetch_add(1, std::memory_order_relaxed)] = uint32_t(i);
 			}
 	});
+	// in the order of the cloud: the same result every time
+	std::atomic<size_t> cell{0};
+	each([&](int, size_t, size_t) {
+		for (size_t from; (from = cell.fetch_add(1024)) < nc;)
+			for (size_t c = from; c < std::min(nc, from + 1024); ++c)
+				std::sort(cells.index.begin() + std::ptrdiff_t(cells.start[c]), cells.index.begin() + std::ptrdiff_t(cells.start[c + 1]));
+	});
 	ready = true;
 }
 
+//! the surface under an object: lowest points of small cells, plane fitted without the outliers
 Plane Finder::Impl::surface(double x, double y, double r, double top) const
 {
 	// the lowest dense height of cells of 12 cm (a few points below the surface are ignored)
@@ -577,7 +894,7 @@ Region Finder::Impl::flatRegion(double x, double y, double ground)
 bool Finder::Impl::flatFrom(double x, double y, int channel, Region& T) const
 {
 	// the circle grows and moves along until the whole thing that was clicked is in it
-	for (T.radius = 0.15; T.radius < 6;)
+	for (T.radius = sheet ? 0.1 : 0.15; T.radius < widest;)
 	{
 		const double r = T.radius, seed[2] = {x - T.x, y - T.y};
 		const Rect q = standsOut(T, std::max(0.01, std::min(0.05, r / 16)), channel, seed);
@@ -601,7 +918,7 @@ bool Finder::Impl::flatFrom(double x, double y, int channel, Region& T) const
 	return false;
 }
 
-Region Finder::suggest(const double c[3])
+Region Finder::suggest(const double c[3], const double* view)
 {
 	d->prepare(0, {});
 	Region R;
@@ -658,6 +975,31 @@ Region Finder::suggest(const double c[3])
 					}
 		}
 		// joined with something long (wire, fence, wall): only the surroundings of the click
+		if (edge && attempt == 0)
+		{
+			// a wall: the pattern on it was clicked
+			const Region W = suggestWall(c, view);
+			if (W.radius > 0)
+			{
+				// a board on a pole is not a wall: that one goes on around the click
+				std::set<std::pair<int, int>> full;
+				const std::shared_ptr<Sheet> S = d->frontOf(W);
+				const Sheet::Strip& s = S->strips.front();
+				double at[2] = {s.x, s.y};
+				for (int k = 0; k < 3; ++k)
+					at[0] += (c[k] - s.o[k]) * s.u[k], at[1] += (c[k] - s.o[k]) * s.v[k];
+				S->f->d->cells.forBox(at[0] - 2, at[1] - 2, at[0] + 2, at[1] + 2, [&](const uint32_t* idx, size_t k) {
+					for (size_t i = 0; i < k; ++i)
+					{
+						const float* q = S->f->d->p(idx[i]);
+						if (std::fabs(q[2]) < 0.05 && std::fabs(q[0] - at[0]) < 2 && std::fabs(q[1] - at[1]) < 2)
+							full.insert({int(std::floor(q[0] / 0.05)), int(std::floor(q[1] / 0.05))});
+					}
+				});
+				if (double(full.size()) * 0.05 * 0.05 > 2.0)
+					return W;
+			}
+		}
 		if (edge && attempt < 2)
 		{
 			reach *= 0.5;
@@ -681,13 +1023,20 @@ Region Finder::suggest(const double c[3])
 	return R;
 }
 
-Example Finder::makeExample(const Region& R0)
+Example Finder::makeExample(const Region& R0, const std::vector<uint32_t>& without)
 {
 	d->prepare(0, {});
 	Example E;
 	E.region = R0;
 	Region& R = E.region;
-	E.kind = R.kind == KIND_FLAT ? KIND_FLAT : KIND_SHAPE;
+	E.kind = R.kind == KIND_FLAT || R.kind == KIND_WALL ? R.kind : KIND_SHAPE;
+	if (E.kind == KIND_WALL)
+	{
+		const std::shared_ptr<Sheet> S = d->frontOf(R);
+		Example F = S->f->makeExample(S->region(R));
+		F.region = R, F.kind = KIND_WALL, F.points.clear();
+		return F;
+	}
 	if (E.kind == KIND_FLAT)
 	{
 		const double r = R.radius;
@@ -696,7 +1045,7 @@ Example Finder::makeExample(const Region& R0)
 			for (size_t i = 0; i < k; ++i)
 			{
 				const float* q = d->p(idx[i]);
-				if (std::hypot(q[0] - R.x, q[1] - R.y) <= r && std::fabs(q[2] - R.ground) < 0.08 + 0.1 * r)
+				if (R.beyond(q[0] - R.x, q[1] - R.y) <= 0 && std::fabs(q[2] - R.ground) < 0.08 + 0.1 * r)
 					E.points.push_back(idx[i]);
 			}
 		});
@@ -714,7 +1063,7 @@ Example Finder::makeExample(const Region& R0)
 		return E;
 	}
 	const Plane G = R.onGround ? d->surface(R.x, R.y, R.radius + 0.6, R.z0 + 0.5) : Plane();
-	const double width = 2 * R.radius, height = std::max(0.05, R.z1 - R.z0);
+	const double width = R.box ? std::max(R.width, 0.5 * R.length) : 2 * R.radius, height = std::max(0.05, R.z1 - R.z0);
 	E.voxel = std::max(0.025, std::min(0.12, std::sqrt(width * height) / 18));
 	const double above = std::max(0.05, 0.8 * E.voxel);
 	d->cells.forBox(R.x - R.radius, R.y - R.radius, R.x + R.radius, R.y + R.radius, [&](const uint32_t* idx, size_t k) {
@@ -722,16 +1071,30 @@ Example Finder::makeExample(const Region& R0)
 		{
 			const float* q = d->p(idx[i]);
 			const double x = q[0] - R.x, y = q[1] - R.y;
-			if (x * x + y * y > R.radius * R.radius || q[2] < R.z0 || q[2] > R.z1)
+			if (R.beyond(x, y) > 0 || q[2] < R.z0 || q[2] > R.z1)
 				continue;
 			if (G.ok && q[2] < G.a * x + G.b * y + G.c + above)
 				continue;
-			E.points.push_back(idx[i]);
+			(std::binary_search(without.begin(), without.end(), idx[i]) ? E.left : E.points).push_back(idx[i]);
 		}
 	});
 	if (E.points.size() < 30)
 		E.error = "few";
 	return E;
+}
+
+std::vector<uint32_t> Finder::pointsIn(const double lo[3], const double hi[3], const std::function<bool(const float*)>& in) const
+{
+	std::vector<uint32_t> out;
+	d->cells.forBox(lo[0], lo[1], hi[0], hi[1], [&](const uint32_t* idx, size_t k) {
+		for (size_t i = 0; i < k; ++i)
+		{
+			const float* q = d->p(idx[i]);
+			if (q[0] >= lo[0] && q[0] <= hi[0] && q[1] >= lo[1] && q[1] <= hi[1] && q[2] >= lo[2] && q[2] <= hi[2] && in(q))
+				out.push_back(idx[i]);
+		}
+	});
+	return out;
 }
 
 // ------------------------------------------------------------------------------------------- shapes
@@ -868,7 +1231,8 @@ struct Cand
 //! the best of the candidates that are close to each other
 std::vector<Cand> strongest(std::vector<Cand>& c, double dxy, double dz, size_t most)
 {
-	std::sort(c.begin(), c.end(), [](const Cand& a, const Cand& b) { return a.score > b.score; });
+	// ties by the place: the threads deliver them in any order
+	std::sort(c.begin(), c.end(), [](const Cand& a, const Cand& b) { return a.score != b.score ? a.score > b.score : a.x != b.x ? a.x < b.x : a.y != b.y ? a.y < b.y : a.z != b.z ? a.z < b.z : a.yaw < b.yaw; });
 	std::unordered_map<int64_t, std::vector<Cand>> grid;
 	std::vector<Cand> out;
 	for (const Cand& q : c)
@@ -917,6 +1281,16 @@ std::vector<Hit> Finder::Impl::searchShape(const Example& E, const Params& P, co
 			t.push_back(T[size_t(k)]);
 		T.swap(t);
 	}
+	// what was rubbed out of the mark is neither part of the object nor an empty place
+	std::vector<P3> rubbed;
+	for (uint32_t i : E.left)
+		rubbed.push_back({float(p(i)[0] - R.x), float(p(i)[1] - R.y), float(p(i)[2] - R.z0)});
+	Near inRubbed;
+	inRubbed.build(thin(rubbed, std::max(0.01, r / 2.5)), 1.5 * r);
+	auto unknown = [&](double x, double y, double z) {
+		P3 o{};
+		return !rubbed.empty() && inRubbed.nearest(x, y, z, o) < inRubbed.cell * inRubbed.cell;
+	};
 	// the points of the comparison: filled voxels and empty ones around them
 	const std::vector<P3> filled = thin(obj, r);
 	Near inFilled;
@@ -930,7 +1304,7 @@ std::vector<Hit> Finder::Impl::searchShape(const Example& E, const Params& P, co
 			for (int i = -hx; i <= hx; ++i)
 			{
 				const double x = i * r, y = j * r, z = k * r;
-				if (std::hypot(x, y) > R.radius + margin)
+				if (R.beyond(x, y) > margin || unknown(x, y, z))
 					continue;
 				P3 q{};
 				if (inFilled.nearest(x, y, z, q) < 4.4 * r * r)
@@ -1218,10 +1592,12 @@ std::vector<Hit> Finder::Impl::searchShape(const Example& E, const Params& P, co
 			{
 				const double z = v.z - tz, x = v.x - tx - lx * z, y = v.y - ty - ly * z;
 				const double u = c * x + s * y, w0 = -s * x + c * y;
-				if (std::hypot(u, w0) > R.radius + r || z < (R.onGround ? std::max(0.1, 2 * r) : -r) || z > height + r)
+				if (R.beyond(u, w0) > r || z < (R.onGround ? std::max(0.1, 2 * r) : -r) || z > height + r)
 					continue;
 				P3 o{};
 				const double d2 = inT.nearest(u, w0, z, o);
+				if (d2 >= inT.cell * inT.cell && unknown(u, w0, z))
+					continue;
 				const double g = weight(u, w0);
 				ok += g * std::max(0.0, std::min(1.0, 2 - std::sqrt(d2) / tol)), tot += g;
 			}
@@ -1323,6 +1699,8 @@ std::vector<Hit> Finder::Impl::searchShape(const Example& E, const Params& P, co
 
 void Finder::Impl::findLevel(double x, double y, double z)
 {
+	if (sheet)
+		return;
 	// the lowest surface everywhere, unless the example lies on a higher one (a floor of a building)
 	const int ci = std::max(0, std::min(cells.nx - 1, int((x - cells.x0) / cells.size))), cj = std::max(0, std::min(cells.ny - 1, int((y - cells.y0) / cells.size)));
 	auto lowest = [&](size_t c, double from) {
@@ -1357,6 +1735,8 @@ void Finder::Impl::findLevel(double x, double y, double z)
 
 double Finder::Impl::levelAt(double x, double y) const
 {
+	if (sheet)
+		return 0;
 	const double fx = (x - cells.x0) / cells.size - 0.5, fy = (y - cells.y0) / cells.size - 0.5;
 	const int i = int(std::floor(fx)), j = int(std::floor(fy));
 	auto at = [&](int a, int b) { return a < 0 || b < 0 || a >= cells.nx || b >= cells.ny ? std::numeric_limits<float>::quiet_NaN() : level[size_t(b) * size_t(cells.nx) + size_t(a)]; };
@@ -1391,9 +1771,11 @@ Finder::Impl::Picture Finder::Impl::picture(double ax, double ay, double bx, dou
 			const int cx = int(std::floor((a[0] - ax) / g)), cy = int(std::floor((a[1] - ay) / g));
 			if (cx < 0 || cy < 0 || cx >= q.w || cy >= q.h)
 				continue;
-			const double dz = a[2] - levelAt(a[0], a[1]);
-			if (!(std::fabs(dz) < 0.12))
+			double dz = a[2] - levelAt(a[0], a[1]);
+			if (!(std::fabs(dz) < band))
 				continue;
+			if (sheet)
+				dz = std::max(-0.1, std::min(0.1, dz)); // a frame and the hole in it: both are simply "not the wall"
 			const size_t c = size_t(cy) * size_t(q.w) + size_t(cx);
 			q.v[0][c] += intensity ? intensity(idx[i]) : 0.f, q.v[1][c] += float(dz), cnt[c] += 1;
 		}
@@ -1432,7 +1814,7 @@ Finder::Impl::Picture Finder::Impl::picture(double ax, double ay, double bx, dou
 Finder::Impl::Pattern Finder::Impl::pattern(const Region& R, double g) const
 {
 	Pattern P;
-	const double r = 1.25 * R.radius; // a little of the surroundings belongs to the pattern
+	const double rim = rimOf(R), r = R.radius + rim; // a little of the surroundings belongs to the pattern
 	const Picture q = picture(R.x - r - 2 * g, R.y - r - 2 * g, R.x + r + 2 * g, R.y + r + 2 * g, g, 2 * R.radius);
 	double noise[2] = {0, 0}, mean[2] = {0, 0};
 	size_t pairs = 0;
@@ -1441,7 +1823,7 @@ Finder::Impl::Pattern Finder::Impl::pattern(const Region& R, double g) const
 		{
 			const double x = q.x0 + (i + 0.5) * g - R.x, y = q.y0 + (j + 0.5) * g - R.y;
 			const size_t c = size_t(j) * size_t(q.w) + size_t(i);
-			if (x * x + y * y > r * r || !q.ok[c])
+			if (!q.ok[c] || R.beyond(x, y) > rim)
 				continue;
 			P.px.push_back({float(x), float(y), q.v[0][c], q.v[1][c]});
 			if (q.ok[c + 1] && q.ok[c + size_t(q.w)])
@@ -1488,7 +1870,7 @@ Finder::Impl::Pattern Finder::Impl::pattern(const Region& R, double g) const
 	const double mid = v[v.size() / 2];
 	double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, n1 = 0;
 	for (const auto& a : P.px)
-		if (std::fabs(a[size_t(2 + k)] - mid) > P.sd[k] && std::hypot(a[0], a[1]) <= R.radius)
+		if (std::fabs(a[size_t(2 + k)] - mid) > P.sd[k] && R.beyond(a[0], a[1]) <= 0)
 			sx += a[0], sy += a[1], sxx += a[0] * a[0], syy += a[1] * a[1], sxy += a[0] * a[1], n1 += 1;
 	P.across[0] = P.across[1] = R.radius;
 	if (n1 > 10)
@@ -1511,7 +1893,7 @@ Rect Finder::Impl::standsOut(const Region& R, double g, int channel, const doubl
 	{
 		// means of a few pixels: a cover only a little darker than the asphalt is lost in the noise otherwise
 		const int h = std::max(1, std::min(int(std::lround(R.radius / (14 * g))), int(std::lround(0.03 / g))));
-		const int m = int(1.25 * R.radius / g) + 4, w = 2 * m + 1;
+		const int m = int((R.radius + rimOf(R)) / g) + 4, w = 2 * m + 1;
 		std::vector<float> v(size_t(w) * size_t(w), 0), n(v.size(), 0);
 		auto cell = [&](const std::array<float, 4>& a, int dx, int dy) { return size_t(std::lround(a[1] / g) + m + dy) * size_t(w) + size_t(std::lround(a[0] / g) + m + dx); };
 		for (const auto& a : P.px)
@@ -1528,7 +1910,7 @@ Rect Finder::Impl::standsOut(const Region& R, double g, int channel, const doubl
 	}
 	std::vector<float> outside, in;
 	for (const auto& a : P.px)
-		(std::hypot(a[0], a[1]) > R.radius ? outside : in).push_back(a[k]);
+		(R.beyond(a[0], a[1]) > 0 ? outside : in).push_back(a[k]);
 	if (outside.size() <= 20 || in.size() <= 20)
 		return Rect();
 	auto quantile = [](std::vector<float>& v, double q) {
@@ -1556,7 +1938,7 @@ Rect Finder::Impl::standsOut(const Region& R, double g, int channel, const doubl
 	}
 	std::vector<P2> p;
 	for (const auto& a : P.px)
-		if (std::fabs(a[k] - mid) > least && std::hypot(a[0], a[1]) <= R.radius)
+		if (std::fabs(a[k] - mid) > least && R.beyond(a[0], a[1]) <= 0)
 			p.push_back({a[0], a[1]});
 	if (seed && !p.empty())
 	{
@@ -1650,7 +2032,7 @@ std::vector<Hit> Finder::Impl::searchFlat(const Example& E, const Figure& F, con
 	const Pattern coarse = pattern(R, gc);
 	if (coarse.weight[0] + coarse.weight[1] <= 0)
 		return {};
-	const double reach = 1.25 * R.radius;
+	const double reach = R.radius + rimOf(R);
 
 	// ---- pixels in the order from which a difference is seen soonest, angles that change the picture
 	std::vector<std::array<float, 4>> px = coarse.px;
@@ -1664,6 +2046,9 @@ std::vector<Hit> Finder::Impl::searchFlat(const Example& E, const Figure& F, con
 	const int turns = std::max(8, std::min(90, int(std::ceil(2 * kPi * std::max(fine.across[0], 2 * gc) / (1.5 * gc)))));
 	const Picture own = picture(R.x - 2 * reach, R.y - 2 * reach, R.x + 2 * reach, R.y + 2 * reach, gc, 2 * R.radius);
 	std::vector<double> yaws;
+	if (sheet)
+		yaws.push_back(0);
+	else
 	{
 		const double self = std::max(0.3, compare(own, px, coarse, R.x, R.y, 1, 0));
 		for (int k = 0; k < turns; ++k)
@@ -1863,7 +2248,7 @@ std::vector<Hit> Finder::Impl::searchFlat(const Example& E, const Figure& F, con
 				{
 					double b[3] = {at[0], at[1], at[2]};
 					b[d / 2] += (d & 1 ? 1 : -1) * st[d / 2];
-					if (std::fabs(b[0] - x0) > 2 * gc || std::fabs(b[1] - y0) > 2 * gc)
+					if (std::fabs(b[0] - x0) > 2 * gc || std::fabs(b[1] - y0) > 2 * gc || (sheet && std::fabs(b[2]) > 0.12))
 						continue;
 					const double v = value(b);
 					if (v > best + 1e-6)
@@ -1925,6 +2310,8 @@ std::vector<Hit> Finder::search(const Example& e, const Params& P, const slamkit
 		d->threads = P.threads;
 	if (!e.error.empty())
 		return {};
+	if (e.kind == KIND_WALL)
+		return d->searchWall(e, P, progress);
 	return e.kind == KIND_FLAT ? d->searchFlat(e, figure(e), P, progress) : d->searchShape(e, P, progress);
 }
 
@@ -1935,8 +2322,25 @@ Figure Finder::figure(const Example& E, int outline)
 	d->prepare(0, {});
 	Figure F;
 	const Region& R = E.region;
+	if (E.kind == KIND_WALL)
+	{
+		// measured on the wall laid out flat: length = horizontally, width = up
+		const std::shared_ptr<Sheet> S = d->frontOf(R);
+		Example W = E;
+		W.region = S->region(R), W.kind = KIND_FLAT;
+		W.points.resize(S->count(W.region)); // only their number counts
+		F = S->f->figure(W, outline);
+		F.dir = std::remainder(F.dir, kPi);
+		if (std::fabs(F.dir) > kPi / 4)
+			std::swap(F.length, F.width), F.dir -= std::copysign(kPi / 2, F.dir);
+		if (std::fabs(F.dir) < 0.06)
+			F.dir = 0; // upright, what is left is noise
+		return F;
+	}
 	Rect Q;
-	Q.length = Q.width = 2 * R.radius, Q.round = true;
+	Q.length = Q.width = 2 * R.radius, Q.round = !R.box;
+	if (R.box)
+		Q.length = R.length, Q.width = R.width, Q.dir = R.dir;
 	if (E.kind == KIND_FLAT)
 	{
 		// as fine as the points allow (about two in a pixel)
@@ -1950,7 +2354,14 @@ Figure Finder::figure(const Example& E, int outline)
 			const Rect q = d->standsOut(R, g, channel);
 			const double fill = (std::hypot(q.x, q.y) + (q.round ? 0.5 * q.length : 0.5 * std::hypot(q.length, q.width))) / R.radius;
 			const double how = 1 - std::fabs(fill - 0.9) - 0.5 * std::hypot(q.x, q.y) / R.radius;
-			if (q.length > 0.8 * R.radius && how > (channel ? fits + 0.05 : 0.0))
+			if (R.box)
+			{
+				// set by hand: drawn as it is, measured only when there really is something of this size
+				const double l = std::max(R.length, R.width), w = std::min(R.length, R.width);
+				if (F.channel < 0 && std::fabs(q.length - l) < std::max(0.04, 0.12 * l) && std::fabs(q.width - w) < std::max(0.04, 0.3 * w) && std::hypot(q.x, q.y) < 0.15 * w + 0.02)
+					F.channel = channel;
+			}
+			else if (q.length > 0.8 * R.radius && how > (channel ? fits + 0.05 : 0.0))
 				Q = q, fits = how, F.channel = channel;
 		}
 	}
@@ -1976,7 +2387,13 @@ Figure Finder::figure(const Example& E, int outline)
 					foot.push_back(v), slice[size_t(std::max(0.f, v.z) / 0.05)] = 1;
 			}
 		const double filled = double(std::count(slice.begin(), slice.end(), 1)) / (low / 0.05);
-		F.pole = height > 0.4 && filled > 0.6 && foot.size() > 30 && double(foot.size()) > 0.6 * double(lower);
+		F.plates = platesOf(pts, height);
+		// a cut of something longer (guardrail, fence, wall behind it) is not a plate of this object
+		F.plates.erase(std::remove_if(F.plates.begin(), F.plates.end(), [&](const Plate& q) { return d->goesOn(E, q); }), F.plates.end());
+		double onPlates = 0;
+		for (const Plate& q : F.plates)
+			onPlates = std::max(onPlates, q.height / height);
+		F.pole = height > 0.4 && !(onPlates > 0.8 && F.plates[0].width > 0.25) && filled > 0.6 && foot.size() > 30 && double(foot.size()) > 0.6 * double(lower);
 		std::vector<P2> flat;
 		if (F.pole)
 		{
@@ -2011,7 +2428,7 @@ Figure Finder::figure(const Example& E, int outline)
 		double cx, cy, r;
 		if (F.pole && circleOf(flat, cx, cy, r) && r > 0.01 && r < 0.25)
 			Q.x = cx, Q.y = cy, Q.length = Q.width = 2 * r, Q.round = true;
-		else if (flat.size() > 10)
+		else if ((F.pole || !R.box) && flat.size() > 10)
 			Q = rectangleOf(flat);
 	}
 	if (outline != OUTLINE_AUTO)
@@ -2020,6 +2437,14 @@ Figure Finder::figure(const Example& E, int outline)
 	F.length = Q.length, F.width = Q.width;
 	if (F.round)
 		F.length = F.width = 0.5 * (Q.length + Q.width);
+	// a side of a thick pole looks like a narrow plate
+	if (F.pole)
+		F.plates.erase(std::remove_if(F.plates.begin(), F.plates.end(),
+		                              [&](const Plate& q) {
+			                              const double thick = std::min(0.5, std::max(F.length, F.width));
+			                              return q.width < 1.15 * thick + 0.03 && std::hypot(q.x - F.x - F.lean[0] * q.z, q.y - F.y - F.lean[1] * q.z) < 0.5 * thick + 0.06;
+		                              }),
+		               F.plates.end());
 	return F;
 }
 
@@ -2029,6 +2454,7 @@ bool Finder::Impl::measure(const Region& R, const Figure& F, double g, double& x
 		return false;
 	Region T = R;
 	T.x = x + std::cos(yaw) * F.x - std::sin(yaw) * F.y, T.y = y + std::sin(yaw) * F.x + std::cos(yaw) * F.y;
+	T.dir += yaw;
 	const double none[2] = {0, 0}, x0 = T.x, y0 = T.y;
 	for (int it = 0; it < 5; ++it)
 	{
@@ -2041,10 +2467,11 @@ bool Finder::Impl::measure(const Region& R, const Figure& F, double g, double& x
 			return false;
 		if (off > 0.05 * R.radius && it < 4)
 			continue;
-		if (std::fabs(q.length - F.length) > std::max(0.04, 0.12 * F.length) || std::fabs(q.width - F.width) > std::max(0.04, 0.3 * F.width))
+		const double fl = std::max(F.length, F.width), fw = std::min(F.length, F.width);
+		if (std::fabs(q.length - fl) > std::max(0.04, 0.12 * fl) || std::fabs(q.width - fw) > std::max(0.04, 0.3 * fw))
 			return false;
-		if (!F.round && F.length > 1.5 * F.width)
-			yaw += std::remainder(q.dir - F.dir - yaw, kPi);
+		if (!sheet && !F.round && fl > 1.5 * fw)
+			yaw += std::remainder(q.dir - (F.length < F.width ? kPi / 2 : 0) - F.dir - yaw, kPi);
 		x = T.x - std::cos(yaw) * F.x + std::sin(yaw) * F.y, y = T.y - std::sin(yaw) * F.x - std::cos(yaw) * F.y;
 		return true;
 	}
@@ -2062,10 +2489,115 @@ std::vector<Placed> Finder::place(const Example& E, const Figure& F, const std::
 	return all;
 }
 
+bool Finder::Impl::goesOn(const Example& E, const Plate& q) const
+{
+	const Region& R = E.region;
+	const double g = 0.05, c = std::cos(q.dir), s = std::sin(q.dir), a = 0.5 * q.width, b = 0.5 * q.height, r = std::hypot(a, b) + 0.2;
+	std::set<std::pair<int, int>> side[4];
+	cells.forBox(R.x + q.x - r, R.y + q.y - r, R.x + q.x + r, R.y + q.y + r, [&](const uint32_t* idx, size_t k) {
+		for (size_t i = 0; i < k; ++i)
+		{
+			const float* p0 = p(idx[i]);
+			const double x = p0[0] - R.x, y = p0[1] - R.y, u = c * (x - q.x) + s * (y - q.y), w = -s * (x - q.x) + c * (y - q.y), v = p0[2] - R.z0 - q.z;
+			if (std::fabs(w) > 0.04 || std::fabs(u) > a + 0.12 || std::fabs(v) > b + 0.12 || (std::fabs(u) < a && std::fabs(v) < b) || (std::fabs(u) > a && std::fabs(v) > b))
+				continue;
+			if (R.beyond(x, y) <= 0 && p0[2] >= R.z0 && p0[2] <= R.z1 && !std::binary_search(E.left.begin(), E.left.end(), idx[i]))
+				continue;
+			if (std::fabs(u) > a)
+				side[u > 0].insert({int(std::floor(v / g)), int(std::floor((std::fabs(u) - a) / g))});
+			else
+				side[2 + (v > 0)].insert({int(std::floor(u / g)), int(std::floor((std::fabs(v) - b) / g))});
+		}
+	});
+	for (int k = 0; k < 4; ++k)
+		if (double(side[k].size()) * g * g > 0.5 * 0.12 * (k < 2 ? q.height : q.width))
+			return true;
+	return false;
+}
+
+bool Finder::Impl::fitPlate(Plate& q) const
+{
+	const double half = 0.5 * std::hypot(q.width, q.height), r = half + 0.1;
+	std::vector<P3> pts;
+	cells.forBox(q.x - r, q.y - r, q.x + r, q.y + r, [&](const uint32_t* idx, size_t k) {
+		const size_t step = std::max<size_t>(1, k / 20000);
+		for (size_t i = 0; i < k; i += step)
+		{
+			const float* a = p(idx[i]);
+			if (std::fabs(a[2] - q.z) < r && std::hypot(a[0] - q.x, a[1] - q.y) < r)
+				pts.push_back({float(a[0] - q.x), float(a[1] - q.y), float(a[2] - q.z)});
+		}
+	});
+	{
+		// this piece may be without it (the example had something more)
+		const double g = 0.05, c = std::cos(q.dir), s = std::sin(q.dir);
+		std::set<std::pair<int, int>> full;
+		for (const P3& a : pts)
+		{
+			const double u = c * a.x + s * a.y, w = -s * a.x + c * a.y;
+			if (std::fabs(w) < 0.08 && std::fabs(u) < 0.5 * q.width && std::fabs(a.z) < 0.5 * q.height)
+				full.insert({int(std::floor(u / g)), int(std::floor(a.z / g))});
+		}
+		const double part = q.shape == PLATE_RECTANGLE ? 1 : q.shape == PLATE_CIRCLE ? 0.78 : 0.5;
+		if (double(full.size()) * g * g < 0.3 * part * q.width * q.height)
+			return false;
+	}
+	double dir = q.dir, off = 0;
+	for (int it = 0; it < 8; ++it)
+	{
+		const double c = std::cos(dir), s = std::sin(dir), band = it < 2 ? 0.08 : it < 4 ? 0.04 : 0.02;
+		// a straight line through the plan of the plate
+		double n = 0, u1 = 0, w1 = 0, uu = 0, uw = 0;
+		for (const P3& a : pts)
+		{
+			const double u = c * a.x + s * a.y, w = -s * a.x + c * a.y;
+			if (std::fabs(w - off) > band || std::fabs(u) > 0.5 * q.width + 0.02 || std::fabs(a.z) > 0.5 * q.height)
+				continue;
+			n += 1, u1 += u, w1 += w, uu += u * u, uw += u * w;
+		}
+		if (n < 40)
+			return true;
+		const double var = uu - u1 * u1 / n;
+		if (var < 1e-4 * n)
+			return true;
+		const double k = std::max(-0.3, std::min(0.3, (uw - u1 * w1 / n) / var));
+		off = (w1 - k * u1) / n;
+		dir += std::atan(k);
+	}
+	if (std::fabs(std::remainder(dir - q.dir, 2 * kPi)) > 0.35 || std::fabs(off) > 0.1)
+		return true;
+	// its edges: as wide as in the example, else only a part of it is seen
+	const double c = std::cos(dir), s = std::sin(dir);
+	double shift[2] = {0, 0};
+	for (int k = 0; k < 2; ++k)
+	{
+		const double size = k ? q.height : q.width, other = k ? q.width : q.height;
+		if (q.turn != 0 || (k && q.shape != PLATE_RECTANGLE && q.shape != PLATE_CIRCLE))
+			break;
+		std::vector<double> v;
+		for (const P3& a : pts)
+		{
+			const double u = c * a.x + s * a.y - shift[0], w = -s * a.x + c * a.y - off;
+			if (std::fabs(w) < 0.02 && std::fabs(k ? u : a.z) < 0.4 * other && std::fabs(k ? a.z : u) < 0.5 * size + 0.07 && (!k || std::fabs(u) > 0.08))
+				v.push_back(k ? a.z : u);
+		}
+		if (v.size() < 40)
+			break;
+		std::sort(v.begin(), v.end());
+		const double lo2 = v[v.size() / 100], hi2 = v[v.size() - 1 - v.size() / 100];
+		if (std::fabs(hi2 - lo2 - size) < 0.04 + 0.05 * size)
+			shift[k] = 0.5 * (lo2 + hi2);
+	}
+	q.x += c * shift[0] - s * off, q.y += s * shift[0] + c * off, q.z += shift[1], q.dir = dir;
+	return true;
+}
+
 Placed Finder::place(const Example& E, const Figure& F, const Hit& h0)
 {
 	Placed P;
 	Hit h = h0;
+	if (E.kind == KIND_WALL)
+		return placeOnWall(E, F, h0);
 	const bool flat = E.kind == KIND_FLAT;
 	if (flat)
 		d->measure(E.region, F, std::max(0.01, 0.5 * E.voxel), h.x, h.y, h.yaw);
@@ -2121,6 +2653,18 @@ Placed Finder::place(const Example& E, const Figure& F, const Hit& h0)
 	P.top = {fx + lx * (top - z), fy + ly * (top - z), top};
 	P.round = F.round, P.radius = 0.5 * F.length;
 	P.dir = std::remainder(h.yaw + F.dir, 2 * kPi);
+	for (const Plate& q0 : F.plates)
+	{
+		// where the whole object says, then measured on the plate itself
+		Plate q = q0;
+		q.x = h.x + c * q0.x - s * q0.y + h.lean[0] * q0.z, q.y = h.y + s * q0.x + c * q0.y + h.lean[1] * q0.z, q.z = h.z + q0.z, q.dir = h.yaw + q0.dir;
+		if (!d->fitPlate(q))
+			continue;
+		std::vector<std::array<double, 3>> L;
+		for (const P2& v : corners(q))
+			L.push_back({q.x + std::cos(q.dir) * v[0] + h.lean[0] * v[1], q.y + std::sin(q.dir) * v[0] + h.lean[1] * v[1], q.z + v[1]});
+		P.plates.push_back(std::move(L));
+	}
 	auto add = [&](double x, double y) { P.outline.push_back({x, y, flat ? d->heightNear(x, y, z) : z}); };
 	if (F.round)
 		for (int k = 0; k < 48; ++k)
@@ -2156,6 +2700,12 @@ double Finder::Impl::heightNear(double x, double y, double z) const
 	return z;
 }
 
+double Finder::groundAt(const double q[3]) const
+{
+	const Plane G = d->surface(q[0], q[1], 0.9, q[2] + 0.05);
+	return G.ok ? G.c : q[2];
+}
+
 double Finder::heightAt(double x, double y, double z) const
 {
 	return d->heightNear(x, y, z);
@@ -2165,7 +2715,7 @@ std::vector<std::vector<uint32_t>> Finder::pointsOf(const Example& E, const std:
 {
 	d->prepare(0, {});
 	std::vector<std::vector<uint32_t>> all(hits.size());
-	if (E.kind == KIND_FLAT || E.points.empty())
+	if (E.kind != KIND_SHAPE || E.points.empty())
 		return all;
 	const Region& R = E.region;
 	std::vector<P3> obj;
@@ -2173,6 +2723,12 @@ std::vector<std::vector<uint32_t>> Finder::pointsOf(const Example& E, const std:
 		obj.push_back({float(d->p(i)[0] - R.x), float(d->p(i)[1] - R.y), float(d->p(i)[2] - R.z0)});
 	Near in;
 	in.build(thin(obj, std::max(0.01, E.voxel / 2.5)), std::max(0.03, E.voxel));
+	Near rubbed;
+	obj.clear();
+	for (uint32_t i : E.left)
+		obj.push_back({float(d->p(i)[0] - R.x), float(d->p(i)[1] - R.y), float(d->p(i)[2] - R.z0)});
+	if (!E.left.empty())
+		rubbed.build(thin(obj, std::max(0.01, E.voxel / 2.5)), std::max(0.03, E.voxel));
 	const double ext = R.radius + 0.1 * (R.z1 - R.z0) + E.voxel;
 	slamkit::parallelFor(hits.size(), d->threads, "Body", {}, [&](size_t from, size_t to) {
 		for (size_t n = from; n < to; ++n)
@@ -2188,7 +2744,8 @@ std::vector<std::vector<uint32_t>> Finder::pointsOf(const Example& E, const std:
 					if (x * x + y * y > ext * ext || z < -E.voxel || z > R.z1 - R.z0 + E.voxel)
 						continue;
 					P3 o{};
-					if (in.nearest(c * x + s * y, -s * x + c * y, z, o) < in.cell * in.cell)
+					const double u = c * x + s * y, v = -s * x + c * y, e = in.nearest(u, v, z, o);
+					if (e < in.cell * in.cell && (E.left.empty() || e <= rubbed.nearest(u, v, z, o)))
 						out.push_back(idx[i]);
 				}
 			});
@@ -2202,6 +2759,803 @@ std::vector<std::vector<uint32_t>> Finder::pointsOf(const Example& E, const std:
 		}
 	});
 	return all;
+}
+
+// ------------------------------------------------------------------------------------------- walls
+
+bool Finder::Impl::wallAt(const double c[3], const double* view, double out[3], double at[3]) const
+{
+	double n[3] = {0, 0, 0}, o[3] = {c[0], c[1], c[2]};
+	{
+		// the vertical plane with the most points around the click (which may be in a niche or on a board)
+		std::vector<P3> near2;
+		const double r = 0.6;
+		cells.forBox(c[0] - r, c[1] - r, c[0] + r, c[1] + r, [&](const uint32_t* idx, size_t k) {
+			const size_t step = std::max<size_t>(1, k / 5000);
+			for (size_t i = 0; i < k; i += step)
+			{
+				const float* q = p(idx[i]);
+				const P3 v{float(q[0] - c[0]), float(q[1] - c[1]), float(q[2] - c[2])};
+				if (v.x * v.x + v.y * v.y + v.z * v.z < r * r)
+					near2.push_back(v);
+			}
+		});
+		double best = 0;
+		int most = 0;
+		const double lv = view ? std::hypot(view[0], view[1]) : 0;
+		for (int a = 0; a < 90; ++a)
+		{
+			const double ca = std::cos(a * kPi / 90), sa = std::sin(a * kPi / 90);
+			// what is seen from the side (the reveal of a window) is not what was meant
+			const double facing = lv > 0.2 ? std::max(0.25, std::fabs(ca * view[0] + sa * view[1]) / lv) : 1;
+			int bins[62] = {0};
+			for (const P3& q : near2)
+				++bins[std::max(0, std::min(61, int((ca * q.x + sa * q.y) / 0.02 + 31)))];
+			// not farther from the click than what belongs to a wall
+			for (int b = 9; b < 54; ++b)
+				if (facing * (bins[b] + bins[b - 1]) > best)
+				{
+					most = bins[b] + bins[b - 1], best = facing * most;
+					n[0] = ca, n[1] = sa;
+					for (int k = 0; k < 2; ++k)
+						o[k] = c[k] + (b - 31) * 0.02 * n[k];
+				}
+		}
+		if (most < 40 || size_t(most) * 8 < near2.size())
+			return false;
+	}
+	for (int it = 0; it < 5; ++it)
+	{
+		const double r = it < 3 ? 0.6 : 1.2, band = it == 0 ? 0.05 : 0.04;
+		double S[3][3] = {{0}}, m[3] = {0, 0, 0}, cnt = 0, thick = 0;
+		for (int pass = 0; pass < 2; ++pass)
+		{
+			cells.forBox(c[0] - r, c[1] - r, c[0] + r, c[1] + r, [&](const uint32_t* idx, size_t k) {
+				const size_t step = std::max<size_t>(1, k / 10000);
+				for (size_t i = 0; i < k; i += step)
+				{
+					const float* q = p(idx[i]);
+					const double v[3] = {q[0] - c[0], q[1] - c[1], q[2] - c[2]};
+					if (v[0] * v[0] + v[1] * v[1] + v[2] * v[2] > r * r)
+						continue;
+					if (std::fabs((q[0] - o[0]) * n[0] + (q[1] - o[1]) * n[1] + (q[2] - o[2]) * n[2]) > band)
+						continue;
+					if (pass == 0)
+						m[0] += q[0], m[1] += q[1], m[2] += q[2], cnt += 1;
+					else
+						for (int a = 0; a < 3; ++a)
+							for (int b = 0; b < 3; ++b)
+								S[a][b] += (q[a] - m[a]) * (q[b] - m[b]);
+				}
+			});
+			if (cnt < 20)
+				return false;
+			if (pass == 0)
+				for (double& v : m)
+					v /= cnt;
+		}
+		double w[3], V[3][3];
+		for (auto& row : S)
+			for (double& v : row)
+				v /= cnt;
+		slamnrm::eigenSym3(S, w, V);
+		thick = std::sqrt(std::max(0.0, w[0]));
+		if (std::fabs(V[2][0]) > 0.35 || thick > 0.35 * std::sqrt(std::max(0.0, w[1])))
+			return false; // not vertical, not a surface
+		for (int k = 0; k < 3; ++k)
+			n[k] = V[k][0], o[k] = m[k];
+	}
+	if (std::fabs(n[2]) > 0.12)
+		return false;
+	const double side = view ? n[0] * view[0] + n[1] * view[1] : 0;
+	const double sign = side > 0 ? -1 : 1, len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+	for (int k = 0; k < 3; ++k)
+		out[k] = sign * n[k] / len;
+	// the click brought to the plane
+	const double e = (c[0] - o[0]) * out[0] + (c[1] - o[1]) * out[1] + (c[2] - o[2]) * out[2];
+	for (int k = 0; k < 3; ++k)
+		at[k] = c[k] - e * out[k];
+	return true;
+}
+
+void Finder::Impl::layOut(Sheet& S, const double o[3], const double n[3], double u0, double u1, double v0, double v1, double s, int turn) const
+{
+	Sheet::Strip T;
+	const double l = std::hypot(n[0], n[1]);
+	const double u[3] = {-n[1] / l, n[0] / l, 0};
+	const double v[3] = {n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]};
+	for (int k = 0; k < 3; ++k)
+		T.n[k] = n[k], T.u[k] = u[k], T.v[k] = v[k], T.o[k] = o[k] + u0 * u[k] + v0 * v[k];
+	const int W = std::max(1, int(std::ceil((u1 - u0) / s))), H = std::max(1, int(std::ceil((v1 - v0) / s)));
+	T.w = W * s, T.h = H * s, T.x = T.y = 0;
+	const size_t m = size_t(W) * size_t(H);
+	constexpr double kFront = 0.25, kBack = -0.45;
+	// the front surface: what is behind it belongs to the other side of the wall or to the room
+	std::vector<float> top(m, -1e9f);
+	std::vector<std::array<float, 5>> sum;
+	auto each = [&](auto&& f) {
+		const double part = 2.0;
+		for (double a = 0; a < T.w; a += part)
+		{
+			// the plan of this part of the strip
+			double lo2[2] = {1e30, 1e30}, hi2[2] = {-1e30, -1e30};
+			for (int k = 0; k < 8; ++k)
+			{
+				const double x = k & 1 ? std::min(T.w, a + part) : a, y = k & 2 ? T.h : 0, z = k & 4 ? kFront : kBack;
+				for (int d = 0; d < 2; ++d)
+				{
+					const double q = T.o[d] + x * u[d] + y * v[d] + z * n[d];
+					lo2[d] = std::min(lo2[d], q), hi2[d] = std::max(hi2[d], q);
+				}
+			}
+			cells.forBox(lo2[0], lo2[1], hi2[0], hi2[1], [&](const uint32_t* idx, size_t k) {
+				for (size_t i = 0; i < k; ++i)
+				{
+					const float* q = p(idx[i]);
+					const double e[3] = {q[0] - T.o[0], q[1] - T.o[1], q[2] - T.o[2]};
+					const double x = e[0] * u[0] + e[1] * u[1], y = e[0] * v[0] + e[1] * v[1] + e[2] * v[2], z = e[0] * n[0] + e[1] * n[1] + e[2] * n[2];
+					if (x < a || x >= a + part || x >= T.w || y < 0 || y >= T.h || z < kBack || z > kFront)
+						continue;
+					f(size_t(std::min(H - 1, int(y / s))) * size_t(W) + size_t(std::min(W - 1, int(x / s))), x, y, z, idx[i]);
+				}
+			});
+		}
+	};
+	each([&](size_t c, double, double, double z, uint32_t) { top[c] = std::max(top[c], float(z)); });
+	sum.assign(m, {0, 0, 0, 0, 0});
+	each([&](size_t c, double x, double y, double z, uint32_t i) {
+		if (z < top[c] - 0.03)
+			return;
+		auto& q = sum[c];
+		q[0] += float(x - (double(c % size_t(W)) + 0.5) * s), q[1] += float(y - (double(c / size_t(W)) + 0.5) * s), q[2] += float(z), q[3] += intensity ? intensity(i) : 0.f, q[4] += 1;
+	});
+	double mean = 0, cnt = 0;
+	for (const auto& q : sum)
+		mean += q[3], cnt += q[4];
+	mean = cnt > 0 ? mean / cnt : 0;
+
+	// holes closed in by the wall (glass gives no points): filled deep behind it, so that they are a pattern too
+	std::vector<uint8_t> hole(m, 0);
+	{
+		const int k = std::max(1, int(std::ceil(0.05 / s))), most = int(3.2 / s);
+		auto runs = [&](int lines, int length, auto&& at, uint8_t bit) {
+			for (int j = 0; j < lines; ++j)
+				for (int i = 0, from = -1; i < length; ++i)
+					if (sum[at(j, i)][4] > 0)
+					{
+						if (from >= 0 && i - from <= most)
+							for (int q = from + 1; q < i; ++q)
+								hole[at(j, q)] |= bit;
+						from = i;
+					}
+		};
+		runs(H, W, [&](int j, int i) { return size_t(j) * size_t(W) + size_t(i); }, 1);
+		runs(W, H, [&](int j, int i) { return size_t(i) * size_t(W) + size_t(j); }, 2);
+		// only where a window of 2 k + 1 pixels fits in: the gaps between sparse points are no holes
+		const size_t Q = size_t(W) + 1;
+		std::vector<int32_t> I(Q * (size_t(H) + 1), 0);
+		auto table = [&](auto&& value) {
+			for (int j = 0; j < H; ++j)
+				for (int i = 0; i < W; ++i)
+				{
+					const size_t t = (size_t(j) + 1) * Q + size_t(i) + 1;
+					I[t] = I[t - 1] + I[t - Q] - I[t - Q - 1] + value(size_t(j) * size_t(W) + size_t(i));
+				}
+		};
+		auto box = [&](int i, int j) {
+			const size_t a = size_t(std::max(0, j - k)) * Q, b = size_t(std::min(H, j + k + 1)) * Q, l = size_t(std::max(0, i - k)), r = size_t(std::min(W, i + k + 1));
+			return I[b + r] - I[a + r] - I[b + l] + I[a + l];
+		};
+		table([&](size_t c) { return hole[c] == 3 ? 0 : 1; });
+		std::vector<uint8_t> core(m, 0);
+		for (int j = 0; j < H; ++j)
+			for (int i = 0; i < W; ++i)
+				core[size_t(j) * size_t(W) + size_t(i)] = box(i, j) == 0;
+		table([&](size_t c) { return int(core[c]); });
+		for (int j = 0; j < H; ++j)
+			for (int i = 0; i < W; ++i)
+			{
+				uint8_t& h = hole[size_t(j) * size_t(W) + size_t(i)];
+				h = h == 3 && box(i, j) > 0;
+			}
+	}
+	std::unique_lock<std::mutex> lock(S.busy);
+	S.next.wait(lock, [&] { return turn < 0 || S.turn == turn; }); // the same order every time
+	// beside each other in rows of 300 m
+	if (!S.strips.empty())
+	{
+		const Sheet::Strip& L = S.strips.back();
+		T.x = L.x + L.w + 3, T.y = L.y;
+		if (T.x + T.w > 300)
+		{
+			T.x = 0, T.y = 0;
+			for (const Sheet::Strip& q : S.strips)
+				T.y = std::max(T.y, q.y + q.h + 3);
+		}
+	}
+	S.strips.push_back(T);
+	for (size_t c = 0; c < m; ++c)
+	{
+		const auto& q = sum[c];
+		if (q[4] <= 0 && !hole[c])
+			continue;
+		const float k = q[4] > 0 ? 1 / q[4] : 0;
+		S.xyz.push_back(float(T.x + (double(c % size_t(W)) + 0.5) * s + k * q[0])), S.xyz.push_back(float(T.y + (double(c / size_t(W)) + 0.5) * s + k * q[1]));
+		S.xyz.push_back(hole[c] ? -0.3f : k * q[2]);
+		S.in.push_back(hole[c] ? float(mean) : k * q[3]);
+	}
+	++S.turn;
+	S.next.notify_all();
+}
+
+namespace
+{
+void finish(Sheet& S, bool withIntensity, int threads)
+{
+	std::function<float(size_t)> in;
+	const float* I = S.in.data();
+	if (withIntensity)
+		in = [I](size_t i) { return I[i]; };
+	S.f = std::make_unique<Finder>(S.xyz.data(), S.in.size(), in);
+	S.f->asSheet(threads);
+}
+} // namespace
+
+void Finder::asSheet(int threads)
+{
+	d->sheet = true, d->band = 0.5, d->widest = 2.5;
+	d->prepare(threads, {});
+}
+
+std::shared_ptr<Sheet> Finder::Impl::frontOf(const Region& R)
+{
+	if (front)
+	{
+		const Sheet::Strip& s = front->strips.front();
+		const Region F = front->region(R);
+		const double r = 1.4 * R.radius + 0.1, off = (R.x - s.o[0]) * s.n[0] + (R.y - s.o[1]) * s.n[1] + (R.ground - s.o[2]) * s.n[2];
+		if (s.n[0] * R.out[0] + s.n[1] * R.out[1] + s.n[2] * R.out[2] > 0.99999 && std::fabs(off) < 0.02 && F.x - r > s.x && F.y - r > s.y && F.x + r < s.x + s.w && F.y + r < s.y + s.h)
+			return front;
+	}
+	front = std::make_shared<Sheet>();
+	const double o[3] = {R.x, R.y, R.ground}, half = std::max(4.0, 2.5 * R.radius);
+	layOut(*front, o, R.out, -half, half, -half, half, 0.01);
+	finish(*front, bool(intensity), threads);
+	return front;
+}
+
+Region Finder::suggestWall(const double c[3], const double* view)
+{
+	d->prepare(0, {});
+	Region R;
+	R.kind = KIND_WALL, R.radius = 0;
+	double at[3];
+	if (!d->wallAt(c, view, R.out, at))
+		return R;
+	R.x = at[0], R.y = at[1], R.z0 = R.z1 = R.ground = at[2], R.radius = 0.3, R.onGround = false;
+	d->front.reset();
+	const std::shared_ptr<Sheet> S = d->frontOf(R);
+	const Sheet::Strip& s = S->strips.front();
+	Region F;
+	if (!S->f->d->offWall(0.5 * s.w, 0.5 * s.h, F))
+	{
+		// flush with the wall: by the intensity
+		F = S->f->d->flatRegion(0.5 * s.w, 0.5 * s.h, 0);
+		Rect q;
+		if (F.radius != 0.45)
+			for (int channel = 0; channel < 2 && q.length <= 0; ++channel)
+				q = S->f->d->standsOut(F, 0.01, channel);
+		if (q.length <= 0.8 * F.radius)
+			F.setCircle(0.2); // nothing by itself: to be set by hand
+		else if (!q.round)
+		{
+			const bool up = std::fabs(std::cos(q.dir)) < 0.7;
+			F.x += q.x, F.y += q.y;
+			F.setBox(up ? q.width : q.length, up ? q.length : q.width, 0);
+		}
+	}
+	for (double* q : {&R.x, &R.y, &R.ground})
+	{
+		const int k = q == &R.x ? 0 : q == &R.y ? 1 : 2;
+		*q = s.o[k] + (F.x - s.x) * s.u[k] + (F.y - s.y) * s.v[k];
+	}
+	R.z0 = R.z1 = R.ground, R.radius = F.radius, R.box = F.box, R.length = F.length, R.width = F.width;
+	return R;
+}
+
+bool Finder::Impl::offWall(double x, double y, Region& R) const
+{
+	const double g = 0.01, half = 2.2;
+	const int m = int(half / g), w = 2 * m + 1;
+	std::vector<float> sum(size_t(w) * size_t(w), 0), cnt(sum.size(), 0), own(sum.size(), 0), n1(sum.size(), 0);
+	cells.forBox(x - half, y - half, x + half, y + half, [&](const uint32_t* idx, size_t k) {
+		for (size_t i = 0; i < k; ++i)
+		{
+			const float* q = p(idx[i]);
+			const int a = int(std::lround((q[0] - x) / g)) + m, b = int(std::lround((q[1] - y) / g)) + m;
+			const float v = std::max(-0.1f, std::min(0.1f, q[2]));
+			if (a >= 0 && b >= 0 && a < w && b < w)
+				own[size_t(b) * size_t(w) + size_t(a)] += v, n1[size_t(b) * size_t(w) + size_t(a)] += 1;
+			// means of 3 x 3
+			for (int j = std::max(0, b - 1); j <= std::min(w - 1, b + 1); ++j)
+				for (int l = std::max(0, a - 1); l <= std::min(w - 1, a + 1); ++l)
+					sum[size_t(j) * size_t(w) + size_t(l)] += v, cnt[size_t(j) * size_t(w) + size_t(l)] += 1;
+		}
+	});
+	std::vector<float> flat;
+	for (size_t c = 0; c < sum.size(); ++c)
+		if (cnt[c] > 0)
+		{
+			sum[c] /= cnt[c];
+			if (std::fabs(sum[c]) < 0.03f && c % 7 == 0)
+				flat.push_back(std::fabs(sum[c]));
+		}
+	if (flat.size() < 100)
+		return false;
+	std::nth_element(flat.begin(), flat.begin() + std::ptrdiff_t(flat.size() / 2), flat.end());
+	const float least = float(std::max(0.01, std::min(0.03, 4.5 * flat[flat.size() / 2])));
+	auto on = [&](size_t c) { return cnt[c] > 0 && std::fabs(sum[c]) > least; };
+	int first = -1;
+	double close = 0.06 / g;
+	for (int j = m - 6; j <= m + 6; ++j)
+		for (int i = m - 6; i <= m + 6; ++i)
+			if (on(size_t(j) * size_t(w) + size_t(i)) && std::hypot(i - m, j - m) < close)
+				close = std::hypot(i - m, j - m), first = j * w + i;
+	if (first < 0)
+		return false;
+	// narrow strips without points (the shadow beside a frame) do not divide it, when the points are dense
+	size_t known = 0;
+	for (int j = m - 40; j <= m + 40; ++j)
+		for (int i = m - 40; i <= m + 40; ++i)
+			known += cnt[size_t(j) * size_t(w) + size_t(i)] > 0;
+	const char gap = known > 0.7 * 81 * 81 ? 8 : 0;
+	std::vector<int> stack{first};
+	std::vector<char> in(sum.size(), 0); // 1 = reached, 2.. = after so many pixels without points
+	in[size_t(first)] = 1;
+	std::vector<int> px[2];
+	while (!stack.empty())
+	{
+		const int c = stack.back(), a = c % w, b = c / w;
+		stack.pop_back();
+		if (a < 2 || b < 2 || a > w - 3 || b > w - 3)
+			return false; // not a closed thing
+		const char far2 = in[size_t(c)];
+		if (far2 == 1)
+			px[0].push_back(a), px[1].push_back(b);
+		for (int dy = -1; dy <= 1; ++dy)
+			for (int dx = -1; dx <= 1; ++dx)
+			{
+				const int o = c + dy * w + dx;
+				char& v = in[size_t(o)];
+				if (on(size_t(o)))
+				{
+					if (v != 1)
+						v = 1, stack.push_back(o);
+				}
+				else if (cnt[size_t(o)] <= 0 && far2 <= gap && (v == 0 || v > far2 + 1))
+					v = char(far2 + 1), stack.push_back(o);
+			}
+	}
+	// its edges: half way between the wall and its relief, without the smoothing
+	{
+		std::vector<float> v;
+		for (size_t k = 0; k < px[0].size(); ++k)
+			v.push_back(std::fabs(sum[size_t(px[1][k]) * size_t(w) + size_t(px[0][k])]));
+		if (v.size() < 25)
+			return false;
+		std::nth_element(v.begin(), v.begin() + std::ptrdiff_t(v.size() / 2), v.end());
+		const float edge = std::max(0.7f * least, 0.5f * v[v.size() / 2]);
+		std::vector<int> q[2];
+		for (size_t k = 0; k < px[0].size(); ++k)
+		{
+			const size_t c = size_t(px[1][k]) * size_t(w) + size_t(px[0][k]);
+			if (n1[c] > 0 && std::fabs(own[c] / n1[c]) > edge)
+				q[0].push_back(px[0][k]), q[1].push_back(px[1][k]);
+		}
+		if (q[0].size() * 3 > px[0].size())
+			px[0].swap(q[0]), px[1].swap(q[1]);
+	}
+	const double n = double(px[0].size());
+	if (n < 20)
+		return false;
+	double lo2[2], hi2[2];
+	for (int k = 0; k < 2; ++k)
+	{
+		std::sort(px[k].begin(), px[k].end());
+		const size_t cut = px[k].size() / 200;
+		lo2[k] = (px[k][cut] - m - 0.5) * g, hi2[k] = (px[k][px[k].size() - 1 - cut] - m + 0.5) * g;
+	}
+	const double l = hi2[0] - lo2[0], h = hi2[1] - lo2[1];
+	if (n * g * g < 0.45 * l * h || std::min(l, h) < 0.025)
+		return false;
+	R.x = x + 0.5 * (lo2[0] + hi2[0]), R.y = y + 0.5 * (lo2[1] + hi2[1]);
+	R.setBox(l, h, 0);
+	return true;
+}
+
+void Finder::Impl::findWalls(const slamkit::Progress& progress)
+{
+	if (wallsReady)
+		return;
+	// ---- pieces of vertical planes in cubes of half a metre; a thin wall has two
+	struct Piece
+	{
+		int i, j, k;
+		double c[3], n[3];
+		int count;
+	};
+	std::vector<Piece> all;
+	std::mutex lock;
+	const double cube = 0.5;
+	const int sub = std::max(1, int(std::lround(cells.size / cube)));
+	const size_t nc = size_t(cells.nx) * size_t(cells.ny);
+	std::atomic<size_t> next{0};
+	std::atomic<bool> stop{false};
+	auto work = [&](int t) {
+		std::vector<Piece> mine;
+		std::vector<P3> pts;
+		std::unordered_map<int, std::vector<P3>> by;
+		std::vector<int> bins;
+		for (;;)
+		{
+			const size_t from = next.fetch_add(64);
+			if (from >= nc || stop)
+				break;
+			if (t == 0 && progress && !progress("Hľadám steny", double(from) / double(nc)))
+				stop = true;
+			for (size_t c = from; c < std::min(nc, from + 64); ++c)
+			{
+				const size_t m = cells.start[c + 1] - cells.start[c];
+				if (m < 60)
+					continue;
+				by.clear();
+				const size_t step = std::max<size_t>(1, m / (24000 * size_t(sub * sub)));
+				for (size_t k = 0; k < m; k += step)
+				{
+					const float* q = p(cells.index[cells.start[c] + k]);
+					const int a = std::min(sub - 1, int((q[0] - cells.x0 - double(c % size_t(cells.nx)) * cells.size) / cube)), b = std::min(sub - 1, int((q[1] - cells.y0 - double(c / size_t(cells.nx)) * cells.size) / cube));
+					by[(int((q[2] - lo[2]) / cube) * sub + b) * sub + a].push_back({q[0], q[1], q[2]});
+				}
+				for (auto& e : by)
+				{
+					pts.swap(e.second);
+					const size_t total = pts.size();
+					double z0 = 1e30, z1 = -1e30;
+					for (const P3& q : pts)
+						z0 = std::min(z0, double(q.z)), z1 = std::max(z1, double(q.z));
+					if (z1 - z0 < 0.2)
+						continue;
+					const P3 o = pts[0];
+					for (int found = 0; found < 3 && pts.size() >= 40 && pts.size() * 4 >= total; ++found)
+					{
+						// the direction in which the most of them lie in one layer
+						const size_t few = std::max<size_t>(1, pts.size() / 400);
+						int best = 0;
+						double A = 0, D = 0;
+						size_t used = 0;
+						for (size_t k = 0; k < pts.size(); k += few)
+							++used;
+						for (int a = 0; a < 45; ++a)
+						{
+							const double ca = std::cos(a * kPi / 45), sa = std::sin(a * kPi / 45);
+							bins.assign(80, 0);
+							for (size_t k = 0; k < pts.size(); k += few)
+								++bins[size_t(std::max(0, std::min(79, int((ca * (pts[k].x - o.x) + sa * (pts[k].y - o.y)) / 0.02 + 40))))];
+							for (size_t b = 1; b < 80; ++b)
+								if (bins[b] + bins[b - 1] > best)
+									best = bins[b] + bins[b - 1], A = a * kPi / 45, D = (double(b) - 40) * 0.02;
+						}
+						if (best * 4 < int(used) || best < 15)
+							break;
+						double n[3] = {std::cos(A), std::sin(A), 0}, m0[3] = {o.x + D * n[0], o.y + D * n[1], o.z};
+						double w[3] = {0, 0, 0}, V[3][3];
+						int cnt = 0;
+						for (int it = 0; it < 3; ++it)
+						{
+							double S[3][3] = {{0}}, s1[3] = {0, 0, 0};
+							cnt = 0;
+							for (int pass = 0; pass < 2; ++pass)
+							{
+								for (const P3& q : pts)
+								{
+									const double v[3] = {q.x, q.y, q.z};
+									if (std::fabs((v[0] - m0[0]) * n[0] + (v[1] - m0[1]) * n[1] + (v[2] - m0[2]) * n[2]) > 0.03)
+										continue;
+									if (pass == 0)
+										s1[0] += v[0], s1[1] += v[1], s1[2] += v[2], ++cnt;
+									else
+										for (int a = 0; a < 3; ++a)
+											for (int b = 0; b < 3; ++b)
+												S[a][b] += (v[a] - s1[a]) * (v[b] - s1[b]) / cnt;
+								}
+								if (cnt < 15)
+									break;
+								if (pass == 0)
+									for (double& v : s1)
+										v /= cnt;
+							}
+							if (cnt < 15)
+								break;
+							slamnrm::eigenSym3(S, w, V);
+							for (int k = 0; k < 3; ++k)
+								n[k] = V[k][0], m0[k] = s1[k];
+						}
+						if (cnt < 15)
+							break;
+						std::vector<P3> rest;
+						for (const P3& q : pts)
+							if (std::fabs((q.x - m0[0]) * n[0] + (q.y - m0[1]) * n[1] + (q.z - m0[2]) * n[2]) > 0.05)
+								rest.push_back(q);
+						if (std::fabs(n[2]) < 0.15 && w[1] > 0.06 * 0.06 && w[0] < 0.06 * w[1] && size_t(cnt) * 4 >= total)
+						{
+							Piece P;
+							P.i = int((m0[0] - lo[0]) / cube), P.j = int((m0[1] - lo[1]) / cube), P.k = int((m0[2] - lo[2]) / cube), P.count = cnt;
+							for (int k = 0; k < 3; ++k)
+								P.c[k] = m0[k], P.n[k] = n[k];
+							mine.push_back(P);
+						}
+						pts.swap(rest);
+					}
+				}
+			}
+		}
+		std::lock_guard<std::mutex> g(lock);
+		all.insert(all.end(), mine.begin(), mine.end());
+	};
+	{
+		std::vector<std::thread> pool;
+		for (int t = 1; t < threads; ++t)
+			pool.emplace_back(work, t);
+		work(0);
+		for (auto& th : pool)
+			th.join();
+	}
+	if (stop)
+		throw slamkit::Cancelled{};
+
+	// ---- joined into walls
+	std::sort(all.begin(), all.end(), [](const Piece& a, const Piece& b) { return a.count != b.count ? a.count > b.count : std::lexicographical_compare(a.c, a.c + 3, b.c, b.c + 3); });
+	std::unordered_map<int64_t, std::vector<int>> grid;
+	for (size_t k = 0; k < all.size(); ++k)
+		grid[Near::key(all[k].i, all[k].j, all[k].k)].push_back(int(k));
+	std::vector<char> used(all.size(), 0);
+	for (size_t s = 0; s < all.size(); ++s)
+	{
+		if (used[s])
+			continue;
+		Wall L;
+		for (int k = 0; k < 3; ++k)
+			L.o[k] = all[s].c[k], L.n[k] = all[s].n[k];
+		std::vector<int> mine;
+		for (int round = 0; round < 3; ++round)
+		{
+			std::vector<int> stack{int(s)};
+			std::unordered_map<int, char> in{{int(s), 1}};
+			mine.clear();
+			while (!stack.empty())
+			{
+				const Piece& q = all[size_t(stack.back())];
+				mine.push_back(stack.back());
+				stack.pop_back();
+				for (int dk = -2; dk <= 2; ++dk)
+					for (int dj = -2; dj <= 2; ++dj)
+						for (int di = -2; di <= 2; ++di)
+						{
+							const auto it = grid.find(Near::key(q.i + di, q.j + dj, q.k + dk));
+							if (it == grid.end())
+								continue;
+							for (int o : it->second)
+							{
+								const Piece& b = all[size_t(o)];
+								if (used[size_t(o)] || in.count(o))
+									continue;
+								const double dot = b.n[0] * L.n[0] + b.n[1] * L.n[1] + b.n[2] * L.n[2], off = (b.c[0] - L.o[0]) * L.n[0] + (b.c[1] - L.o[1]) * L.n[1] + (b.c[2] - L.o[2]) * L.n[2];
+								if (std::fabs(dot) > 0.985 && std::fabs(off) < 0.08)
+									in[o] = 1, stack.push_back(o);
+							}
+						}
+			}
+			if (mine.size() < 6)
+				break;
+			// the plane through the middles of the pieces
+			double m[3] = {0, 0, 0}, S[3][3] = {{0}}, w[3], V[3][3], n = 0;
+			for (int o : mine)
+				for (int k = 0; k < 3; ++k)
+					m[k] += all[size_t(o)].c[k] * all[size_t(o)].count;
+			for (int o : mine)
+				n += all[size_t(o)].count;
+			for (double& v : m)
+				v /= n;
+			for (int o : mine)
+				for (int a = 0; a < 3; ++a)
+					for (int b = 0; b < 3; ++b)
+						S[a][b] += all[size_t(o)].count * (all[size_t(o)].c[a] - m[a]) * (all[size_t(o)].c[b] - m[b]) / n;
+			slamnrm::eigenSym3(S, w, V);
+			if (w[1] < 0.05 || std::fabs(V[0][0] * L.n[0] + V[1][0] * L.n[1] + V[2][0] * L.n[2]) < 0.97)
+				break; // too narrow to tell
+			for (int k = 0; k < 3; ++k)
+				L.o[k] = m[k], L.n[k] = V[k][0];
+		}
+		for (int o : mine)
+			used[size_t(o)] = 1;
+		used[s] = 1;
+		if (mine.size() < 3)
+			continue;
+		const double l = std::hypot(L.n[0], L.n[1]), u[3] = {-L.n[1] / l, L.n[0] / l, 0};
+		const double v[3] = {-L.n[2] * u[1], L.n[2] * u[0], L.n[0] * u[1] - L.n[1] * u[0]};
+		L.u0 = L.v0 = 1e30, L.u1 = L.v1 = -1e30;
+		for (int o : mine)
+		{
+			double a = 0, b = 0;
+			for (int k = 0; k < 3; ++k)
+				a += (all[size_t(o)].c[k] - L.o[k]) * u[k], b += (all[size_t(o)].c[k] - L.o[k]) * v[k];
+			L.u0 = std::min(L.u0, a - 0.7), L.u1 = std::max(L.u1, a + 0.7), L.v0 = std::min(L.v0, b - 0.7), L.v1 = std::max(L.v1, b + 0.7);
+		}
+		walls.push_back(L);
+	}
+	wallsReady = true;
+}
+
+std::vector<Hit> Finder::Impl::searchWall(const Example& E, const Params& P, const slamkit::Progress& progress)
+{
+	const Region& R = E.region;
+	findWalls([&](const char* s, double f) { return !progress || progress(s, 0.25 * f); });
+	auto part = [&](double from, double to) { return [&progress, from, to](const char* s, double f) { return !progress || progress(s, from + (to - from) * f); }; };
+	// ---- every wall from both sides; the part around the example is the first one
+	double s = std::max(0.01, 0.4 * E.voxel), area = 0;
+	for (const Wall& w : walls)
+		area += 2 * (w.u1 - w.u0) * (w.v1 - w.v0);
+	s = std::max(s, std::sqrt(area / 2.5e8)); // memory
+	auto S = std::make_shared<Sheet>();
+	{
+		const double o[3] = {R.x, R.y, R.ground}, half = 2 * R.radius + 1;
+		layOut(*S, o, R.out, -half, half, -half, half, s);
+	}
+	std::atomic<size_t> next{0};
+	std::atomic<bool> stop{false};
+	auto work = [&](int t) {
+		for (;;)
+		{
+			const size_t k = next++;
+			if (k >= 2 * walls.size())
+				return;
+			if (stop)
+			{
+				// the others wait for their turn
+				std::unique_lock<std::mutex> lock(S->busy);
+				S->next.wait(lock, [&] { return S->turn == int(k) + 1; });
+				++S->turn;
+				S->next.notify_all();
+				continue;
+			}
+			if (t == 0 && progress && !progress("Rozkladám steny", 0.25 + 0.2 * double(k) / double(2 * walls.size())))
+				stop = true;
+			const Wall& w = walls[k / 2];
+			if (k & 1)
+			{
+				const double n[3] = {-w.n[0], -w.n[1], -w.n[2]};
+				layOut(*S, w.o, n, -w.u1, -w.u0, w.v0, w.v1, s, int(k) + 1); // to the right is the other way
+			}
+			else
+				layOut(*S, w.o, w.n, w.u0, w.u1, w.v0, w.v1, s, int(k) + 1);
+		}
+	};
+	{
+		std::vector<std::thread> pool;
+		for (int t = 1; t < threads; ++t)
+			pool.emplace_back(work, t);
+		work(0);
+		for (auto& th : pool)
+			th.join();
+	}
+	if (stop)
+		throw slamkit::Cancelled{};
+	finish(*S, bool(intensity), threads);
+	Example F = E;
+	F.region = S->region(R), F.kind = KIND_FLAT;
+	F.points.resize(S->count(F.region));
+	const Figure G = S->f->figure(F);
+	Params Q = P;
+	Q.maxHits = 3 * P.maxHits;
+	std::vector<Hit> hits = S->f->d->searchFlat(F, G, Q, part(0.45, 1.0));
+
+	// ---- back into the cloud, each only once (a wall is there from both sides)
+	const Sheet::Strip& s0 = S->strips.front();
+	std::stable_sort(hits.begin(), hits.end(), [&](const Hit& a, const Hit& b) {
+		// the example itself first
+		auto own = [&](const Hit& h) { return h.x < s0.x + s0.w && h.y < s0.y + s0.h && std::hypot(h.x - F.region.x, h.y - F.region.y) < 0.3 * R.radius; };
+		return own(a) != own(b) ? own(a) : a.score > b.score;
+	});
+	const double hl = R.box ? 0.5 * R.length : 0.5 * std::max(G.length, 0.2), hw = R.box ? 0.5 * R.width : 0.5 * std::max(G.width, 0.2);
+	// the real relief on a net over the mark: tells the outer face of a wall from the inner one
+	auto relief = [&](double x, double y) {
+		std::array<float, 225> v{};
+		for (int k = 0; k < 225; ++k)
+			v[size_t(k)] = float(std::max(-0.3, std::min(0.3, S->f->d->heightNear(x + (k % 15 - 7) * 0.164 * hl, y + (k / 15 - 7) * 0.164 * hw, 0))));
+		return v;
+	};
+	const std::array<float, 225> like = relief(F.region.x, F.region.y);
+	std::vector<double> differs;
+	Region own0;
+	const bool standing = R.box && S->f->d->offWall(F.region.x, F.region.y, own0) && std::fabs(own0.length - R.length) < 0.03 && std::fabs(own0.width - R.width) < 0.03;
+	std::vector<Hit> out;
+	for (const Hit& h0 : hits)
+	{
+		Hit h = h0;
+		const Sheet::Strip* t = S->at(h.x, h.y);
+		if (!t || out.size() >= P.maxHits)
+			continue;
+		Region M;
+		if (standing)
+		{
+			// the middle of what really is here
+			if (S->f->d->offWall(h.x, h.y, M) && std::fabs(M.length - R.length) < std::max(0.03, 0.12 * R.length) && std::fabs(M.width - R.width) < std::max(0.03, 0.12 * R.width))
+				h.x = M.x, h.y = M.y;
+		}
+		else
+			S->f->d->measure(F.region, G, std::max(0.01, 0.5 * E.voxel), h.x, h.y, h.yaw);
+		const double a = h.x - t->x, b = h.y - t->y;
+		// on the front one of the pattern and the wall around it: a board on the wall, the edge of a window
+		double z = -1;
+		int beside = 0;
+		for (int k = 0; k < 5; ++k)
+		{
+			const double x = h.x + (k == 1 ? hl + 0.06 : k == 2 ? -hl - 0.06 : 0), y = h.y + (k == 3 ? hw + 0.06 : k == 4 ? -hw - 0.06 : 0);
+			const double v = S->f->d->heightNear(x, y, 0);
+			if (k == 0 || std::fabs(v) < 0.1)
+				z = std::max(z, v), beside += k > 0;
+		}
+		// this plane is hidden here behind the other face of the wall
+		if (!beside && !out.empty())
+			continue;
+		const std::array<float, 225> is = relief(h.x, h.y);
+		double off = 0;
+		for (size_t k = 0; k < 225; ++k)
+			off += std::fabs(is[k] - like[k]) / 225;
+		h.x = t->o[0] + a * t->u[0] + b * t->v[0] + z * t->n[0];
+		h.y = t->o[1] + a * t->u[1] + b * t->v[1] + z * t->n[1];
+		h.z = t->o[2] + b * t->v[2] + z * t->n[2];
+		for (int k = 0; k < 3; ++k)
+			h.out[k] = t->n[k];
+		bool twice = false;
+		for (size_t i = 0; i < out.size() && !twice; ++i)
+		{
+			Hit& o = out[i];
+			const double d[3] = {h.x - o.x, h.y - o.y, h.z - o.z}, l = std::hypot(o.out[0], o.out[1]);
+			const double u = (-o.out[1] * d[0] + o.out[0] * d[1]) / l, n = d[0] * o.out[0] + d[1] * o.out[1] + d[2] * o.out[2];
+			twice = std::fabs(u) < 1.2 * hl && std::fabs(d[2]) < 1.2 * hw && std::fabs(n) < 0.45;
+			if (twice && i > 0 && off < differs[i] - 0.004 && h.score > o.score - 0.1)
+				h.score = o.score, o = h, differs[i] = off;
+		}
+		if (!twice)
+			out.push_back(h), differs.push_back(off);
+	}
+	return out;
+}
+
+namespace
+{
+Placed onWall(const Region& R, const Figure& F, const Hit& h)
+{
+	Placed P;
+	const double* n = std::fabs(h.out[0]) + std::fabs(h.out[1]) > 0 ? h.out : R.out;
+	const double l = std::hypot(n[0], n[1]), u[3] = {-n[1] / l, n[0] / l, 0};
+	const double v[3] = {n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]};
+	auto at = [&](double a, double b) { return std::array<double, 3>{h.x + a * u[0] + b * v[0], h.y + a * u[1] + b * v[1], h.z + a * u[2] + b * v[2]}; };
+	const double cy = std::cos(h.yaw), sy = std::sin(h.yaw), fx = cy * F.x - sy * F.y, fy = sy * F.x + cy * F.y;
+	P.foot = P.top = at(fx, fy);
+	P.round = F.round, P.radius = 0.5 * F.length, P.dir = F.dir;
+	Plate q;
+	q.width = F.length, q.height = F.width, q.turn = F.dir, q.shape = F.round ? PLATE_CIRCLE : PLATE_RECTANGLE;
+	for (const P2& c : corners(q))
+		P.outline.push_back(at(fx + c[0], fy + c[1]));
+	return P;
+}
+} // namespace
+
+Placed Finder::placeOnWall(const Example& E, const Figure& F, const Hit& h)
+{
+	return onWall(E.region, F, h);
 }
 
 double naturalCut(const std::vector<double>& s, double lowest)

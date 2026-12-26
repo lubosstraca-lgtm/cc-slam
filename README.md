@@ -16,7 +16,7 @@ zdieľajú kód (knižnica `slamkit`) a jeden spôsob zápisu výsledkov do mra�
 | **X-ray** (`QXRAY_PLUGIN`) | SLAM → Zobrazenie, export v SLAM → Export výsledkov | röntgenový pohľad, export obrazu s world súborom | [docs/xray.md](docs/xray.md) |
 | **TreeSeg** (`QTREESEG_PLUGIN`) | SLAM → Terén a stromy | segmentácia stromov, DXF, PDF | [docs/treeseg.md](docs/treeseg.md) |
 | **TreeSeg V2 – náhľad** (`QTREESEGV2_PLUGIN`) | SLAM → Terén a stromy | V2 vo vývoji: kmene zdola, vrcholy zhora, párovanie, poloha pri päte kmeňa, DBH ± presnosť, skóre spoľahlivosti; zapisuje TreeID / TreeClass pre editor TreeSeg | [docs/treeseg2.md](docs/treeseg2.md) |
-| **Kreslenie podľa vzoru** (`QSLAMFIND_PLUGIN`) | SLAM → Vektorizácia a meranie | klikne sa jeden objekt (poklop, stĺpik, lampa, čiara), nájdu sa všetky podobné v mračne a po kontrole sa zakreslia do vrstvy | [docs/find.md](docs/find.md) |
+| **Kreslenie podľa vzoru** (`QSLAMFIND_PLUGIN`) | SLAM → Vektorizácia a meranie | klikne sa jeden objekt (poklop, stĺpik, lampa, značka, čiara, tabuľa alebo okno na stene), vyznačenie sa dá upraviť myšou, nájdu sa všetky podobné v mračne a po kontrole sa zakreslia do vrstvy | [docs/find.md](docs/find.md) |
 | **SLAM kontrola** (`QSLAMCHECK_PLUGIN`) | SLAM → Kontrola presnosti | kontrola na GCP: stred šachovnice / značky z intenzity, 1D/2D/3D, protokol | [docs/check.md](docs/check.md) |
 | **SLAM panorámy** (`QSLAMPANO_PLUGIN`) | SLAM → Zobrazenie | prehliadač panorám z OmniSLAM prepojený s 3D: fotka / mračno, DXF so zákrytom a odchýlkami, meranie, kresba, pasport, štetec klasifikácie, GCP, rozmazanie ŠPZ, fotodokumentácia | [docs/pano.md](docs/pano.md) |
 

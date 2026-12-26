@@ -14,6 +14,8 @@ if( PLUGIN_STANDARD_QSLAMFIND )
 			${CMAKE_CURRENT_SOURCE_DIR}/src/qSlamFind.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/include/FindTool.h
 			${CMAKE_CURRENT_SOURCE_DIR}/src/FindTool.cpp
+			${CMAKE_CURRENT_SOURCE_DIR}/include/MarkEditor.h
+			${CMAKE_CURRENT_SOURCE_DIR}/src/MarkEditor.cpp
 			${CMAKE_CURRENT_SOURCE_DIR}/core/PatternFind.h
 			${CMAKE_CURRENT_SOURCE_DIR}/core/PatternFind.cpp
 			# layers and DXF export of the vector tool (compiled in again: each DLL stands alone)

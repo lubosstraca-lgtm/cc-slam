@@ -2,6 +2,7 @@
 // SLAM find: window of the drawing by example
 
 #include "KeyGuard.h"
+#include "MarkEditor.h"
 #include "PatternFind.h"
 #include "ScreenPick.h"
 
@@ -73,8 +74,15 @@ private:
 	void onClick(int x, int y);
 	void onKey(int key);
 	void setKind(int kind);
+	void setShape(bool box);
 	void regionChanged();
 	void showRegion();
+	//! the mark changed by dragging or by the brush
+	void marked(const patfind::Region& region, bool done);
+	void stroke(const std::vector<QPointF>& path);
+	void setBrushMode(int mode);
+	void remember();
+	void undoMark();
 	void remake();
 	void newExample();
 	// the search and the list
@@ -117,7 +125,16 @@ private:
 	patfind::Region m_region;
 	patfind::Example m_example;
 	patfind::Figure m_figure;
-	double m_click[3] = {0, 0, 0};
+	struct Mark
+	{
+		patfind::Region region;
+		std::vector<uint32_t> without;
+	};
+	std::vector<uint32_t> m_without; //!< points of the mark rubbed out (sorted)
+	std::vector<Mark> m_before;      //!< for "Späť"
+	MarkEditor* m_editor = nullptr;
+	double m_click[3] = {0, 0, 0}, m_viewDir[3] = {0, 0, 0};
+	QString m_note; //!< shown once above the hint
 	bool m_keepRadius = false; //!< the radius was set by hand (FLAT)
 	bool m_filling = false;    //!< the fields are being filled by the program
 	std::vector<Item> m_items;
@@ -132,6 +149,17 @@ private:
 	slamkit::win::SettingsDialog* m_settings = nullptr;
 	QToolButton* m_bShape = nullptr;
 	QToolButton* m_bFlat = nullptr;
+	QToolButton* m_bWall = nullptr;
+	QToolButton* m_bRound = nullptr;
+	QToolButton* m_bBox = nullptr;
+	QDoubleSpinBox* m_length = nullptr;
+	QDoubleSpinBox* m_width = nullptr;
+	QDoubleSpinBox* m_turn = nullptr;
+	QWidget* m_sizes = nullptr;
+	QWidget* m_brushRow = nullptr;
+	QToolButton* m_bRub = nullptr;
+	QToolButton* m_bAdd = nullptr;
+	QPushButton* m_bBack = nullptr;
 	QDoubleSpinBox* m_radius = nullptr;
 	QDoubleSpinBox* m_bottom = nullptr; //!< above the ground
 	QDoubleSpinBox* m_top = nullptr;
@@ -148,6 +176,7 @@ private:
 	QToolButton* m_dPoint = nullptr;
 	QToolButton* m_dOutline = nullptr;
 	QToolButton* m_dAxis = nullptr;
+	QToolButton* m_dPlate = nullptr;
 	QComboBox* m_outline = nullptr;
 	QPushButton* m_bDraw = nullptr;
 	QPushButton* m_bUndo = nullptr;
