@@ -65,6 +65,12 @@ int main()
 	ClipSet part;
 	part.keep.push_back({box(5, -100, 100, 100), {{box(0, 0, 10, 10), {}}, {box(40, 0, 50, 10), {}}}});
 	CHECK(part.visible(7, 5, 1) && !part.visible(3, 5, 1) && !part.visible(15, 5, 1) && part.visible(45, 5, 1));
+	// a mask drawn inside the boundary of a tree: weeds under it, not those next to it, also with the boundary off
+	ClipSet weeds;
+	weeds.hide.push_back({box(-100, 0, 100, 1), {{box(0, 0, 10, 10), {}}}});
+	CHECK(!weeds.visible(5, 0.5, 0) && weeds.visible(5, 5, 0) && weeds.visible(15, 0.5, 0));
+	weeds.bottom = 1, weeds.top = 3;
+	CHECK(weeds.visible(5, 5, 2) && !weeds.visible(5, 5, 0) && !weeds.visible(5, 5, 4));
 	ClipSet only;
 	only.hide.push_back({box(0, 0, 10, 10), {}});
 	CHECK(!only.visible(5, 5, 0) && only.visible(15, 5, 0));

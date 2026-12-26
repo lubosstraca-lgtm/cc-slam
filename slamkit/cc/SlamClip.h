@@ -76,6 +76,8 @@ bool shapesActive();
 int shapesRevision();
 //! the point is hidden by an outline (the height is tested by passes())
 bool hiddenByShape(const ccPointCloud* cloud, unsigned index);
+//! the points of a line or of a label: results stay whole, only clouds and meshes are clipped
+bool verticesOfLine(ccPointCloud* cloud);
 
 //! a click for the clip requested from the toolbar (any SLAM tool takes it): 0 none, else mode.
 //! kDrawing: an outline is being drawn, clicks do not belong to the tools

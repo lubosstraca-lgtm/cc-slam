@@ -1,5 +1,6 @@
 #include "ShapeClip.h"
 
+#include "CCCompat.h"
 #include "KeyGuard.h"
 #include "ScreenPick.h"
 #include "SlamClip.h"
@@ -23,6 +24,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QKeyEvent>
+#include <QLocale>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMouseEvent>
@@ -50,6 +52,9 @@ namespace
 using Outline = std::vector<std::array<double, 2>>;
 using slamkit::ClipPrism;
 using slamkit::ClipRegion;
+
+const char* kClassField = "Classification";
+constexpr int kNoiseClass = 7; //!< ASPRS low point (noise)
 
 QString T(const char* s)
 {
@@ -219,10 +224,14 @@ private:
 	//! (drawn: over what is seen now, so inside the clips that are on)
 	bool add(const std::vector<std::pair<QString, ClipPrism>>& prisms, bool drawn);
 	void zoomTo(int id);
+	//! the points of a clip that are seen (or that only this mask hides) get the class noise
+	void toNoise(int id);
+	void undoNoise();
 	//! box of the points of the enabled clouds inside a clip (local coordinates), invalid = none
 	ccBBox boxOf(const ClipRegion& region) const;
 	int currentId() const;
 	void say(const QString& html);
+	void sayAdded(const QString& boundaryText);
 	void hintIdle();
 	void place();
 	ccPointCloud* reference() const;
@@ -240,7 +249,20 @@ private:
 	QPushButton* m_zoom;
 	QPushButton* m_rename;
 	QPushButton* m_delete;
+	QPushButton* m_noise;
+	QPushButton* m_undo;
 	bool m_sync = false;
+
+	//! one use of toNoise in one cloud
+	struct Reclassified
+	{
+		unsigned cloud = 0;
+		unsigned size = 0;
+		bool created = false; //!< the cloud had no classes before
+		std::vector<unsigned> index;
+		std::vector<ScalarType> old;
+	};
+	std::vector<std::vector<Reclassified>> m_noiseSteps;
 
 	// drawing
 	Draw m_draw = D_NONE;
@@ -416,6 +438,7 @@ ShapeClipWindow::ShapeClipWindow(ccMainAppInterface* app)
 		QAction* z = m.addAction(T("Priblížiť"));
 		QAction* r = m.addAction(T("Premenovať"));
 		QAction* f = m.addAction(T("Prepnúť boundary / mask"));
+		QAction* n = m.addAction(T("Body orezu do triedy šum (7)"));
 		QAction* d = m.addAction(T("Zmazať"));
 		QAction* a = m.exec(m_list->viewport()->mapToGlobal(p));
 		if (a == z)
@@ -424,11 +447,13 @@ ShapeClipWindow::ShapeClipWindow(ccMainAppInterface* app)
 			rename();
 		else if (a == f)
 			flip(id);
+		else if (a == n)
+			toNoise(id);
 		else if (a == d)
 			remove(id);
 	});
 	QObject::connect(m_list, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* it, QTreeWidgetItem*) {
-		for (QPushButton* b : {m_zoom, m_rename, m_delete})
+		for (QPushButton* b : {m_zoom, m_rename, m_delete, m_noise})
 			b->setEnabled(it != nullptr);
 	});
 	auto* row = new QHBoxLayout;
@@ -449,7 +474,17 @@ ShapeClipWindow::ShapeClipWindow(ccMainAppInterface* app)
 	QObject::connect(m_rename, &QPushButton::clicked, this, rename);
 	QObject::connect(m_delete, &QPushButton::clicked, this, [this, remove]() { remove(currentId()); });
 
-	v->addWidget(new win::Hint(T("Zapnuté orezy platia vo všetkých nástrojoch aj po zavretí okna. Mračno sa nemení, body sa len skryjú.")));
+	row = new QHBoxLayout;
+	m_noise = button("Body orezu do triedy šum (7)", "Body vybraného orezu dostanú v poli Classification triedu 7 (šum):\n"
+	                                                 "pri mask tie, ktoré skryl, pri boundary tie, ktoré z neho vidno.\n"
+	                                                 "Body skryté inými orezmi alebo orezom výšky sa nezmenia.");
+	m_undo = button("Vrátiť", "Vráti body posledného preradenia do pôvodných tried");
+	row->setStretch(0, 1);
+	v->addLayout(row);
+	QObject::connect(m_noise, &QPushButton::clicked, this, [this]() { toNoise(currentId()); });
+	QObject::connect(m_undo, &QPushButton::clicked, this, [this]() { undoNoise(); });
+
+	v->addWidget(new win::Hint(T("Zapnuté orezy platia vo všetkých nástrojoch aj po zavretí okna. Body sa len skryjú, mení ich iba preradenie do šumu.")));
 
 	m_content->setMinimumWidth(win::kWidth - 40);
 	m_scroll = win::wrap(this, m_content);
@@ -508,6 +543,16 @@ void ShapeClipWindow::say(const QString& html)
 		place();
 }
 
+void ShapeClipWindow::sayAdded(const QString& boundaryText)
+{
+	const Shapes s = shapes();
+	if (s.clips.empty() || !s.clips.back().mask)
+		say(T("<b>Orez pridaný.</b> ") + boundaryText);
+	else
+		say(T("<b>Mask pridaný%1.</b> Skryté body prípadne preradíš tlačidlom „Body orezu do triedy šum“.")
+		        .arg(s.clips.back().region.within.empty() ? QString() : T(", platí len vnútri zapnutého boundary")));
+}
+
 void ShapeClipWindow::hintIdle()
 {
 	say(T("Vyber tvar a obkresli v 3D pohľade, čo chceš orezať. Pohľad si najprv natoč, napr. zhora na dom alebo stĺp."));
@@ -535,7 +580,7 @@ void ShapeClipWindow::refreshList()
 			m_list->setCurrentItem(it);
 	}
 	const bool have = m_list->currentItem() != nullptr;
-	for (QPushButton* b : {m_zoom, m_rename, m_delete})
+	for (QPushButton* b : {m_zoom, m_rename, m_delete, m_noise})
 		b->setEnabled(have);
 	m_whole->setChecked(!s.on);
 	m_whole->setEnabled(!s.clips.empty());
@@ -576,16 +621,17 @@ bool ShapeClipWindow::add(const std::vector<std::pair<QString, ClipPrism>>& pris
 		s.on = true;
 	}
 	// a boundary drawn while others are on takes a part of what they left; they are switched off, so that
-	// the part is what is seen (each stays in the list and can be switched on again)
+	// the part is what is seen (each stays in the list and can be switched on again). A mask holds only in the
+	// boundaries that are on: weeds under one tree, not everything behind them. They stay on.
 	std::vector<ClipRegion> within;
 	QStringList of;
-	if (!mask && drawn)
+	if (mask || drawn)
 		for (ShapeClip& c : s.clips)
 			if (c.on && !c.mask)
 			{
 				within.push_back(c.region);
 				of << c.name;
-				c.on = false;
+				c.on = mask;
 			}
 	int last = 0;
 	for (const auto& p : prisms)
@@ -641,7 +687,7 @@ void ShapeClipWindow::takeSelected()
 	else if (!add(out, false))
 		say(T("<font color='#c06000'>Vo vybranom obryse nie sú žiadne body, orez sa nepridal.</font>"));
 	else
-		say(T("<b>Orez pridaný.</b> V zozname ho vypneš a zapneš."));
+		sayAdded(T("V zozname ho vypneš a zapneš."));
 }
 
 ccBBox ShapeClipWindow::boxOf(const ClipRegion& region) const
@@ -683,6 +729,150 @@ void ShapeClipWindow::zoomTo(int id)
 		return;
 	w->updateConstellationCenterAndZoom(&box);
 	w->redraw();
+}
+
+void ShapeClipWindow::toNoise(int id)
+{
+	endDraw();
+	const Shapes s = shapes();
+	const auto it = std::find_if(s.clips.begin(), s.clips.end(), [id](const ShapeClip& c) { return c.id == id; });
+	if (it == s.clips.end())
+		return;
+	const int threads = std::max(1, std::min(32, int(std::thread::hardware_concurrency())));
+	std::vector<Reclassified> step;
+	size_t done = 0, already = 0;
+	bool memory = true;
+	ccHObject::Container all;
+	if (ccHObject* root = m_app->dbRootObject())
+		root->filterChildren(all, true, CC_TYPES::POINT_CLOUD, false);
+	for (ccHObject* o : all)
+	{
+		auto* pc = dynamic_cast<ccPointCloud*>(o);
+		if (!pc || !pc->size() || !pc->isVisible() || !pc->isBranchEnabled() || verticesOfLine(pc))
+			continue;
+		const CCVector3d sh = pc->getGlobalShift();
+		const double shift[3] = {-sh.x, -sh.y, -sh.z}, scale = 1.0 / pc->getGlobalScale();
+		// what would be seen without this mask, and of that what is in the clip
+		slamkit::ClipSet others, region;
+		region.keep.push_back(it->region.forLocal(scale, shift));
+		for (const ShapeClip& c : s.clips)
+			if (s.on && c.on && c.id != id && (c.mask || it->mask))
+				(c.mask ? others.hide : others.keep).push_back(c.region.forLocal(scale, shift));
+		const auto* xyz = reinterpret_cast<const float*>(pc->getPoint(0));
+		const unsigned n = pc->size();
+		Reclassified r;
+		r.cloud = pc->getUniqueID();
+		r.size = n;
+		try
+		{
+			std::vector<uint8_t> flags(n, 0);
+			slamkit::markClipped(xyz, n, others, 1, flags.data(), threads);
+			slamkit::markClipped(xyz, n, region, 2, flags.data(), threads);
+			const auto& vis = pc->getTheVisibilityArray();
+			const bool table = vis.size() == n, heights = active();
+			const CCCoreLib::ScalarField* sf = cccompat::sfByName(pc, kClassField);
+			for (unsigned i = 0; i < n; ++i)
+			{
+				if (flags[i] || (table && (vis[i] & ~kHiddenBit)) || (heights && !passes(pc->toGlobal3d(*pc->getPoint(i)).z)))
+					continue;
+				const ScalarType v = sf ? sf->getValue(i) : ScalarType(1);
+				if (std::isfinite(v) && std::lround(v) == kNoiseClass)
+				{
+					++already;
+					continue;
+				}
+				r.index.push_back(i);
+				r.old.push_back(v);
+			}
+		}
+		catch (const std::bad_alloc&)
+		{
+			memory = false;
+			continue;
+		}
+		if (r.index.empty())
+			continue;
+		CCCoreLib::ScalarField* sf = cccompat::sfByName(pc, kClassField);
+		if (!sf)
+		{
+			r.created = true;
+			cccompat::addScalarFieldFn(pc, kClassField, n, [](size_t) { return 1.0; }); // 1 = unclassified
+			sf = cccompat::sfByName(pc, kClassField);
+			if (!sf)
+			{
+				memory = false;
+				continue;
+			}
+		}
+		for (unsigned i : r.index)
+			sf->setValue(i, ScalarType(kNoiseClass));
+		sf->computeMinAndMax();
+		pc->prepareDisplayForRefresh();
+		done += r.index.size();
+		step.push_back(std::move(r));
+	}
+	const QString name = it->name.toHtmlEscaped(), count = QLocale(QLocale::Slovak).toString(qulonglong(done));
+	if (!step.empty())
+	{
+		m_app->dispToConsole(QString("[SLAM] ") + T("Orez „%1“: %2 bodov dostalo triedu %3 (šum), mračien %4").arg(it->name, count).arg(kNoiseClass).arg(step.size()));
+		m_noiseSteps.push_back(std::move(step));
+		m_undo->setEnabled(true);
+		m_app->updateUI();
+		m_app->refreshAll();
+	}
+	if (!memory)
+		say(T("<font color='#c06000'>Nedostatok pamäte.</font> Do triedy šum bolo preradených %1 bodov.").arg(count));
+	else if (done)
+		say(T("<b>%1 bodov</b> z orezu „%2“ má teraz triedu 7 (šum) v poli Classification. „Vrátiť“ im dá pôvodné triedy.").arg(count, name));
+	else if (already)
+		say(T("Body orezu „%1“ už sú v triede šum.").arg(name));
+	else
+		say(T("<font color='#c06000'>V oreze „%1“ nie sú žiadne body, ktoré by sa dali preradiť.</font> Skryté inými orezmi sa nemenia.").arg(name));
+}
+
+void ShapeClipWindow::undoNoise()
+{
+	if (m_noiseSteps.empty())
+		return;
+	const std::vector<Reclassified> step = std::move(m_noiseSteps.back());
+	m_noiseSteps.pop_back();
+	m_undo->setEnabled(!m_noiseSteps.empty());
+	ccHObject::Container all;
+	if (ccHObject* root = m_app->dbRootObject())
+		root->filterChildren(all, true, CC_TYPES::POINT_CLOUD, false);
+	size_t done = 0;
+	bool missing = false;
+	for (const Reclassified& r : step)
+	{
+		const auto it = std::find_if(all.begin(), all.end(), [&r](const ccHObject* o) { return o->getUniqueID() == r.cloud; });
+		auto* pc = it != all.end() ? dynamic_cast<ccPointCloud*>(*it) : nullptr;
+		CCCoreLib::ScalarField* sf = pc && pc->size() == r.size ? cccompat::sfByName(pc, kClassField) : nullptr;
+		if (!sf)
+		{
+			missing = true; // removed, or its points changed: the numbers of the points no longer hold
+			continue;
+		}
+		for (size_t k = 0; k < r.index.size(); ++k)
+		{
+			const ScalarType v = sf->getValue(r.index[k]);
+			if (!std::isfinite(v) || std::lround(v) != kNoiseClass)
+				continue; // another tool has given the point its own class since
+			sf->setValue(r.index[k], r.old[k]);
+			++done;
+		}
+		bool all1 = r.created;
+		for (unsigned i = 0; all1 && i < r.size; ++i)
+			all1 = sf->getValue(i) == ScalarType(1);
+		if (all1)
+			pc->deleteScalarField(pc->getScalarFieldIndexByName(kClassField));
+		else
+			sf->computeMinAndMax();
+		pc->prepareDisplayForRefresh();
+	}
+	m_app->updateUI();
+	m_app->refreshAll();
+	say(T("%1 bodov má znova pôvodnú triedu.").arg(QLocale(QLocale::Slovak).toString(qulonglong(done))) +
+	    (missing ? T(" <font color='#c06000'>Niektoré mračno sa medzitým zmenilo alebo zmazalo, jeho body sa nevrátili.</font>") : QString()));
 }
 
 // ------------------------------------------------------------------ drawing in the 3D view
@@ -982,7 +1172,7 @@ void ShapeClipWindow::finish()
 	if (!add({{QString(), local.forLocal(scale, shift)}}, true))
 		say(T("<font color='#c06000'>V obryse nie sú žiadne body, orez sa nepridal.</font>"));
 	else
-		say(T("<b>Orez pridaný.</b> Platí vo všetkých nástrojoch, kým ho v zozname nevypneš. Ďalší obrys oreže to, čo je teraz vidno."));
+		sayAdded(T("Platí vo všetkých nástrojoch, kým ho v zozname nevypneš. Ďalší obrys oreže to, čo je teraz vidno."));
 }
 } // namespace
 

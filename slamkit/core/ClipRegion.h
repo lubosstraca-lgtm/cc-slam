@@ -116,10 +116,12 @@ struct ClipRegion
 struct ClipSet
 {
 	std::vector<ClipRegion> keep, hide;
+	double bottom = -std::numeric_limits<double>::max(), top = std::numeric_limits<double>::max(); //!< height clip
 
-	bool empty() const { return keep.empty() && hide.empty(); }
 	bool visible(double x, double y, double z) const
 	{
+		if (z < bottom || z > top)
+			return false;
 		bool in = keep.empty();
 		for (size_t i = 0; !in && i < keep.size(); ++i)
 			in = keep[i].contains(x, y, z);

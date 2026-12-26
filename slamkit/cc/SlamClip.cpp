@@ -8,6 +8,7 @@
 // CloudCompare
 #include <ccHObject.h>
 #include <ccMainAppInterface.h>
+#include <ccNormalCompressor.h>
 #include <ccPointCloud.h>
 #include <ccPolyline.h>
 #include <ccShiftedObject.h>
@@ -98,6 +99,17 @@ bool passes(double z)
 	return (!s.useBottom || z >= s.bottom) && (!s.useTop || z <= s.top);
 }
 
+bool verticesOfLine(ccPointCloud* pc)
+{
+	if (pc->getParent() && pc->getParent()->isKindOf(CC_TYPES::POLY_LINE))
+		return true;
+	for (unsigned i = 0; i < pc->getChildrenNumber(); ++i)
+		if (auto* pl = dynamic_cast<ccPolyline*>(pc->getChild(i)))
+			if (pl->getAssociatedCloud() == static_cast<CCCoreLib::GenericIndexedCloudPersist*>(pc))
+				return true;
+	return false;
+}
+
 // ---- clips by an outline: shared the same way (the list as bytes + a revision)
 namespace
 {
@@ -136,18 +148,6 @@ void get(QDataStream& d, slamkit::ClipRegion& r)
 	}
 }
 
-//! the points of a line or of a label: results stay whole, only clouds and meshes are clipped
-bool verticesOfLine(ccPointCloud* pc)
-{
-	if (pc->getParent() && pc->getParent()->isKindOf(CC_TYPES::POLY_LINE))
-		return true;
-	for (unsigned i = 0; i < pc->getChildrenNumber(); ++i)
-		if (auto* pl = dynamic_cast<ccPolyline*>(pc->getChild(i)))
-			if (pl->getAssociatedCloud() == static_cast<CCCoreLib::GenericIndexedCloudPersist*>(pc))
-				return true;
-	return false;
-}
-
 //! removes our bit from the visibility table; a table that hides nothing more goes away
 void clearShapes(ccPointCloud* pc)
 {
@@ -174,6 +174,66 @@ slamkit::ClipSet clipsFor(const ccPointCloud* pc, const Shapes& s)
 			(c.mask ? out.hide : out.keep).push_back(c.region.forLocal(scale, shift));
 	return out;
 }
+
+//! the normals of the cloud are drawn as lines. CloudCompare draws them from every point: the visibility table
+//! does not hold for them, and what its shader does with clipping planes depends on the graphics card.
+bool normalLines(const ccPointCloud* pc)
+{
+	return pc->normalsAreDrawn() && pc->hasNormals();
+}
+
+//! lines only from the points that the clips left. CloudCompare keeps its own copy of the normals for the
+//! lines; it is made here while the normals of the hidden points are null, so their lines have no length.
+void updateNormalLines(ccPointCloud* pc)
+{
+	if (!normalLines(pc))
+		return;
+	const auto normals = pc->normals();
+	const unsigned n = pc->size();
+	if (!normals || normals->size() < n)
+		return;
+	const auto& vis = pc->getTheVisibilityArray();
+	std::vector<unsigned> hidden;
+	std::vector<CompressedNormType> saved;
+	if (vis.size() == n)
+	{
+		try
+		{
+			const size_t cnt = size_t(std::count_if(vis.begin(), vis.end(), [](unsigned char v) { return (v & kHiddenBit) != 0; }));
+			hidden.reserve(cnt);
+			saved.reserve(cnt);
+		}
+		catch (const std::bad_alloc&)
+		{
+			return; // the lines stay everywhere
+		}
+		for (unsigned i = 0; i < n; ++i)
+			if (vis[i] & kHiddenBit)
+			{
+				hidden.push_back(i);
+				saved.push_back(normals->getValue(i));
+				normals->setValue(i, ccNormalCompressor::NULL_NORM_CODE);
+			}
+	}
+	pc->showNormalsAsLines(true);
+	for (size_t k = 0; k < hidden.size(); ++k)
+		normals->setValue(hidden[k], saved[k]);
+}
+
+//! 0 = the normals are not drawn as lines, else a number that changes with them
+unsigned normalLinesKey(const ccPointCloud* pc)
+{
+	if (!normalLines(pc))
+		return 0;
+	unsigned h = 2166136261u;
+	const unsigned n = pc->size(), step = std::max(1u, n / 64);
+	for (unsigned i = 0; i < n; i += step)
+		h = (h ^ unsigned(pc->getPointNormalIndex(i))) * 16777619u;
+	return h ? h : 1;
+}
+
+//! the visibility table (and planes around what is left) by the clips
+void applyShapes(ccPointCloud* pc);
 } // namespace
 
 int shapesRevision()
@@ -254,7 +314,8 @@ void applyTo(ccHObject* obj)
 		p.equation = Tuple4Tpl<double>(a, b, c, d);
 		obj->addClipPlanes(p);
 	};
-	if (active())
+	auto* pc = dynamic_cast<ccPointCloud*>(obj);
+	if (active() && !(pc && normalLines(pc))) // with the normals as lines the height goes through the table too
 	{
 		auto* sh = dynamic_cast<ccShiftedObject*>(obj);
 		auto local = [sh](double z) { return sh ? sh->toLocal3d(CCVector3d(0, 0, z)).z : z; };
@@ -264,11 +325,19 @@ void applyTo(ccHObject* obj)
 		if (s.useTop)
 			plane(0, 0, -1, local(s.top));
 	}
-	auto* pc = dynamic_cast<ccPointCloud*>(obj);
 	if (!pc || pc->size() == 0)
 		return;
+	applyShapes(pc);
+	updateNormalLines(pc);
+}
+
+namespace
+{
+void applyShapes(ccPointCloud* pc)
+{
 	const Shapes s = shapes();
-	if (!(s.any(false) || s.any(true)) || verticesOfLine(pc))
+	const bool lines = normalLines(pc), heights = lines && active();
+	if (!(s.any(false) || s.any(true) || heights) || verticesOfLine(pc))
 	{
 		clearShapes(pc);
 		return;
@@ -277,8 +346,13 @@ void applyTo(ccHObject* obj)
 		return; // not enough memory: stays whole
 	auto& vis = pc->getTheVisibilityArray();
 	const int threads = std::max(1, std::min(32, int(std::thread::hardware_concurrency())));
+	slamkit::ClipSet clips = clipsFor(pc, s);
+	if (heights && state().useBottom)
+		clips.bottom = pc->toLocal3d(CCVector3d(0, 0, state().bottom)).z;
+	if (heights && state().useTop)
+		clips.top = pc->toLocal3d(CCVector3d(0, 0, state().top)).z;
 	const slamkit::ClipCount c =
-	    slamkit::markClipped(reinterpret_cast<const float*>(pc->getPoint(0)), pc->size(), clipsFor(pc, s), kHiddenBit, vis.data(), threads);
+	    slamkit::markClipped(reinterpret_cast<const float*>(pc->getPoint(0)), pc->size(), clips, kHiddenBit, vis.data(), threads);
 	if (c.visible == pc->size())
 	{
 		pc->unallocateVisibilityArray(); // nothing hidden: the faster way of drawing
@@ -287,8 +361,13 @@ void applyTo(ccHObject* obj)
 	// planes around what is left: CloudCompare then skips the hidden parts already when it chooses what to
 	// draw (a single pole of a large cloud would otherwise fill in slowly). With the height clip 6 planes,
 	// the number every graphics card has.
-	if (c.visible && s.any(false))
+	if (c.visible && s.any(false) && !lines)
 	{
+		auto plane = [pc](double a, double b, double cz, double d) {
+			ccClipPlane p;
+			p.equation = Tuple4Tpl<double>(a, b, cz, d);
+			pc->addClipPlanes(p);
+		};
 		const double e = 0.01;
 		plane(1, 0, 0, -(double(c.lo[0]) - e));
 		plane(-1, 0, 0, double(c.hi[0]) + e);
@@ -296,6 +375,7 @@ void applyTo(ccHObject* obj)
 		plane(0, -1, 0, double(c.hi[1]) + e);
 	}
 }
+} // namespace
 
 void apply(ccMainAppInterface* app)
 {
@@ -330,6 +410,7 @@ struct Seen
 	const void* points = nullptr;
 	CCVector3d lo, shift;
 	bool table = false;
+	unsigned lines = 0; //!< normalLinesKey
 	bool operator==(const Seen& o) const
 	{
 		return rev == o.rev && shapesRev == o.shapesRev && size == o.size && points == o.points && (lo - o.lo).norm2() == 0 &&
@@ -349,7 +430,7 @@ void syncClouds(ccMainAppInterface* app)
 	if (QWidget* modal = QApplication::activeModalWidget())
 	{
 		auto* f = qobject_cast<QFileDialog*>(modal); // the native dialog of Windows has this object too
-		if (f && f->acceptMode() == QFileDialog::AcceptSave && !s_saving && shapesActive())
+		if (f && f->acceptMode() == QFileDialog::AcceptSave && !s_saving && (shapesActive() || active()))
 		{
 			s_saving = true;
 			ccHObject::Container clouds;
@@ -365,7 +446,7 @@ void syncClouds(ccMainAppInterface* app)
 		s_saving = false;
 		apply(app);
 	}
-	const bool shaped = shapesActive(), any = shaped || active();
+	const bool any = shapesActive() || active();
 	ccHObject::Container all;
 	root->filterChildren(all, true, CC_TYPES::POINT_CLOUD, false);
 	QHash<unsigned, Seen> now;
@@ -388,13 +469,15 @@ void syncClouds(ccMainAppInterface* app)
 		const bool lost = same && it->table && !pc->isVisibilityTableInstantiated();
 		// the clips were applied when they were set; only what happened to the cloud since then matters here
 		const bool cloudChanged = !known || it->size != k.size || it->points != k.points || (it->lo - k.lo).norm2() > 0 || (it->shift - k.shift).norm2() > 0;
-		if ((any && (cloudChanged || lost)) || (!any && !known && pc->isVisibilityTableInstantiated()))
+		k.lines = normalLinesKey(pc);
+		const bool linesChanged = any && known && it->lines != k.lines; // shown or hidden just now, or new normals
+		if ((any && (cloudChanged || lost || linesChanged)) || (!any && !known && pc->isVisibilityTableInstantiated()))
 		{
 			applyTo(pc);
 			pc->prepareDisplayForRefresh();
 			changed = true;
 		}
-		k.table = shaped && pc->isVisibilityTableInstantiated();
+		k.table = any && pc->isVisibilityTableInstantiated();
 		now.insert(pc->getUniqueID(), k);
 	}
 	seen = now;

@@ -78,7 +78,7 @@ Pole a metadáta mračna, ktoré pluginy zapisujú a čítajú:
 | `Intensity_norm` (+ `xt32_azimuth`, `housing_edge`) + metadáta `IntensityNorm.*` | SLAM intenzita | – (zatiaľ len na prezeranie; neskôr sledovanie línií, SLAM kontrola) |
 | `Classification` = 2 (terén), `HeightAboveGround` + metadáta `Ground.Source` | SLAM terén | TreeSeg (terén z mračna, trieda 2 ostane), SLAM vektorizácia (päta steny, kóty) |
 | `Classification` 3–5 (vegetácia), `TreeID`, `TreeClass` | TreeSeg | – |
-| `Classification` 7 / 18 (šum), `Ghost` | Ghosty | SLAM terén (vynechá šum), TreeSeg (šum nie je strom) |
+| `Classification` 7 / 18 (šum), `Ghost` | Ghosty, *Orez útvarom* (body orezu do triedy 7) | SLAM terén (vynechá šum), TreeSeg (šum nie je strom) |
 | *Orez výšky* (lišta, Spodok / Vrch / podlažie ▲▼) | lišta, spoločná pre všetky pluginy | všetky pluginy (klikanie cez hĺbku obrazu), X-ray |
 | *Orez útvarom* (boundary / mask, zoznam orezov): bit 0x40 v tabuľke viditeľnosti mračna, `slamkit/cc/SlamClip.h` | okno *Orez útvarom*, spoločné pre všetky pluginy | všetky pluginy, X-ray, okno rezu |
 | polyline v DB (DXF z *File → Open*, hrany, línie, stromy) | SLAM vektorizácia, TreeSeg, CloudCompare, SLAM panorámy (kresba, skupina s `SN_results` a `SN_layer`) | SLAM panorámy (v panoráme so zákrytom a odchýlkou), DXF export vektorizácie (kresba z panorám) |

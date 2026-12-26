@@ -89,11 +89,17 @@ orezov*. Okno sa otvorí v ľavom hornom rohu 3D pohľadu, takže môže ostať 
   vodorovne cez stenu. *Presah* pridá pás okolo čiary, aby na nej body steny neostali rozrezané.
 - Ďalší nakreslený obrys v režime boundary oreže to, čo je práve vidno (napr. z domu jednu stenu). Predošlý orez sa tým v
   zozname vypne, zapnúť sa dá kedykoľvek.
+- Obrys v režime mask pri zapnutom boundary platí **len vnútri neho** (napr. boundary = strom, mask = burina pod ním). Boundary
+  ostane zapnutý a mask si jeho hranicu pamätá aj po jeho vypnutí, takže burina vedľa stromu ostane viditeľná.
+- **Body orezu do triedy šum (7):** body vybraného orezu dostanú v poli `Classification` triedu 7. Pri mask sú to body, ktoré
+  skryl, pri boundary tie, ktoré z neho vidno. Body skryté inými orezmi, orezom výšky alebo nástrojom a body vypnutých mračien
+  sa nezmenia. Ak pole neexistuje, vytvorí sa (ostatné body 1). **Vrátiť** vráti pôvodné triedy, aj viac krokov za sebou,
+  kým nezavrieš CloudCompare. Triedu 7 vynechá terén a TreeSeg ju neberie ako strom.
 - **Zoznam orezov:** zaškrtnutie orez zapne a vypne, dvojklik na názov ho premenuje, dvojklik na *boundary* / *mask* režim
   prepne. *Celé mračno* na chvíľu ukáže všetko a druhým klikom orezy vráti. Ten istý zoznam je pod šípkou tlačidla v lište.
 
 Orezy platia spolu s orezom výšky vo všetkých nástrojoch, v okne rezu aj v X-ray, kým ich nevypneš alebo nezavrieš CloudCompare
-(do súboru sa neukladajú). Mračno sa nemení, body sa len skryjú: výpočty nad celým mračnom (normály, terén, export) berú aj
+(do súboru sa neukladajú). Platia aj pre normály zobrazené ako línie. Mračno sa nemení, body sa len skryjú: výpočty nad celým mračnom (normály, terén, export) berú aj
 skryté body, uložené mračno je celé. Nožnice CloudCompare strihajú len viditeľné body. Ich príkaz „potvrdiť a zmazať skryté body“
 zmaže aj body skryté orezom, preto pred ním orezy vypni.
 
