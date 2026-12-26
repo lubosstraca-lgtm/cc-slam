@@ -85,6 +85,10 @@ NormalsWindow::NormalsWindow(ccMainAppInterface* app)
 		win::narrow(m_trajTime);
 		m_trajTime->setToolTip(m_cloudTime->toolTip());
 		f->addRow("GPS čas v trajektórii:", m_trajTime);
+		m_sfNormals = check("Zapísať normály aj do polí Nx, Ny, Nz",
+		                    "Zložky normály ako skalárne polia: dajú sa podľa nich body filtrovať a uložia sa aj do LAS.\n"
+		                    "Zaberú 12 bajtov na bod (100 mil. bodov = 1,2 GB pamäte).");
+		f->addRow(m_sfNormals);
 		m_sfRel = check("Zapísať „SN Reliability“ (spoľahlivosť normály 0 až 1)",
 		                "Blízko 1: čistá rovná plocha, stĺp alebo rúra. Okolo 0,4: tesne pri hrane a v úzkych profiloch.\n"
 		                "Blízko 0: zeleň, šum a osamelé body, tam normála nič nehovorí.");
@@ -288,6 +292,7 @@ NormalsSettings NormalsWindow::settings() const
 	p.consensus = m_consensus->isChecked();
 	s.skipNoise = m_skipNoise->isChecked() && !old;
 	s.neighbours = m_border->isChecked() && !old;
+	s.normalFields = m_sfNormals->isChecked();
 	s.reliability = m_sfRel->isChecked() && !old;
 	s.curvature = m_sfCurv->isChecked();
 	s.viewCos = m_sfCos->isChecked();
@@ -324,6 +329,7 @@ void NormalsWindow::loadSettings(bool defaults)
 	m_k->setValue(st.value("k", d.k).toInt());
 	m_curv->setValue(st.value("curv", double(d.curvThresh)).toDouble());
 	m_cand->setValue(st.value("cand", d.candK).toInt());
+	m_sfNormals->setChecked(st.value("sfNormals", true).toBool());
 	m_sfRel->setChecked(st.value("sfRel", true).toBool());
 	m_sfCurv->setChecked(st.value("sfCurv", true).toBool());
 	m_sfCos->setChecked(st.value("sfCos", false).toBool());
@@ -341,6 +347,7 @@ void NormalsWindow::saveSettings() const
 	st.setValue("skipNoise", m_skipNoise->isChecked());
 	st.setValue("border", m_border->isChecked());
 	st.setValue("oldMethod", oldMethod());
+	st.setValue("sfNormals", m_sfNormals->isChecked());
 	st.setValue("sfRel", m_sfRel->isChecked());
 	st.setValue("voxelCm", m_voxel->value());
 	st.setValue("k", m_k->value());

@@ -23,6 +23,7 @@ struct NormalsSettings
 	QString trajectoryTime;
 	bool skipNoise = true;   //!< points of the classes 7 and 18 must not influence the others
 	bool neighbours = true;  //!< a strip of the neighbouring clouds completes the border
+	bool normalFields = true; //!< the normals also as scalar fields Nx, Ny, Nz
 	bool reliability = true;
 	bool curvature = true;
 	bool viewCos = false;
@@ -72,6 +73,7 @@ private:
 	QSpinBox* m_cand = nullptr;
 	QComboBox* m_cloudTime = nullptr;
 	QComboBox* m_trajTime = nullptr;
+	QCheckBox* m_sfNormals = nullptr;
 	QCheckBox* m_sfRel = nullptr;
 	QCheckBox* m_sfCurv = nullptr;
 	QCheckBox* m_sfCos = nullptr;

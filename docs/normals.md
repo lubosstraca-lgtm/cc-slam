@@ -53,7 +53,9 @@ bod–skener). Bez trajektórie sa normály orientujú takto:
   okolia, inak hore. Toto je menej spoľahlivé – znamienko môže byť miestami opačné.
 
 Výstup:
-- normály v mračne (existujúce sa prepíšu),
+- normály v mračne (existujúce sa prepíšu). Zobrazenie ostane, aké bolo (farby alebo skalárne pole); tieňovanie podľa
+  normál sa samo zapne len mračnu bez farieb, inak je vo vlastnostiach mračna (*Normals*),
+- `Nx`, `Ny`, `Nz` – zložky normály ako skalárne polia (dajú sa vypnúť v Nastavenia… → Vstup a výstup),
 - `SN Reliability` – spoľahlivosť normály 0 až 1. Blízko 1: čistá plocha, stĺp alebo rúra. Okolo 0,4: tesne pri hrane
   a v úzkych profiloch. Blízko 0: zeleň, šum, osamelé body. Terén a Vektorizácia ho zatiaľ nepoužívajú,
 - `SN Curvature` – krivosť okolia (λ0/Σλ); vysoké hodnoty = hrany a rohy,

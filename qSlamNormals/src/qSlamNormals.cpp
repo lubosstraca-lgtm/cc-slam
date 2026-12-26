@@ -95,6 +95,39 @@ int setSF(ccPointCloud* pc, const char* name, const std::vector<float>& values)
 	return cccompat::setScalarField(pc, name, values);
 }
 
+//! how a cloud is displayed (colours or a scalar field, shading by normals): new fields and normals must
+//! not change what the user is looking at. The field is kept by its name: replacing a field moves the
+//! indices, and CloudCompare switches the display to a scalar field when one is deleted
+class DisplayKeeper
+{
+public:
+	explicit DisplayKeeper(const ccPointCloud* pc)
+	    : m_sfShown(pc->sfShown() && pc->hasDisplayedScalarField())
+	    , m_normals(pc->hasNormals() && pc->normalsShown())
+	{
+		const int i = pc->getCurrentDisplayedScalarFieldIndex();
+		if (i >= 0)
+			m_field = pc->getScalarFieldName(i);
+		m_plain = !m_sfShown && !(pc->hasColors() && pc->colorsShown());
+	}
+
+	//! `other`: the field to prepare (not to show) when none was chosen before
+	void restore(ccPointCloud* pc, int other) const
+	{
+		const int i = m_field.empty() ? -1 : pc->getScalarFieldIndexByName(m_field);
+		pc->setCurrentDisplayedScalarField(i >= 0 ? i : other);
+		pc->showSF(m_sfShown && i >= 0);
+		// a cloud without any colours has nothing else to show than the shading
+		pc->showNormals(m_normals || m_plain);
+	}
+
+private:
+	std::string m_field;
+	bool m_sfShown;
+	bool m_normals;
+	bool m_plain;
+};
+
 //! noise by the Classification field: class 7 (low noise) and 18 (high noise, reflections from the Ghosty plugin)
 std::function<bool(size_t)> noiseOf(ccPointCloud* pc)
 {
@@ -337,6 +370,7 @@ QString qSlamNormals::compute(const std::vector<ccPointCloud*>& clouds, const No
 		}
 
 		// ---- write normals (compression in parallel, storage sequential)
+		const DisplayKeeper display(pc);
 		const size_t n = pc->size();
 		if (!pc->hasNormals() && !pc->resizeTheNormsTable())
 		{
@@ -357,8 +391,17 @@ QString qSlamNormals::compute(const std::vector<ccPointCloud*>& clouds, const No
 			for (size_t i = 0; i < n; ++i)
 				pc->setPointNormalIndex(unsigned(i), idx[i]);
 		}
+		if (s.normalFields)
+		{
+			// the names CloudCompare itself uses (Edit > Normals > Export normals to SF)
+			const char* names[3] = {"Nx", "Ny", "Nz"};
+			bool stored = true;
+			for (size_t d = 0; d < 3 && stored; ++d)
+				stored = cccompat::setScalarFieldFn(pc, names[d], n, [&out, d](size_t i) { return out.normals[3 * i + d]; }) >= 0;
+			if (!stored)
+				fail(pc, "Nedostatok pamäte na polia Nx, Ny, Nz. Normály v mračne sú.", true);
+		}
 		std::vector<float>().swap(out.normals);
-		pc->showNormals(true);
 		// new normals: tools that keep a working copy of them (SLAM vectorization) rebuild it
 		pc->setMetaData("SlamNormals.Revision", QVariant(QDateTime::currentMSecsSinceEpoch()));
 
@@ -377,11 +420,7 @@ QString qSlamNormals::compute(const std::vector<ccPointCloud*>& clouds, const No
 			if (shown < 0)
 				shown = c;
 		}
-		if (shown >= 0)
-		{
-			pc->setCurrentDisplayedScalarField(shown);
-			pc->showSF(false); // normals shading is the main result; the SF is one click away
-		}
+		display.restore(pc, shown);
 		pc->prepareDisplayForRefresh();
 		++nDone;
 		nPoints += n;
